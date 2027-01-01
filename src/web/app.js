@@ -98,6 +98,11 @@ function forgetPairing(card) {
     pair()
   })
 }
+function expiredWorkspace(info) {
+  if (!info?.primary) return pair()
+  disconnect()
+  fleetWorkspaces.unavailable(info.primary)
+}
 function pair(renew = false) {
   navigation.close()
   fleetWorkbench.detachTerminal()
@@ -196,7 +201,8 @@ async function connect(navigation = false) {
   if (document.hidden) return status('Paused')
   if (tab === 6 && fleetChats.isSheet(history.state?.conversation)) fleetChats.prepareSheet()
   if (!navigator.onLine) return status('Offline')
-  status('Connecting')
+  if (tab !== 6 || topic.hidden || header.hidden || fleetChats.isSheet(history.state?.conversation))
+    status('Connecting')
   const active = new AbortController()
   lifecycle.begin(active)
   const saved = fleetTarget.load()
@@ -263,6 +269,10 @@ async function connect(navigation = false) {
     })
     if (lifecycle.current !== active) return
     if (response.status === 401) return pair()
+    if (response.status === 403 && saved?.info.primary) {
+      disconnect()
+      return fleetWorkspaces.unavailable(saved.info.primary)
+    }
     code = response.status
     if (!response.ok) throw Error()
     const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
@@ -289,7 +299,7 @@ async function connect(navigation = false) {
           }
           continue
         }
-        if (record.startsWith('event: expired')) return pair()
+        if (record.startsWith('event: expired')) return expiredWorkspace(saved?.info)
         if (record.startsWith('event: reply\ndata: ')) {
           if (!live) continue
           replyPreview = JSON.parse(record.slice('event: reply\ndata: '.length))
@@ -554,6 +564,9 @@ function go(index, id = '') {
   ) {
     if (id) syncHistory(data.snapshot.current)
     render()
+  } else if (index === 6 && !fleetChats.isSheet(history.state?.conversation)) {
+    add(content, 'p', fleetLabel('Loading…', '正在加载…'))
+    button(content, fleetLabel('Back', '返回'), () => history.back(), 'plain loading-back')
   } else add(content, 'p', 'Loading…')
   if (restoring) main.scrollTop = listOffset
   if (!keepStream) connect(true)
@@ -1068,6 +1081,7 @@ function render({ position } = {}) {
   badge.hidden = !needs
   badge.textContent = String(needs)
   // Keep the active file, preview and shell intact while unrelated Runs change.
+  if (!selected && tab === 0 && content.querySelector('.workspace-picker')) return
   if (!selected && tab >= 3 && content.querySelector('.workbench')) return
   if (!selected && (tab === 9 || tab === 10) && content.querySelector('.overview')) return
   const target = fleetTarget.load()?.info
@@ -1136,7 +1150,12 @@ function render({ position } = {}) {
     if (tab !== 2) {
       if (tab === 1) fleetInbox.outboxView()
       void fleetIndex.list(add(content, 'div', '', 'conversation-list'), heading, tab, fleetChats.select)
-      if (tab >= 7 || (!runs.length && !(tab === 0 && managed))) return
+      if (
+        (tab === 0 && data.workspaces && history.state?.workspaces) ||
+        tab >= 7 ||
+        (!runs.length && !(tab === 0 && managed))
+      )
+        return
       heading = add(content, 'h2', 'Runs', 'activity-group')
     }
   }
@@ -1229,7 +1248,7 @@ function render({ position } = {}) {
     forgetPairing(card)
     const revoke = add(card, 'details', '')
     add(revoke, 'summary', fleetLabel('Revoke access from your computer', '如何在电脑上撤销授权'))
-    add(revoke, 'code', 'fleet pair revoke ' + fleetTarget.load().info.id)
+    add(revoke, 'code', 'fleet pair revoke ' + (target.primary?.id ?? target.id))
     return
   }
   const query = filter.value.trim().toLowerCase()

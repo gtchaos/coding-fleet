@@ -55,7 +55,7 @@ export type DeviceAction =
 
 function images(agent: Route, files?: Upload[]) {
   if (files === undefined) return
-  need(supportsImages(agent) && validUploads(files), 'Invalid attachments')
+  need((agent.tool === 'pi' || supportsImages(agent)) && validUploads(files), 'Invalid attachments')
   return files.map((file, i) => {
     const bytes = Buffer.from(file.bytes, 'base64')
     const mimeType = imageType(bytes)
@@ -194,8 +194,14 @@ export async function deviceAction(
     need(text(conversation), 'Unknown conversation')
     const binding = store.binding(conversation)
     function visibleStream() {
-      const stream = control.stream(conversation)
-      if (stream?.turnId && !store.visibleTurn(conversation, stream.turnId)) return
+      const live = control.stream(conversation)
+      if (!live || (live.turnId && !store.visibleTurn(conversation, live.turnId))) return
+      // A Bot speaks through the saved answer. In-flight text can include
+      // commentary between tool calls. Keep the controls for this turn.
+      const stream =
+        live.streaming && store.isBotHome(conversation)
+          ? { streaming: true, turnId: live.turnId, permission: live.permission }
+          : live
       if (!stream?.permission || (stream.permission.once?.length && permits(grant, 'approval'))) return stream
       const { permission, ...publicState } = stream
       return { ...publicState, needsApproval: true }
@@ -256,8 +262,15 @@ export async function deviceAction(
           'Start a compatible chat',
         )
         const key = requestKey(grant, a.requestId)
-        if (agent.tool === 'pi' && (agent.restricted || agent.deviceMode) && !store.receipt(key, source))
-          need(await catalog().supportsRestrictedPi(agent.binary!), 'Pi tool controls unavailable')
+        if (agent.tool === 'pi' && !store.receipt(key, source)) {
+          if (a.attachments) {
+            await catalog().select(
+              { agent: 'pi', provider: agent.provider, model: agent.model, execution: agent.deviceMode },
+              true,
+            )
+          } else if (agent.restricted || agent.deviceMode)
+            need(await catalog().supportsRestrictedPi(agent.binary!), 'Pi tool controls unavailable')
+        }
         await checkLogin(agent, saved.workMode === 'workers', key)
         return applyConversation(
           ws,
@@ -275,7 +288,7 @@ export async function deviceAction(
       }
     }
   }
-  const agent = await catalog().select(a)
+  const agent = await catalog().select(a, !!a.attachments)
   need(source && env, 'Device access denied')
   await checkLogin(agent, mode === 'workers', requestKey(grant, a.requestId))
   const auto = a.execution === 'auto'

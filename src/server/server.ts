@@ -8,7 +8,8 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { once } from 'node:events'
 import { monitorRecovery } from './recovery.ts'
 import { resources, passiveProbe, reference } from './resources.ts'
-import { permits } from '../devices/registry.ts'
+import { deviceRegistry, permits, type Grant } from '../devices/registry.ts'
+import { mobileWorkspaces, type SharedDirectories } from '../runtime/workspaces/mobile.ts'
 import { phonePermission } from './access.ts'
 import { isAction, uploadCount, uploadLimit, valid } from '../shared/protocol/actions.ts'
 import {
@@ -30,6 +31,7 @@ const assets = new Map([
   ['/shared/connection/policy.js', ['../shared/connection/policy.js', 'text/javascript']],
   ['/shared/pairing/invitation.js', ['../shared/pairing/invitation.js', 'text/javascript']],
   ['/shared/terminal/policy.js', ['../shared/terminal/policy.js', 'text/javascript']],
+  ['/client/workspaces.js', ['client/workspaces.js', 'text/javascript']],
   ['/client/inbox.js', ['client/inbox.js', 'text/javascript']],
   ['/client/settings.js', ['client/settings.js', 'text/javascript']],
   ['/client/settings.css', ['client/settings.css', 'text/css']],
@@ -109,8 +111,10 @@ export function gateway(
   host?: ReturnType<typeof maintenance>,
   agents = agentManager(),
   previews: string[] = [],
+  shared?: SharedDirectories,
 ) {
   const key = scope(ws, origin.origin)
+  const library = mobileWorkspaces(ws, shared)
   const computerName = displayName()
   const serverVersion = version()
   const recovery = monitorRecovery(
@@ -131,11 +135,50 @@ export function gateway(
   const push = notifications(ws, key, canRead, host?.switching)
   const actions = hostActions(ws, origin.origin, push, agents, host)
   const streams = new Map<ServerResponse, string>()
-  async function stream(res: ServerResponse, id: string, revision: number, selected?: string) {
-    if (streams.size >= 16 || [...streams.values()].filter((d) => d === id).length >= 4) return res.writeHead(429).end()
+  const primary = { ws, grant: devices.grant, routes }
+  const linked = new Map<string, typeof primary & { recovery: ReturnType<typeof monitorRecovery> }>()
+  function context(parent: Grant, workspace: string) {
+    const { id, ws } = library.resolve(parent, workspace)
+    let result = linked.get(id)
+    if (!result) {
+      const store = deviceRegistry(ws)
+      const grant = () => {
+        if (!devices.grant(parent.id)) return
+        return store.list({ id })[0]
+      }
+      const recovery = monitorRecovery(ws, grant, () => server.listening && !host?.switching())
+      result = { ws, grant, recovery, routes: resources(ws, recovery.track, probe) }
+      linked.set(id, result)
+      recovery.start()
+    }
+    return { target: result, id }
+  }
+  function describe(grant: Grant, root: string, parent?: Grant) {
+    return {
+      ...reference(grant),
+      ...(parent ? { primary: { id: parent.id, workspace: parent.workspace } } : {}),
+      allow: grant.allow,
+      uploads: grant.allow.includes('chat') ? { count: uploadCount, bytes: uploadLimit } : undefined,
+      policy: grant.policy,
+      expires: grant.expires,
+      workspaceName: basename(root),
+      features: ['conversations', 'runs', 'terminals'],
+    }
+  }
+  async function stream(
+    res: ServerResponse,
+    target: typeof primary,
+    id: string,
+    revision: number,
+    owner: string,
+    selected?: string,
+  ) {
+    const { ws, grant } = target
+    if (streams.size >= 16 || [...streams.values()].filter((d) => d === owner).length >= 4)
+      return res.writeHead(429).end()
     const abort = new AbortController()
     const { signal } = abort
-    streams.set(res, id)
+    streams.set(res, owner)
     res.once('close', () => {
       streams.delete(res)
       abort.abort()
@@ -146,7 +189,7 @@ export function gateway(
     let previous = ''
     let previousPreview = ''
     while (!signal.aborted) {
-      const before = devices.grant(id)
+      const before = grant(id)
       if (before?.revision !== revision || !permits(before, 'read')) return res.end('event: expired\ndata: {}\n\n')
       if (host?.switching()) return res.end()
       const result = await probe(
@@ -173,8 +216,8 @@ export function gateway(
         continue
       }
       const { value } = result
-      if (signal.aborted || streams.get(res) !== id) return
-      const after = devices.grant(id)
+      if (signal.aborted || streams.get(res) !== owner) return
+      const after = grant(id)
       if (after?.revision !== revision || !permits(after, 'read')) return res.end('event: expired\ndata: {}\n\n')
       const { current, agents: tools, noHead: missingHead, workspaceName, ...outline } = value as RunObservation
       noHead ??= missingHead ?? false
@@ -183,6 +226,7 @@ export function gateway(
         workspace: basename(ws.root),
         computerName,
         serverVersion,
+        workspaces: target !== primary || library.enabled(after),
         workspaceName,
         target: reference(after),
         folder: !ws.repository,
@@ -232,12 +276,37 @@ export function gateway(
     const expectedHost = req.headers['x-fleet-host'],
       expectedWorkspace = req.headers['x-fleet-workspace']
     if (expectedHost !== undefined || expectedWorkspace !== undefined)
-      if (expectedHost !== devices.target.host || expectedWorkspace !== key) return deny(403)
-    const authenticate = () => {
+      if (expectedHost !== devices.target.host || typeof expectedWorkspace !== 'string') return deny(403)
+    const authenticateParent = () => {
       const token = /^Bearer ([a-zA-Z0-9_-]{43})$/.exec(req.headers.authorization ?? '')?.[1]
       return devices.authenticate(token ?? '', recovery.start)
     }
+    if (url === '/workspaces') {
+      if (expectedWorkspace !== key) return deny(403)
+      const parent = await authenticateParent()
+      if (!parent) return deny(401)
+      if (!library.enabled(parent)) return deny(403)
+      const reply = (value: unknown) =>
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(value))
+      if (req.method === 'GET') return reply(library.list(parent))
+      if (req.method !== 'POST' || !req.headers.origin) return deny(403)
+      const size = Number(req.headers['content-length'])
+      if (req.headers['content-type'] !== 'application/json' || !(size > 0 && size <= 1024)) return deny(400)
+      req.setEncoding('utf8')
+      let body = ''
+      for await (const chunk of req) body += chunk
+      if (!server.listening || host?.switching()) return deny(503)
+      try {
+        const grant = library.select(parent, JSON.parse(body))
+        if (grant.id === parent.id) return reply(describe(parent, primary.ws.root))
+        const { ws } = library.resolve(parent, grant.workspace)
+        return reply(describe(grant, ws.root, parent))
+      } catch (error) {
+        return deny((error as NodeJS.ErrnoException).code === 'EEXIST' ? 409 : 400)
+      }
+    }
     if (req.method === 'POST' && url === '/pair') {
+      if (expectedWorkspace !== undefined && expectedWorkspace !== key) return deny(403)
       if (Number(req.headers['content-length']) !== 16) return deny(400)
       if (!req.headers.origin || req.headers['content-type'] !== 'text/plain') return deny(403)
       let code = ''
@@ -248,7 +317,7 @@ export function gateway(
       req.on('end', async () => {
         try {
           if (!server.listening || host?.switching()) return deny(503)
-          const replace = req.headers.authorization ? (await authenticate())?.id : undefined
+          const replace = req.headers.authorization ? (await authenticateParent())?.id : undefined
           if (req.headers.authorization && !replace) {
             res.setHeader('X-Fleet-Device', 'expired')
             return deny(401)
@@ -263,20 +332,30 @@ export function gateway(
       })
       return
     }
+    let target = primary
+    let parent: Grant | undefined
+    let child: Grant | undefined
+    if (expectedWorkspace !== undefined && expectedWorkspace !== key) {
+      parent = await authenticateParent()
+      if (!parent || !library.enabled(parent)) return deny(403)
+      try {
+        const scoped = context(parent, expectedWorkspace)
+        target = scoped.target
+        child = target.grant(scoped.id)
+        if (!child || child.revision !== parent.revision || child.workspace !== expectedWorkspace) return deny(403)
+      } catch {
+        return deny(403)
+      }
+      if (url.startsWith('/actions/') && !isAction(url.slice(9))) return deny(403)
+    }
+    const { ws, routes } = target
+    const authenticate = () => child ?? authenticateParent()
     if (/^\/(?:descriptor|conversations|terminals|runs)(?:\/|$)/.test(url)) {
       const grant = await authenticate()
       if (!grant) return deny(401)
-      const valid = () => server.listening && !host?.switching() && devices.grant(grant.id)?.revision === grant.revision
+      const valid = () => server.listening && !host?.switching() && target.grant(grant.id)?.revision === grant.revision
       if (url === '/descriptor' && req.method === 'GET') {
-        const data = {
-          ...reference(grant),
-          allow: grant.allow,
-          uploads: grant.allow.includes('chat') ? { count: uploadCount, bytes: uploadLimit } : undefined,
-          policy: grant.policy,
-          expires: grant.expires,
-          workspaceName: basename(ws.root),
-          features: ['conversations', 'runs', 'terminals'],
-        }
+        const data = describe(grant, ws.root, parent)
         return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(data))
       }
       const run = /^\/runs(?:\/(run_[a-f0-9]{24}))?$/.exec(url)
@@ -333,7 +412,7 @@ export function gateway(
           if (['merge', 'publish', 'repository', 'agents'].includes(action)) res.setTimeout(95000)
           const authorized = () => {
             try {
-              return server.listening && devices.grant(device)?.revision === revision
+              return server.listening && target.grant(device)?.revision === revision
             } catch {
               return false
             }
@@ -351,7 +430,7 @@ export function gateway(
         if (!valid(action, input) || (size > 24576 && !input.attachments)) return deny(400)
         try {
           if (
-            devices.grant(device)?.revision !== revision ||
+            target.grant(device)?.revision !== revision ||
             (input.members !== undefined && !current.allow.includes('projects'))
           )
             return deny(403)
@@ -368,7 +447,7 @@ export function gateway(
                 ? cleanEnv()
                 : undefined,
           })
-          if (devices.grant(device)?.revision !== revision) return deny(403)
+          if (target.grant(device)?.revision !== revision) return deny(403)
           res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(value))
         } catch (error) {
           // Never echo Runtime diagnostics, paths or native output to a phone.
@@ -431,7 +510,7 @@ export function gateway(
         abort.signal,
       )
         .then(({ value }) => {
-          if (devices.grant(device)?.revision !== revision) return deny(403)
+          if (target.grant(device)?.revision !== revision) return deny(403)
           if (!value) return deny(404)
           res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(value))
         })
@@ -443,8 +522,11 @@ export function gateway(
     const grant = await authenticate()
     if (!grant) return deny(401)
     if (!permits(grant, 'read')) return deny(403)
-    void stream(res, grant.id, grant.revision, route[1]).catch(() => res.destroy())
+    void stream(res, target, grant.id, grant.revision, parent?.id ?? grant.id, route[1]).catch(() => res.destroy())
   }
+  server.once('close', () => {
+    for (const target of linked.values()) target.recovery.close()
+  })
   server.once('close', recovery.close)
   server.once('close', push.close)
   server.maxConnections = 48
@@ -461,7 +543,20 @@ export function gateway(
   return {
     server,
     disconnect,
-    recover: recovery.start,
+    recover() {
+      recovery.start()
+      if (!shared) return
+      for (const parent of devices.list()) {
+        if (!library.enabled(parent)) continue
+        for (const binding of deviceRegistry(ws).bindings(parent)) {
+          try {
+            context(parent, binding.workspace)
+          } catch {
+            /* Unavailable workspace. Never substitute another directory. */
+          }
+        }
+      }
+    },
     revoke(id: string) {
       devices.revoke(id)
       disconnect(id)

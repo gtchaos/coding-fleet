@@ -156,6 +156,7 @@ function remotePage(
     '../shared/terminal/policy.js',
     'client/target.js',
     'client/inbox.js',
+    'client/workspaces.js',
     'client/settings.js',
     'client/overview.js',
     'client/navigation.js',
@@ -2065,6 +2066,107 @@ test('Web opens a local draft, recovers a lost first receipt and reconnects to t
   assert.ok(third.requests.every((r) => !r.body))
 })
 
+test('Bot history keeps its name across reconnects and separates approval from tool chatter', async (t) => {
+  const origin = 'https://dev.example.ts.net'
+  const info = {
+    host: 'server',
+    origin,
+    page: origin,
+    workspace: 'test',
+    workspaceName: 'Test',
+    id: 'phone',
+    allow: ['chat', 'create', 'approval', 'stop'],
+    features: ['conversations'],
+  }
+  const page = remotePage(t, '', new Map(), info.features)
+  const { client, requests, element } = page
+  const reply = async (path: string, body: unknown) => {
+    assert.equal(requests.at(-1)?.url, path)
+    requests.at(-1)!.reply(Response.json(body))
+    await setImmediate()
+  }
+  const bot = { id: 'lin', name: 'Lin', role: 'Review', home: 'saved' }
+  const input = { id: 'i1', from: 'user', body: 'You are Lin. Review\n\nThoughts?' }
+  const picture = { id: 'i2', from: 'user', body: '[Image #1]', images: [1] }
+  const history = {
+    items: [input, picture],
+    state: 'running',
+    agent: { tool: 'claude' },
+    bot,
+    stream: {
+      turnId: 'task',
+      streaming: true,
+      text: 'Planning a search',
+      progress: 'Inspecting commits',
+      tools: ['$ git log'],
+      permission: { id: 'request', title: 'Allow access?', once: [0], labels: ['Once'] },
+    },
+  }
+  client.fleetChats.select('saved')
+  await reply('/descriptor', info)
+  await reply('/conversations/saved/history', history)
+  assert.equal(element('#topic').textContent, bot.name)
+  assert.match(page.content(), /Thoughts/)
+  assert.match(page.content(), /Replying/)
+  assert.match(page.content(), /View image 1/)
+  assert.doesNotMatch(page.content(), /Image #1/)
+  assert.match(page.content(), /Allow access/)
+  assert.match(page.content(), /Stop reply/)
+  assert.doesNotMatch(page.content(), /Planning|Inspecting|git log|You are Lin/)
+  void client.connect()
+  await reply('/descriptor', info)
+  assert.equal(element('#topic').textContent, bot.name)
+  assert.match(page.content(), /Thoughts/)
+  await reply('/conversations/saved/history', {
+    ...history,
+    stream: undefined,
+    state: 'idle',
+    items: [input, picture, { id: 'a1', from: 'agent', body: 'Here is my answer' }],
+  })
+  assert.match(page.content(), /Here is my answer/)
+  assert.doesNotMatch(page.content(), /Replying|Allow access|Stop reply/)
+})
+
+test('Workspace switching isolates drafts, blocks stale tabs and forgets every view', async (t) => {
+  const origin = 'https://dev.example.ts.net'
+  const home = {
+    host: 'server',
+    origin,
+    page: origin,
+    workspace: 'test',
+    id: 'phone',
+    allow: ['chat', 'create'],
+    features: ['conversations'],
+    revision: 1,
+  }
+  const key = 'fleet.grant.v1.' + JSON.stringify([home.host, origin, home.workspace, home.id])
+  const storage = new Map([
+    ['fleet.active.v1', key],
+    [key, JSON.stringify({ info: home, token: 'paired' })],
+  ])
+  const view = () => {
+    const page = remotePage(t, '', storage, home.features, true)
+    Object.assign(page.location, { reload() {} })
+    return page.client.fleetTarget
+  }
+  const stale = view()
+  const current = view()
+  current.remember('display', 'dark')
+  current.remember('bot-form', 'primary draft')
+  const child = { ...home, workspace: 'folder', id: 'child', primary: { id: home.id, workspace: home.workspace } }
+  current.switchTo(child)
+  await assert.rejects(stale.current('/conversations', { method: 'POST' }), /Pairing changed/)
+  const folder = view()
+  assert.equal(folder.recall('display'), 'dark')
+  assert.equal(folder.recall('bot-form'), null)
+  folder.remember('bot-form', 'child draft')
+  folder.switchTo(home)
+  const returned = view()
+  assert.equal(returned.recall('bot-form'), 'primary draft')
+  returned.forget(true)
+  assert.equal(storage.size, 0)
+})
+
 test('Mobile Bots create a scoped draft and keep photos out of storage across rejected sends', async (t) => {
   const storage = new Map<string, string>()
   const info = {
@@ -2164,10 +2266,10 @@ test('Mobile Bots create a scoped draft and keep photos out of storage across re
   pick('beta').click()
   assert.match(picker.attributes.get('aria-label')!, /Pi · chat · beta/)
   const modeButton = form.querySelector('.execution-mode')!
-  assert.equal(modeButton.text.trim(), 'Text only')
+  assert.equal(modeButton.text.trim(), 'No tools')
   await modeButton.click()
   assert.equal(pick('Auto (YOLO)').disabled, true)
-  pick('Text only').click()
+  pick('No tools').click()
   await picker.click()
   pick('Claude Code').click()
   await respond('/conversations/options/claude', { agents: [agent] })

@@ -17,9 +17,9 @@ The first new or upgraded Git grant converts the shared Device registry to forma
 Fleet keeps conversations, activity and occasional tools separate, following [Orca’s mobile navigation](https://github.com/stablyai/orca/blob/07f7dcd78ebb1114d9e4bf71294f75397a19072b/mobile/src/home/tabs/home-tab-order.ts).
 
 - **Updates** shows Bots, blocked and active Conversations, and the paired computer. Tap the computer name for connection details or the gear for Settings.
-- **Bots** is available with chat and create access. Tap **＋** to name a Bot, describe its role and pick a model. Creating the profile starts no agent. The Host saves the profile for this Device and workspace. The first message creates its Home and includes the role as ordinary user text. Anyone with read access to the workspace can read that Conversation, including the role. Keep secrets out of it. Open the Bot again to continue in the same Home. This first version has no group rooms or automatic memory.
+- **Bots** is available with chat and create access. Tap **＋** to name a Bot, describe its role and pick a model. Creating the profile starts no agent. The Host saves the profile for this Device and workspace. The first message creates its Home and includes the role as ordinary user text. Anyone with read access to the workspace can read that Conversation, including the role. Keep secrets out of it. Open the Bot again to continue in the same Home. The chat shows a reply indicator until the saved answer arrives. Tool progress and intermediate text stay out of the thread. Approval prompts and delivery warnings remain visible. Find the role in **Chat details**. This first version has no group rooms or automatic memory.
 - **Chats** groups Conversations by Bot and workspace, with saved Runs below. Use the bottom search field or filter unread chats. Tap the purple **＋** to start a draft. Pick the agent and model beside the attachment button. Choices come from eligible adapters and depend on account availability. Sending the first message binds that chat to its route. Start another chat to change models.
-- **Images** can be added with **＋** inside a compatible composer. Select up to six PNG, JPEG, GIF or WebP images totaling 8 MiB. Reselect them after reloading the page. Tap **View image** in history to load an image.
+- **Images** can be added with **＋** inside a compatible composer. Select up to six PNG, JPEG, GIF or WebP images totaling 8 MiB. Reselect them after reloading the page. Tap **View image** in history to load an image. Pi models that report image input in the native catalog accept photos even in **No tools** mode. Fleet passes temporary image files to Pi and removes them after the turn. Conversation history and the native session may retain the images.
 - **Chat details** opens from **…** in the header. Tap **Mark read** to advance the shared read position through the latest incoming item. **Stop reply** targets the displayed attempt.
 - **Check delivery** looks up the original request after a lost response. A cold reopen revalidates the target and checks the receipt without submitting again. Drafts and reading positions stay on this browser. Open a linked Run for its own progress, approvals and cancellation controls.
 - **Activity** puts outstanding decisions, blocked work and pending phone messages first, followed by active work and recent completions. Tap a task to open its conversation. The badge counts items needing attention.
@@ -31,6 +31,27 @@ Fleet keeps conversations, activity and occasional tools separate, following [Or
 In a multi-agent Run, tap **View activity** to open the participant list at a running worker. You can inspect recent tool outcomes without changing the recipient of your draft. Tap **Message** on a participant to switch recipients when available. **Review** jumps to the original tool request for a decision.
 
 If a draft outgrows its text box, tap **Expand**. **Collapse** or Escape returns to the compact editor. The draft, recipient and attachments stay in the same composer. Finish composing a character with your input method before sending.
+
+## Add workspaces on a paired phone
+
+The Host can share a dedicated folder with one Device that has chat and create access. The phone can list its immediate subfolders, open existing folders and ordinary Git checkouts, and create new folders. Only share a directory whose contents this Device may access. The picker limits which projects Fleet opens. It does not sandbox the agent.
+
+1. Create a directory outside any Git checkout, for example with `mkdir -m 700 "$HOME/Fleet Workspaces"`. Run `fleet pair devices` to find the Device ID.
+2. Add the entry below to `~/.coding-fleet/settings.json`, preserving other settings. Replace the ID and absolute path. Restart Fleet Server with the same workspace and origin.
+
+```json
+{
+  "remote": {
+    "workspaceDirectories": {
+      "DEVICE_ID": "/Users/me/Fleet Workspaces"
+    }
+  }
+}
+```
+
+3. Open **Chats → Workspaces → New workspace** on the phone. Enter a folder name and tap **Create and open**. To switch back, tap the workspace name and choose the original project.
+
+Each workspace has separate conversations, Bots and drafts. Switching leaves running work in place. The Device can add up to 64 workspaces. Symbolic links and linked worktrees are excluded. The Host account must own the shared directory and selected folders, with no group or other write permission. Additional workspaces inherit only the Device’s read, chat, create, stop, decision and approval grants. Revoking the pairing also revokes access to these workspaces.
 
 ## Return after a network change
 
@@ -193,7 +214,7 @@ fleet pair --qr --allow-all
 | Grant | On the phone | Boundary |
 | --- | --- | --- |
 | read | Read Conversations and Runs. | Includes past and future history. |
-| create | Start a Conversation or save a Bot profile for this Device. | Requires chat. Allows full OS account access via Auto unless restricted by an explicit policy. Choose only a model offered by an eligible adapter. The phone cannot set a command, publication policy or workspace. |
+| create | Start a Conversation or save a Bot profile for this Device. | Requires chat. Allows full OS account access via Auto unless restricted by an explicit policy. Choose only a model offered by an eligible adapter. The phone can open [shared workspaces](#add-workspaces-on-a-paired-phone). It cannot specify an arbitrary path, command or publication policy. |
 | chat | Type in the bottom composer. Tap Message beside another eligible participant to switch recipients. Check the @name before sending. | Direct Run messages and new managed Runs require an explicit Workers policy with automatic execution enabled. Queue text for an idle or running Leader or a running Worker. Sending may trigger commands, edits, network activity or paid model use under the Run's existing policy. |
 | decision | Tap Answer on an ordinary question and submit an option or a short answer. | The first valid response wins. This cannot authorize tools or governance approvals. |
 | approval | Read the command and requester, then choose **Deny** or **Allow once**. | Only a pending native tool request for this Conversation or Run and attempt. This grant gives full OS account access. No session-wide permission, publication or policy changes. |
@@ -218,9 +239,9 @@ In a new Conversation or Bot, choose the agent, model and execution mode. Each B
 | Claude Code | Ask uses isolated settings and native permission requests. | Accept edits and keep other native requests interactive. | Bypass native permission prompts. |
 | Codex | Ask opens a read-only sandbox with approvals on request. | Workspace write permits edits and sandboxed commands. | Full access without sandbox prompts. |
 | Antigravity (agy) | Default or Plan with terminal sandboxing. | Accept edits in the native session. | Native Auto and Fleet automatic decisions. |
-| Pi | Text only disables tools. Read only allows read, grep, find and ls. | Add edit and write. | Also enable Bash. |
+| Pi | No tools disables all tool calls. Read only allows read, grep, find and ls. | Add edit and write. | Also enable Bash. |
 
-With `chat,create` in Self mode, the phone can choose any mode offered by its agent. The default is Ask, or Text only for Pi. Auto lets the agent edit files and run commands without further confirmation. Pairings with an explicit Agent policy still require both an Auto ceiling and the current Host Auto setting for Auto-edit and Auto. Workers keep their separate delegation policy. Approval on the phone needs a separate approval grant. Ask follows native requests and can allow routine operations without prompting.
+With `chat,create` in Self mode, the phone can choose any mode offered by its agent. The default is Ask, or No tools for Pi. Auto lets the agent edit files and run commands without further confirmation. Pairings with an explicit Agent policy still require both an Auto ceiling and the current Host Auto setting for Auto-edit and Auto. Workers keep their separate delegation policy. Approval on the phone needs a separate approval grant. Ask follows native requests and can allow routine operations without prompting.
 
 Pi uses a tool allowlist, with extensions, MCP and project configuration disabled in these Device sessions. Its file tools can access files outside the project under the Host account. Pi does not offer per-command approval here. Antigravity must confirm the selected mode before the first prompt.
 

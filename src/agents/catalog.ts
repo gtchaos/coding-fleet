@@ -1,13 +1,15 @@
 import type { Tool } from '../types.ts'
 
-export type Model = { provider: string; model: string }
+export type Model = { provider: string; model: string; images?: boolean }
 export function parseCatalog(tool: Tool, output: string) {
   const models: Model[] = []
   let table = false
+  let images = -1
   for (const raw of output.split('\n')) {
     const line = raw.trim()
     if (tool === 'pi' && /^provider\s+model\b/i.test(line)) {
       table = true
+      images = line.toLowerCase().split(/\s+/).indexOf('images')
       continue
     }
     if (tool === 'agy') {
@@ -21,7 +23,11 @@ export function parseCatalog(tool: Tool, output: string) {
       : tool === 'opencode'
         ? /^([a-z0-9_.-]+)\/([\w./:@+-]+)$/.exec(line)
         : null
-    if (match) models.push({ provider: match[1], model: match[2] })
+    if (match) {
+      const model: Model = { provider: match[1], model: match[2] }
+      if (table && images >= 0) model.images = line.split(/\s+/)[images] === 'yes'
+      models.push(model)
+    }
   }
   return models
 }

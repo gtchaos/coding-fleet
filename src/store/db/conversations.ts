@@ -1318,6 +1318,12 @@ export function conversations(
 
   return {
     send,
+    isBotHome(conversation: string) {
+      return query((db) => {
+        chatAccess(db, conversation)
+        return isHome(db, conversation)
+      })
+    },
     visibleTurn(conversation: string, attempt: string) {
       checkWorkspace()
       return query((db) => {

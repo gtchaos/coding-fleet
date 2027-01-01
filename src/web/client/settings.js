@@ -115,7 +115,7 @@ globalThis.fleetSettings = (() => {
         row(group(), names.hosts, () => visit('hosts'), 'computer', computer)
         const general = group()
         option(general, 'appearance', themes[prefs.theme])
-        option(general, 'bell')
+        if (!fleetTarget.load()?.info.primary) option(general, 'bell')
         const display = group()
         if (data.allow.includes('terminal')) option(display, 'terminal')
         option(display, 'chat')

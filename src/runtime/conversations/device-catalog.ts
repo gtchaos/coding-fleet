@@ -102,15 +102,16 @@ export function deviceCatalog(
       const flags = tool === 'pi' ? textOnly : []
       const output = await read(binary, [...flags, ...adapters[tool].catalog!])
       const catalog = parseCatalog(tool, output)
-      const groups = new Map<string, Set<string>>()
-      for (const { provider, model } of catalog) {
+      const groups = new Map<string, { provider: string; images: boolean; names: Set<string> }>()
+      for (const { provider, model, images = false } of catalog) {
         if (!validModelName(model)) continue
-        const group = groups.get(provider) ?? new Set<string>()
-        group.add(model)
-        groups.set(provider, group)
+        const key = JSON.stringify([provider, images])
+        const group = groups.get(key) ?? { provider, images, names: new Set<string>() }
+        group.names.add(model)
+        groups.set(key, group)
       }
-      for (const [provider, group] of groups) {
-        const models = [...group]
+      for (const { provider, images, names } of groups.values()) {
+        const models = [...names]
         try {
           const access = permissions(hostRoute({ tool, provider, model: models[0] }, env))
           if (!access.modes.length) continue
@@ -120,7 +121,7 @@ export function deviceCatalog(
             ...(tool === 'pi' ? { provider } : {}),
             requiredModel: true,
             models,
-            images: false,
+            images,
           })
         } catch {
           // Ignore provider IDs that the host cannot bind.
@@ -158,7 +159,10 @@ export function deviceCatalog(
       return { agents, blocked }
     },
     supportsRestrictedPi,
-    async select(input: { agent: string; model?: string; provider?: string; execution?: ChatMode }) {
+    async select(
+      input: { agent: string; model?: string; provider?: string; execution?: ChatMode },
+      withImages = false,
+    ) {
       const { agent: tool, model, provider } = input
       need(typeof tool === 'string' && tool !== 'native', 'Invalid agent')
       need(tool === 'pi' ? typeof provider === 'string' : provider === undefined, 'Invalid provider')
@@ -168,10 +172,9 @@ export function deviceCatalog(
       const agent = withMode(base, mode)
       if (model !== undefined) {
         const { rows } = await choices(tool as Tool, agent.binary!, true)
-        need(
-          rows.some((row) => row.provider === provider && row.models.includes(model)),
-          'Invalid model',
-        )
+        const choice = rows.find((row) => row.provider === provider && row.models.includes(model))
+        need(choice, 'Invalid model')
+        if (withImages) need(choice.images, 'Invalid attachments')
       }
       return agent
     },

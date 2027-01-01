@@ -19,7 +19,7 @@ globalThis.fleetComposer = (() => {
     ask: t('Ask', '询问'),
     edit: t('Auto-edit', '自动编辑'),
     auto: t('Auto (YOLO)', '自动（YOLO）'),
-    text: t('Text only', '纯文本'),
+    text: t('No tools', '无工具'),
     plan: t('Plan', '计划'),
   }
   function explanation(mode, tool) {
@@ -30,7 +30,11 @@ globalThis.fleetComposer = (() => {
       )
     if (mode === 'edit' && tool === 'pi')
       return t('Read and write files, including outside the project. No Bash.', '可读写项目内外的文件，不开放 Bash。')
-    if (mode === 'text') return t('Chat without tools or project files.', '仅聊天，关闭工具和项目上下文。')
+    if (mode === 'text')
+      return t(
+        'No tools or project context. Image support depends on the model.',
+        '关闭工具和项目上下文。能否发图片取决于模型。',
+      )
     if (mode === 'plan') return t('Use Antigravity planning mode.', '使用 Antigravity 计划模式。')
     if (mode === 'auto')
       return t('May edit files and run commands without asking.', '可直接修改文件、执行命令，无需逐次确认。')
@@ -61,6 +65,23 @@ globalThis.fleetComposer = (() => {
     close.setAttribute('aria-label', t('Close', '关闭'))
     icon(close, 'close')
   }
+  // Reuse Pi's capabilities when a first message opens the saved thread.
+  // The host checks the native catalog again before accepting photos.
+  let piModels
+  function catalog(path) {
+    const generation = fleetTarget.generation
+    if (path !== 'options/pi') return fleetResource('/conversations/' + path)
+    if (piModels?.generation === generation && piModels.expires > Date.now()) return piModels.request
+    const request = fleetResource('/conversations/options/pi')
+    piModels = { generation, request, expires: Date.now() + 60000 }
+    const clear = () => {
+      if (piModels?.request === request) piModels = undefined
+    }
+    request.then((result) => {
+      if (!result.agents?.length) clear()
+    }, clear)
+    return request
+  }
   function modelControl(parent, initial, change, active, details) {
     const editable = !details
     let selected = initial?.tool ? initial : undefined
@@ -79,7 +100,7 @@ globalThis.fleetComposer = (() => {
       try {
         let entry = cache.get(path)
         if (!entry || entry.expires <= Date.now()) {
-          entry = { request: fleetResource('/conversations/' + path), expires: Date.now() + 60000 }
+          entry = { request: catalog(path), expires: Date.now() + 60000 }
           cache.set(path, entry)
         }
         const result = await entry.request
@@ -275,6 +296,9 @@ globalThis.fleetComposer = (() => {
     return {
       button: buttonEl,
       modeButton,
+      updateImages(previous, images) {
+        if (matches(previous)) selected = { ...selected, images }
+      },
       get ready() {
         return !!selected && (!editable || !!execution)
       },
@@ -501,6 +525,7 @@ globalThis.fleetComposer = (() => {
     const note = add(wrapper, 'small', '', 'feedback')
     note.setAttribute('role', 'status')
     dock.hidden = false
+    const conflict = t('Remove photos or choose a model that supports them.', '请移除图片或选择支持图片的模型。')
     function sync() {
       const chosen = picker.value
       input.readOnly = !!draft.requestId
@@ -512,8 +537,8 @@ globalThis.fleetComposer = (() => {
         submit.textContent = t('Check delivery', '查询结果')
         submit.setAttribute('aria-label', 'Check delivery')
       } else sendIcon(submit)
-      if (!input.readOnly && draft.hasFiles && plus.hidden && !note.textContent)
-        note.textContent = t('Remove photos or choose a model that supports them.', '请移除图片或选择支持图片的模型。')
+      if (note.textContent === conflict) note.textContent = ''
+      if (!input.readOnly && draft.hasFiles && plus.hidden && !note.textContent) note.textContent = conflict
       const missing = draft.hasFiles && (!localFiles.get(draft)?.length || plus.hidden)
       submit.disabled = !input.readOnly && (!picker.ready || missing || (!input.value.trim() && !draft.hasFiles))
       input.style.height = 'auto'
@@ -564,6 +589,19 @@ globalThis.fleetComposer = (() => {
     }
     input.oninput = () => changed(false)
     sync()
+    // Pinned routes and restored drafts predate the current Pi catalog.
+    // Let the user type immediately while checking just this model.
+    const pinned = picker.value
+    if (info.uploads && pinned?.tool === 'pi' && !draft.requestId) {
+      void catalog('options/pi')
+        .then(({ agents }) => {
+          if (!active()) return
+          const match = agents.find((row) => row.provider === pinned.provider && row.models.includes(pinned.model))
+          picker.updateImages(pinned, !!match?.images)
+          if (!input.readOnly) sync()
+        })
+        .catch(() => {})
+    }
     async function send() {
       if (submit.disabled || !active()) return
       const check = !!draft.requestId

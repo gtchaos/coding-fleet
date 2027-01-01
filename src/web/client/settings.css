@@ -295,3 +295,56 @@ article :is(.markdown, p),
 .agent-usage .pref-value {
   font-size: 13px;
 }
+.workspace-picker {
+  font-size: 16px;
+  margin-top: 18px;
+}
+.workspace-picker .pref-row[aria-current="true"] {
+  color: var(--accent);
+}
+.workspace-error:not(:empty) {
+  font-size: 14px;
+  color: var(--muted);
+  padding: 8px 4px;
+}
+.workspace-create {
+  display: grid;
+  gap: 12px;
+  padding: 8px 0 16px;
+}
+.workspace-create input {
+  min-width: 0;
+  width: 100%;
+  padding: 14px;
+  background: var(--soft);
+  border-radius: 14px;
+  font-size: 16px;
+}
+.workspace-create .primary {
+  min-height: 48px;
+  border-radius: 16px;
+  font-size: 16px;
+}
+.workspace-create .workspace-error {
+  color: var(--red);
+}
+.phone-title .current-workspace {
+  display: block;
+  width: auto;
+  min-width: 44px;
+  max-width: 64%;
+  margin-right: 0;
+  padding: 0 4px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 14px;
+  font-weight: 500;
+}
+.phone-title .current-workspace svg {
+  width: 17px;
+  height: 17px;
+  vertical-align: -3px;
+  margin-right: 6px;
+}

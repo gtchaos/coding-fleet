@@ -49,6 +49,31 @@ globalThis.fleetIndex = (() => {
       plus.setAttribute('aria-label', t('Create Bot', '新建 Bot'))
       plus.onclick = () => select('create-bot')
     }
+    const workspaceView = page === 0 && !!history.state?.workspaces
+    if (page === 0) {
+      const tabs = add(parent, 'div', '', 'index-tabs')
+      for (const [label, value] of [
+        [t('Chats', '对话'), false],
+        [t('Workspace', '工作区'), true],
+      ]) {
+        const control = add(tabs, 'button', label)
+        control.setAttribute('aria-pressed', String(value === workspaceView))
+        control.onclick = () => {
+          if (value === workspaceView) return
+          history.replaceState(fleetTarget.state({ page, workspaces: value }), '')
+          lookup.value = filter.value = ''
+          content.replaceChildren()
+          render()
+        }
+      }
+      parent = add(parent, 'div', '')
+      if (workspaceView && data.workspaces) return fleetWorkspaces.open(parent, info)
+      if (!workspaceView && data.workspaces) {
+        const current = add(heading, 'button', workspace, 'current-workspace')
+        icon(current, 'folder')
+        current.onclick = () => tabs.children[1].click()
+      }
+    }
     try {
       const { chats, bots } = await fleetResource('/conversations/inbox')
       if (!parent.isConnected) return
@@ -82,7 +107,6 @@ globalThis.fleetIndex = (() => {
         const when = add(control, 'time', stamp(item?.updatedAt))
         if (item?.unread) when.setAttribute('aria-label', t('Unread', '未读') + ' · ' + when.textContent)
       }
-      let workspaceView = false
       function draw() {
         parent.replaceChildren()
         const query = lookup.value.trim().toLowerCase()
@@ -133,18 +157,6 @@ globalThis.fleetIndex = (() => {
         } else if (activity) {
           for (const item of results) row(parent, item, byHome.get(item.conversation))
         } else {
-          const tabs = add(parent, 'div', '', 'index-tabs')
-          for (const [name, value] of [
-            [t('Chats', '对话'), false],
-            [t('Workspace', '工作区'), true],
-          ]) {
-            const button = add(tabs, 'button', name)
-            button.setAttribute('aria-pressed', String(value === workspaceView))
-            button.onclick = () => {
-              workspaceView = value
-              draw()
-            }
-          }
           if (workspaceView) {
             const block = group(parent, workspace)
             add(block, 'p', t('Paired workspace', '已配对工作区') + ' · ' + results.length + t(' chats', ' 个对话'))

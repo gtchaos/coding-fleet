@@ -953,22 +953,6 @@ html[data-keyboard] .chat-welcome .bot-face {
 html[data-keyboard] .chat-welcome strong {
   font-size: 18px;
 }
-.role-note {
-  font-size: 13px;
-  color: var(--muted);
-  text-align: right;
-  margin: 6px 0;
-}
-.role-note summary {
-  min-height: 44px;
-  line-height: 44px;
-  cursor: pointer;
-}
-.role-note :where(div) {
-  white-space: pre-wrap;
-  text-align: left;
-}
-
 @media (max-width: 360px) {
   .chat-editor .composer-bar {
     gap: 4px;
@@ -1125,4 +1109,8 @@ html[data-keyboard] .chat-welcome strong {
   .fixed-tab {
     height: 44px;
   }
+}
+
+header:not([hidden]) + main .loading-back {
+  display: none;
 }
