@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto'
 import { workersPolicy, readManaged, testFolder, sid, openScreen, cli, typesKeys, until } from './helpers.ts'
 import { attachTarget } from '../src/runtime/orchestration/attach.ts'
 import { createTask, projectMembers, taskRoot } from '../src/runtime/orchestration/project.ts'
-import { scope, remoteDirectory } from '../src/devices/scope.ts'
+import { remoteDirectory } from '../src/devices/scope.ts'
 import { registry } from '../src/server/devices.ts'
 import { workspace } from '../src/store/workspace.ts'
 import { runId as identity } from '../src/store/db/runs/run-store.ts'
@@ -85,8 +85,8 @@ test('one native conversation edits two isolated repositories and keeps its laun
 
   const origin = 'https://example.test'
   fs.mkdirSync(remoteDirectory(), { recursive: true, mode: 0o700 })
-  const devices = registry(scope(ws, origin), origin)
-  const device = devices.identify(devices.exchange(devices.invite(['chat', 'create'], workersPolicy()))!)
+  const devices = registry(ws, origin)
+  const device = devices.identify((await devices.exchange(devices.invite(['chat', 'create'], workersPolicy())))!)
   assert.ok(device)
   const runId = identity(dir)
   fs.renameSync(p.root, p.root + '-moved')
@@ -135,10 +135,12 @@ test('phone creation and per-repo review bind the project, device, selected memb
   const ws = workspace(r.cwd)
   fs.mkdirSync(remoteDirectory(), { recursive: true, mode: 0o700 })
   const origin = 'https://example.test'
-  const devices = registry(scope(ws, origin), origin)
-  const grant = (...allow: Capability[]) =>
-    devices.identify(devices.exchange(devices.invite(allow, allow.includes('create') ? workersPolicy() : undefined))!)!
-  const device = grant('projects', 'chat', 'create', 'code', 'publish')
+  const devices = registry(ws, origin)
+  const grant = async (...allow: Capability[]) =>
+    devices.identify(
+      (await devices.exchange(devices.invite(allow, allow.includes('create') ? workersPolicy() : undefined)))!,
+    )!
+  const device = await grant('projects', 'chat', 'create', 'code', 'publish')
   r.stub(
     'codex',
     "console.log(JSON.stringify({type:'thread.started',thread_id:'" +
@@ -157,7 +159,7 @@ test('phone creation and per-repo review bind the project, device, selected memb
         args: { input: request, device: id, origin },
       })
     ).value as Fields
-  await assert.rejects(start(grant('chat', 'create')), /revoked/)
+  await assert.rejects(start(await grant('chat', 'create')), /revoked/)
   const first = await start(device)
   assert.equal((await start(device)).runId, first.runId)
   await assert.rejects(start(device, { ...input, members: 'other' }), /different request/)
@@ -172,7 +174,8 @@ test('phone creation and per-repo review bind the project, device, selected memb
   assert.ok(validHostFields('repository', { ...summary, member: 'web' }))
   assert.deepEqual(view({}).members, ['api', 'web'])
   assert.throws(() => view({ member: 'other' }))
-  assert.throws(() => view({ member: 'api' }, grant('code')))
+  const codeOnly = await grant('code')
+  assert.throws(() => view({ member: 'api' }, codeOnly))
   assert.throws(() => view({ member: 'api' }, device, 'merge'))
   const web = view({ member: 'web' })
   r.git(r.cwd + '/web', 'remote', 'add', 'origin', 'https://github.com/example/shop-web.git')

@@ -1,3 +1,5 @@
+import { scope } from '../src/devices/scope.ts'
+import { workspace } from '../src/store/workspace.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -162,10 +164,10 @@ test('storage picker writes a backup and lists it in a terminal', { skip: !types
 })
 
 test('recovering a missing work database keeps later Device pairings and revocations', async (t) => {
-  repo(t)
-  const devices = deviceRegistry()
+  const ws = workspace(repo(t).cwd)
+  const devices = deviceRegistry(ws)
   const origin = 'https://host.example'
-  const target = { host: devices.initialize(), origin, page: origin, workspace: 'a'.repeat(64) }
+  const target = { host: devices.initialize(), origin, page: origin, workspace: scope(ws, origin) }
   const lost = devices.issue(target, ['terminal'])
   update((profile) => {
     profile.chatPermissions = 'ask'

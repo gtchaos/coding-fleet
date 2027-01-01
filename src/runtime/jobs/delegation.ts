@@ -28,7 +28,7 @@ export async function delegateProposal(root: string, conversation: string, reply
     const profile = settings()
     need(
       scope(ws, remote.origin) === remote.workspace &&
-        checkSource(deviceRegistry(), remote) === 'allowed' &&
+        checkSource(deviceRegistry(ws), remote) === 'allowed' &&
         profile.chatPermissions === 'auto' &&
         canSend(remote, agent, { mode: 'workers', auto: false, settings: profile }) &&
         hostRoute(agent, env).binary === agent.binary &&

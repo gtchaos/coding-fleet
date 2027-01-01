@@ -262,7 +262,7 @@ export type { DeviceAction } from '../conversations/device.ts'
 export type { TerminalCall, TerminalInfo } from '../terminal/protocol.ts'
 export type RunObservation = Awaited<ReturnType<typeof import('./methods/runs/observe.ts').observe>>
 export { managedRunId } from '../orchestration/caller.ts'
-export { drainTerminals, fenceTerminalSwitch } from '../terminal/maintenance.ts'
+export { drainTerminals, fenceTerminalSwitch, withGrantUpgrade } from '../terminal/maintenance.ts'
 export { protocolVersion as terminalProtocol } from '../terminal/protocol.ts'
 export { agentManager, type AgentCommand } from './agent-manager.ts'
 

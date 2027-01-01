@@ -2822,8 +2822,8 @@ test('local /ps attaches to the exact shell after Device revocation and stops it
   const { deviceRegistry } = await import('../src/devices/registry.ts')
   const { workspace } = await import('../src/store/workspace.ts')
   const { terminal } = await import('../src/runtime/terminal/service.ts')
-  const devices = deviceRegistry()
   const ws = workspace(r.cwd)
+  const devices = deviceRegistry(ws)
   const origin = 'https://test.example'
   const target = { host: devices.initialize(), workspace: scope(ws, origin), origin, page: origin }
   const { grant } = devices.issue(target, ['terminal'])

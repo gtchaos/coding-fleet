@@ -51,11 +51,9 @@ export function terminal(root: string, call: TerminalCall, environment: NodeJS.P
   const owner = JSON.stringify(['local', cwd, identity])
   function authorize() {
     if (grant === undefined) return
-    need(
-      grant.page === grant.origin && grant.workspace === scope(workspace(cwd), grant.origin),
-      'Terminal access denied',
-    )
-    const evidence = deviceRegistry().evidence(grant)
+    const ws = workspace(cwd)
+    need(grant.page === grant.origin && grant.workspace === scope(ws, grant.origin), 'Terminal access denied')
+    const evidence = deviceRegistry(ws).evidence(grant)
     need(evidence.state !== 'unavailable', 'Terminal authorization unavailable')
     need(
       evidence.state === 'allowed' &&

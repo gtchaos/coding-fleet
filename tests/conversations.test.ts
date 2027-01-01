@@ -1,3 +1,4 @@
+import { scope } from '../src/devices/scope.ts'
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
@@ -1638,9 +1639,9 @@ test('remote input and receipt share one grant across rotations and never acquir
   const { ws, chat } = setup(t)
   const { requestKey, sourceOf, checkSource } = await import('../src/devices/source.ts')
   const { deviceRegistry } = await import('../src/devices/registry.ts')
-  const repo = deviceRegistry()
+  const repo = deviceRegistry(ws)
   const origin = 'https://test.example'
-  const target = { host: repo.initialize(), workspace: 'a'.repeat(64), origin, page: origin }
+  const target = { host: repo.initialize(), workspace: scope(ws, origin), origin, page: origin }
   const { grant, token } = repo.issue(target, ['chat', 'create'])
   const source = sourceOf(grant)
   const id = crypto.randomUUID(),

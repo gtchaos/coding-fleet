@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Device registry format 2.** New Git pairings and the first authenticated request from an existing Git Device pin its checkout’s Git directory. Existing permissions and expiry stay unchanged. Reconnect each Git Device to resume its queued work. Older builds cannot read the converted registry. See the [Server upgrade notes](docs/remote.md).
+
 - **Store schema 19.** Close older builds and keep a matching backup before opening a profile from v0.8.0. New Runs store their files under the global Run ID. Existing directories stay in place. Keep using `--run NAME` or `-f NAME` to select a Run.
 - Plans can omit `branch` for an independent `fleet/<run-id>/integration` branch. An explicit integration branch cannot be claimed by another Run.
 

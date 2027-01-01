@@ -1202,7 +1202,7 @@ test('passive Device previews never start Runtime, acquire agent access or postp
   const { deviceRegistry } = await import('../src/devices/registry.ts')
   const { conversations } = await import('../src/store/db/conversations.ts')
   const ws = workspace(r.cwd)
-  const repoGrants = deviceRegistry()
+  const repoGrants = deviceRegistry(ws)
   const origin = 'https://example.test'
   const { grant } = repoGrants.issue(
     { origin, page: origin, host: repoGrants.initialize(), workspace: scope(ws, origin) },

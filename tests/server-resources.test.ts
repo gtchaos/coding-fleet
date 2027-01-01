@@ -15,7 +15,7 @@ import fs from 'node:fs'
 async function fixture(t: test.TestContext) {
   const { cwd } = testFolder(t)
   const ws = workspace(cwd)
-  const repo = deviceRegistry()
+  const repo = deviceRegistry(ws)
   const dispatch = resources(ws)
   const server = createServer((req, res) => {
     const token = req.headers.authorization?.slice(7) ?? ''

@@ -363,7 +363,8 @@ test('Workspace shells survive revocation and transfer their exact writer to ano
   const { scope } = await import('../src/devices/scope.ts')
   const { deviceRegistry } = await import('../src/devices/registry.ts')
   const { workspace } = await import('../src/store/workspace.ts')
-  const repo = deviceRegistry()
+  const ws = workspace(cwd)
+  const repo = deviceRegistry(ws)
   const origin = 'https://example.test'
   const target = { origin, page: origin, host: repo.initialize(), workspace: scope(workspace(cwd), origin) }
   const first = repo.issue(target, ['terminal'])
@@ -421,7 +422,7 @@ test('Workspace shells survive revocation and transfer their exact writer to ano
     const current = path.join(tmp, '.coding-fleet', 'fleet-devices.json')
     const file = path.join(tmp, '.coding-fleet', 'remote', 'grants.json')
     fs.renameSync(current, file)
-    assert.equal(registry(target.workspace, origin).identify(rotated.token), first.grant.id)
+    assert.equal(registry(ws, origin).identify(rotated.token), first.grant.id)
     assert.ok(!fs.existsSync(current))
     fs.renameSync(file, file + '.missing')
     try {
