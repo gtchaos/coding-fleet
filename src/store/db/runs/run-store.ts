@@ -6,7 +6,7 @@ import { insertTaskFolder } from './sources.ts'
 import { findReceipt, type RequestIdentity } from '../mutation-receipts/mutation-receipt-store.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import { prepareRun, runMetadata, type RunHistoryRow } from './leader-attempts.ts'
-import { checkBinding } from './binding.ts'
+import { checkBinding, writeGuard } from './binding.ts'
 import { directory, directoryId, homeKey, runPattern, dataPath, type RunLocation } from './home.ts'
 import path from 'node:path'
 import { need } from '../../../governance/git.ts'
@@ -24,6 +24,14 @@ import { loadTasks, saveTasks } from '../tasks/task-store.ts'
 import { messageChanges, saveMessages } from '../messages/message-insert.ts'
 import { loadMessages, type MailFilter } from '../messages/message-store.ts'
 
+// Only a non-Git parent can authorize a task folder through a single
+// pairing. A Git root cannot expose multi-repository work to its Device.
+function deviceFilter(device: boolean) {
+  return device
+    ? " AND (task_folder IS NULL OR origin_root_id IN (SELECT id FROM workspace_roots WHERE kind='folder'))"
+    : ''
+}
+
 function visibilityFilter(visibleOnly: boolean) {
   return visibleOnly ? ' AND id NOT IN (SELECT run_id FROM archived_runs)' : ''
 }
@@ -31,7 +39,7 @@ function visibilityFilter(visibleOnly: boolean) {
 export function runEntries(
   { home, root }: RunLocation,
   only?: string,
-  { visibleOnly = false, includeUnavailable = false } = {},
+  { visibleOnly = false, includeUnavailable = false, device = false } = {},
 ) {
   return (
     query((db) => {
@@ -43,6 +51,7 @@ export function runEntries(
       const statement = db.prepare(
         'SELECT id,name FROM runs WHERE home=? AND origin_root_id=?' +
           filter +
+          deviceFilter(device) +
           selector +
           visibilityFilter(visibleOnly),
       )
@@ -54,12 +63,21 @@ export function runEntries(
 
 // A linked action already has an ID. Resolve it within its original home
 // before acquiring a write slot or scheduling a wake.
-export function runDirectory({ home, root }: RunLocation, run: string, visibleOnly = false) {
+export function runDirectory(ws: RunLocation, run: string, visibleOnly = false) {
+  return resolveDirectory(ws, run, visibleOnly, false)
+}
+
+export function deviceRunDirectory(ws: RunLocation, run: string) {
+  return resolveDirectory(ws, run, true, true)
+}
+
+function resolveDirectory({ home, root }: RunLocation, run: string, visibleOnly: boolean, device: boolean) {
   need(fs.existsSync(home), 'Unknown Run')
   const row = query((db) =>
     db
       .prepare(
         `SELECT directory FROM runs WHERE home=? AND id=? AND origin_root_id=? AND json_valid(metadata)` +
+          deviceFilter(device) +
           visibilityFilter(visibleOnly),
       )
       .get(homeKey(home), run, rootId(origin({ home, root }))),
@@ -209,6 +227,7 @@ export function writeRun(
     need(source.expectedOrigin === owner, 'Workspace changed')
   const key = homeKey(home)
   transaction((db) => {
+    writeGuard.getStore()?.()
     need(rootId(origin(ws)) === owner && homeKey(home) === key && directory(dir) === binding, 'Workspace changed')
     if (state.ref && state.ref !== previous?.state.ref) checkIntegrationOwner(db, location, run, state.ref)
     if (previous) {
@@ -242,7 +261,10 @@ export function writeRun(
     } else {
       const workspace = ensureOrigin(db, location)
       if (startRequest) checkLaunch(db, workspace, location, startRequest.key)
-      if (startRequest?.origin) need(startRequest.origin.scope === owner, 'Conversation workspace changed')
+      if (startRequest?.origin) {
+        need(!project, 'A multi-repository Run cannot join a Conversation')
+        need(startRequest.origin.scope === owner, 'Conversation workspace changed')
+      }
       db.prepare(`INSERT INTO runs(id,home,name,directory,metadata,history_count,updated_at,launch_key,launch_request,task_folder,workspace_id,origin_root_id)
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).run(
         run,

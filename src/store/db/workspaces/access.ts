@@ -56,6 +56,17 @@ export function checkLaunch(db: DatabaseSync, workspace: string | null, location
   need(!deleted, 'Conversation deleted')
 }
 
+// Resolve just the paired root. A shared folder retains its original label.
+export function workspaceName(ws: RunLocation) {
+  return query((db) => {
+    const row = db
+      .prepare(`SELECT w.name FROM workspace_roots o
+      JOIN workspaces w ON w.id=o.workspace_id WHERE o.id=?`)
+      .get(originId(ws))
+    return row ? String(row.name) : undefined
+  })
+}
+
 // A linked folder keeps its own root. Project membership does not widen file access.
 export function registeredRoots() {
   return (

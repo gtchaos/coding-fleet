@@ -1,5 +1,6 @@
 import { deviceRegistry, type GrantRef } from '../../devices/registry.ts'
 import { scope } from '../../devices/scope.ts'
+import { originId } from '../../store/db/workspaces/access.ts'
 import { workspace } from '../../store/workspace.ts'
 import os from 'node:os'
 import path from 'node:path'
@@ -49,6 +50,7 @@ export function terminal(root: string, call: TerminalCall, environment: NodeJS.P
   const cwd = fs.realpathSync(root)
   const identity = directory(cwd)
   const owner = JSON.stringify(['local', cwd, identity])
+  let rootId: string | undefined
   function authorize() {
     if (grant === undefined) return
     const ws = workspace(cwd)
@@ -61,15 +63,20 @@ export function terminal(root: string, call: TerminalCall, environment: NodeJS.P
         evidence.grant.revision === grant.revision,
       'Terminal access denied',
     )
+    rootId = originId(ws, rootId)
     const { id, revision } = evidence.grant
     return { id, revision }
   }
   const device = authorize()
+  if (!device && call.op === 'create') {
+    const ws = workspace(cwd)
+    if (ws.root === cwd) rootId = originId(ws)
+  }
   if (call.op === 'attach') return attach()
-  if (call.op !== 'create') return callDaemon({ owner, call, device })
+  if (call.op !== 'create') return callDaemon({ owner, rootId, call, device }, authorize)
 
   async function attach(): Promise<Reply> {
-    let result = await callDaemon({ owner, call, device })
+    let result = await callDaemon({ owner, rootId, call, device }, authorize)
     if (result.status !== 'busy' || !result.holder) return result
     // Runtime may have been offline during revocation. Recheck only a
     // contended remote lease, then replace that exact generation atomically.
@@ -82,7 +89,8 @@ export function terminal(root: string, call: TerminalCall, environment: NodeJS.P
     } catch {
       // Missing evidence cannot displace a writer. Its lease is bounded.
     }
-    if (!active) result = await callDaemon({ owner, call, device: authorize(), releaseGeneration: generation })
+    if (!active)
+      result = await callDaemon({ owner, rootId, call, device: authorize(), releaseGeneration: generation }, authorize)
     if (result.status === 'busy') return { status: 'busy', retryMs: result.retryMs }
     return result
   }
@@ -96,5 +104,5 @@ export function terminal(root: string, call: TerminalCall, environment: NodeJS.P
     if (value !== undefined) env[k] = value
   }
   // A create can wait for Daemon election. Check the same grant again before sending.
-  return callDaemon({ owner, call, device, launch: { cwd, directory: identity, shell, env } }, authorize)
+  return callDaemon({ owner, rootId, call, device, launch: { cwd, directory: identity, shell, env } }, authorize)
 }

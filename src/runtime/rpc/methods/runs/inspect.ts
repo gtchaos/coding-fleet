@@ -91,35 +91,43 @@ export async function inspect(
   signal: AbortSignal,
   emit: (line: string) => void | Promise<void>,
 ) {
-  const ws =
-    a.op === 'observe' || a.op === 'chatHistory'
-      ? remoteRuns(workspace)
-      : selectRuns(workspace, a.op === 'list' || (a.op === 'locate' && a.resume) ? undefined : run, a.op === 'list')
+  if (a.op === 'observe' || a.op === 'chatHistory') {
+    need(!role, 'Only a user can observe Runs')
+    const { deviceGrant } = await import('../../../../devices/scope.ts')
+    const { permits } = await import('../../../../devices/registry.ts')
+    const { observe, chatHistory } = await import('./observe.ts')
+    const observer = a.approval
+    function authorize() {
+      // Local observers include the Host's notification monitor.
+      if (!observer) return []
+      const grant = deviceGrant(workspace, observer.origin, observer.device, observer.revision)
+      need(grant && permits(grant, 'read'), 'Access revoked')
+      return grant.allow
+    }
+    const permissions = authorize()
+    const ws = remoteRuns(workspace)
+    const result =
+      a.op === 'chatHistory'
+        ? chatHistory(ws, a.selected, a.mode, a.cursor)
+        : await observe(
+            ws,
+            a.selected,
+            signal,
+            permissions.includes('approval'),
+            permissions.includes('code'),
+            permissions.includes('projects'),
+            { checkHead: a.checkHead, toolPath: permissions.includes('create') ? a.toolPath : undefined },
+          )
+    authorize()
+    return result
+  }
+  const ws = selectRuns(
+    workspace,
+    a.op === 'list' || (a.op === 'locate' && a.resume) ? undefined : run,
+    a.op === 'list',
+  )
   if (a.op === 'session') need(!role, 'Only a user can attach interactively')
   if (role) need(role === 'leader' || ['status', 'diff', 'locate'].includes(a.op), 'Worker cannot inspect this Run')
-  if (a.op === 'chatHistory') {
-    need(!role, 'Only a user can observe Runs')
-    const { chatHistory } = await import('./observe.ts')
-    return chatHistory(ws, a.selected, a.mode, a.cursor)
-  }
-  if (a.op === 'observe') {
-    need(!role, 'Only a user can observe Runs')
-    const { devicePermissions } = await import('../../../../devices/scope.ts')
-    const { observe } = await import('./observe.ts')
-    const observer = a.approval
-    const permissions = observer
-      ? devicePermissions(workspace, observer.origin, observer.device, observer.revision)
-      : []
-    return observe(
-      ws,
-      a.selected,
-      signal,
-      permissions.includes('approval'),
-      permissions.includes('code'),
-      permissions.includes('projects'),
-      { checkHead: a.checkHead, toolPath: permissions.includes('create') ? a.toolPath : undefined },
-    )
-  }
   if (a.op === 'list') {
     need(!role, 'Only a user can list Runs')
     return listRuns(ws)

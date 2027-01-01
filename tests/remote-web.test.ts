@@ -246,6 +246,7 @@ function remotePage(
     document.dispatchEvent(new Event('visibilitychange'))
   }
   function stream(index: number) {
+    const target = { host: 'server', origin: location.origin, page: location.origin, workspace: 'test', id: 'phone' }
     let output: ReadableStreamDefaultController<Uint8Array>
     requests[index].reply(new Response(new ReadableStream({ start: (controller) => (output = controller) })))
     const write = (frame: string) => output.enqueue(new TextEncoder().encode(frame + '\n\n'))
@@ -274,10 +275,22 @@ function remotePage(
         },
       }
       const preview = partial ? { id: 'turn', body: partial } : undefined
-      const frame = { workspace: body, allow, snapshot, device: 'phone', agents: ['codex'], preview }
+      const frame = { workspace: body, allow, snapshot, target, device: 'phone', agents: ['codex'], preview }
       write('data: ' + JSON.stringify(frame))
     }
     return Object.assign(snapshotFrame, {
+      paired: (workspaceName: string, workspace: string, scope = target.workspace) =>
+        write(
+          'data: ' +
+            JSON.stringify({
+              target: { ...target, workspace: scope },
+              device: target.id,
+              workspaceName,
+              workspace,
+              allow: ['read'],
+              snapshot: { runs: [] },
+            }),
+        ),
       close: () => output.close(),
       heartbeat: () => write(': alive'),
       team: (busy = true, duplicate = false) => {
@@ -308,6 +321,7 @@ function remotePage(
         write(
           'data: ' +
             JSON.stringify({
+              target,
               device: 'phone',
               workspace: 'shop',
               agents,
@@ -317,7 +331,10 @@ function remotePage(
         )
       },
       chats: (runs: object[], allow: string[] = ['chat', 'create'], agents = ['codex']) =>
-        write('data: ' + JSON.stringify({ workspace: 'sample', device: 'phone', agents, allow, snapshot: { runs } })),
+        write(
+          'data: ' +
+            JSON.stringify({ workspace: 'sample', target, device: 'phone', agents, allow, snapshot: { runs } }),
+        ),
       folder: (review: boolean, create = false, id = 'task') => {
         const runs = [
           { id: 'chat', title: 'Plain chat', needs: 0, state: 'idle' },
@@ -327,6 +344,7 @@ function remotePage(
           'data: ' +
             JSON.stringify({
               workspace: 'shop',
+              target,
               device: 'phone',
               folder: true,
               allow: ['projects', 'code', ...(create ? ['create'] : [])],
@@ -338,7 +356,7 @@ function remotePage(
       page: (messages: object[], hasMore: boolean, detail = {}, allow: string[] = []) => {
         const current = { id: 'demo', decisions: [], participants: [], questions: [], messages, hasMore, ...detail }
         const snapshot = { current, runs: [{ id: 'demo', title: 'Demo', needs: 0, state: 'idle' }] }
-        write('data: ' + JSON.stringify({ snapshot, device: 'phone', allow }))
+        write('data: ' + JSON.stringify({ snapshot, target, device: 'phone', allow }))
       },
       preview: (body: string) => write('event: reply\ndata: ' + JSON.stringify({ id: 'turn', body })),
     })
@@ -386,6 +404,20 @@ test('Remote follows keyboard panning and keeps only a bottom-pinned conversatio
   viewport.dispatchEvent(new Event('resize'))
   assert.ok(!styles.has('--remote-height'))
   assert.ok(!styles.has('--remote-top'))
+})
+
+test('Web shows the paired root and clears a stream from a different target on the same origin', async (t) => {
+  const { element, status, stream } = remotePage(t)
+  const live = stream(0)
+  live.paired('Checkout', 'Web')
+  await setImmediate()
+  assert.equal(status(), 'Live')
+  assert.equal(element('#project').textContent, 'Checkout / Web')
+  live.paired('Private', 'API', 'other')
+  await setImmediate()
+  assert.equal(status(), 'Not paired')
+  assert.equal(element('#project').textContent, 'Fleet Server')
+  assert.doesNotMatch(element('#content').text, /Private|API|Checkout/)
 })
 
 test('Remote coalesces foreground events and ignores the superseded stream', async (t) => {

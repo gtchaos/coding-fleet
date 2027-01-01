@@ -2,7 +2,7 @@ import { conversationMethods } from '../../shared/protocol/actions.ts'
 import { discover, hostRoute } from '../../agents/agents.ts'
 import { need, text } from '../../governance/git.ts'
 import { conversations, type ConversationSummary } from '../../store/db/conversations.ts'
-import { permits, type GrantRef } from '../../devices/registry.ts'
+import { requireCurrentGrant, permits, type GrantRef } from '../../devices/registry.ts'
 import { sourceOf, requestKey } from '../../devices/source.ts'
 import { settings } from '../../store/settings.ts'
 import { workspace, workspaceHead } from '../../store/workspace.ts'
@@ -101,6 +101,7 @@ export async function deviceAction(
     const binding = store.binding(conversation)
     function visibleStream() {
       const stream = control.stream(conversation)
+      if (stream?.turnId && !store.visibleTurn(conversation, stream.turnId)) return
       if (!stream?.permission || (stream.permission.once?.length && permits(grant, 'approval'))) return stream
       const { permission, ...publicState } = stream
       return { ...publicState, needsApproval: true }
@@ -132,10 +133,12 @@ export async function deviceAction(
         }
       }
       case 'markRead':
-        return { value: store.markRead(conversation, a.item) }
+        return { value: store.markRead(conversation, a.item, () => requireCurrentGrant(grant)) }
       case 'stop':
+        if (!store.visibleTurn(conversation, a.attempt)) return { value: false }
         return { value: control.stop(conversation, a.attempt) }
       case 'answer':
+        if (!store.visibleTurn(conversation, a.attempt)) return { value: false }
         return { value: control.answer(conversation, a) }
       case 'send': {
         need(source && binding.route && binding.storage, 'Device access denied')

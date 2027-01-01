@@ -1,3 +1,5 @@
+import { DatabaseSync } from 'node:sqlite'
+import { databaseFile } from '../src/store/db/orchestration-connection.ts'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { gateway } from '../src/server/server.ts'
@@ -200,6 +202,62 @@ test('remote CLI pairs once, observes without presence, fences writes and cuts l
   host.kill('SIGTERM')
   assert.equal((await exit)[0], 0)
   assert.deepEqual(r.history(), updated)
+})
+
+test('a Device cannot commit a waiting decision after credential rotation or revocation', async (t) => {
+  const { remoteRequest } = await import('../src/runtime/rpc/methods/runs/remote.ts')
+  const { deviceRegistry } = await import('../src/devices/registry.ts')
+  const r = repo(t)
+  r.init({ tasks: [task()] })
+  const ws = workspace(r.cwd)
+  const dir = r.runDir()
+  const runId = identity(dir)
+  const gate = openGate(dir, 'api', 'Choose', { option: ['A', 'B'] })
+  const store = deviceRegistry(ws)
+  const origin = 'https://example.test'
+  const target = { origin, page: origin, host: store.initialize(), workspace: scope(ws, origin) }
+  let issued = store.issue(target, ['read', 'decision'])
+  const request = () => ({
+    method: 'remote.decision' as const,
+    workspace: ws,
+    runId,
+    args: {
+      origin,
+      device: issued.grant.id,
+      revision: issued.grant.revision,
+      input: { runId, gate: gate.id, message: 'A' },
+    },
+  })
+  const decide = () => remoteRequest(request(), new AbortController().signal)
+  for (const change of ['rotate', 'revoke']) {
+    const release = acquire(dir, 'writing')!
+    // remoteRequest reaches the busy slot synchronously after admission.
+    const waiting = decide()
+    try {
+      if (change === 'rotate') issued = store.renew(issued.grant, issued.token)
+      else store.revoke(issued.grant.id)
+    } finally {
+      release()
+    }
+    await assert.rejects(waiting, /Access revoked/)
+    assert.equal(readRun(dir).tasks[0].gate, gate.id)
+  }
+  issued = store.issue(target, ['read', 'decision'])
+  // A separate Runtime can acquire the Run slot and still wait on SQLite.
+  const writer = new DatabaseSync(databaseFile())
+  writer.exec('BEGIN IMMEDIATE')
+  const waiting = callRuntime(request())
+  const denied = assert.rejects(waiting, /Access revoked/)
+  try {
+    await until(() => fs.existsSync(path.join(dir, 'writing')), 'Run write slot', Boolean, 5000)
+    issued = store.renew(issued.grant, issued.token)
+  } finally {
+    writer.exec('ROLLBACK')
+    writer.close()
+  }
+  await denied
+  assert.equal(readRun(dir).tasks[0].gate, gate.id)
+  assert.deepEqual((await decide()).value, { status: 'recorded', duplicate: false })
 })
 
 test('remote writes enforce scoped grants, replay chat receipts and fence stale attempts', async (t) => {

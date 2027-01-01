@@ -16,6 +16,7 @@ import { launchShell, viewport } from './pty.ts'
 
 type Shell = {
   owner: string
+  rootId?: string
   info: TerminalInfo
   generation: number
   writer?: Controller & { until: number; next: number; device?: Request['device'] }
@@ -76,6 +77,7 @@ export function inventory(daemonEpoch: string, now = () => performance.now(), sp
     const info: TerminalInfo = { daemonEpoch, terminalId: randomUUID(), pid: child.pid, state: 'running' }
     const shell: Shell = {
       owner: request.owner,
+      rootId: request.rootId,
       abandoned,
       info,
       generation: 0,
@@ -118,13 +120,17 @@ export function inventory(daemonEpoch: string, now = () => performance.now(), sp
   function execute(request: Request): Reply {
     sweep()
     const { call: a, owner, device } = request
+    need(!device || request.rootId, 'Missing terminal root')
     function visible(shell: Shell) {
-      return shell.owner === owner
+      // Local handles survive git init. A new pairing cannot inherit a
+      // folder shell, even when the directory inode has stayed the same.
+      return shell.owner === owner && (!device || shell.rootId === request.rootId)
     }
     if (request.inventory) {
       need(owner === '' && !device && a.op === 'list', 'Invalid terminal inventory request')
       return {
         status: 'inventory',
+        scopedShells: true,
         active: [...shells.values()].filter((s) => s.info.state !== 'exited').length,
       }
     }
@@ -134,7 +140,7 @@ export function inventory(daemonEpoch: string, now = () => performance.now(), sp
         items: [...shells.values()].filter((s) => visible(s) && s.info.state !== 'exited').map((s) => ({ ...s.info })),
       }
     if (a.op === 'create' || a.op === 'lookup') {
-      const key = JSON.stringify([owner, device?.id, a.requestId])
+      const key = JSON.stringify([owner, device?.id, device && request.rootId, a.requestId])
       if (a.op === 'create') return create(request, key)
       const found = creates.get(key)
       return !found

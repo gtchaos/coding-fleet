@@ -8,8 +8,9 @@ import { resolveGate } from '../../../orchestration/protocol.ts'
 import { remoteAction, methods, validRequest, type RemoteMethod } from '../../../../shared/protocol/actions.ts'
 import { settings } from '../../../../store/settings.ts'
 import { deviceGrant } from '../../../../devices/scope.ts'
-import { loadRun, runDirectory, runId } from '../../../../store/db/runs/run-store.ts'
-import { binding } from '../../../../store/db/runs/binding.ts'
+import { loadRun, deviceRunDirectory, runId } from '../../../../store/db/runs/run-store.ts'
+import { requireCurrentGrant } from '../../../../devices/registry.ts'
+import { binding, writeGuard } from '../../../../store/db/runs/binding.ts'
 import { lookupLaunch, remoteRuns } from '../../../../store/store.ts'
 import { withWriteSlot } from '../../../../store/lock.ts'
 import type { RuntimeRequest, RuntimeResult } from '../../protocol.ts'
@@ -54,14 +55,15 @@ export async function remoteRequest(
   const { action, input: a } = request
   const authorize = () => {
     const grant = deviceGrant(req.workspace, origin, device, req.args.revision)
-    const permissions = grant?.allow ?? []
+    need(grant, 'Access revoked')
+    const permissions = grant.allow
     need(permissions.includes(methods[action].permission), 'Access revoked')
     if ('members' in a && a.members !== undefined) need(permissions.includes('projects'), 'Access revoked')
     // A managed Run can wake workers and reuse existing native approvals.
     // Only the explicit Workers policy covers that execution surface.
     if (action === 'create' || action === 'chat') {
       const profile = settings()
-      const policy = grant?.policy
+      const policy = grant.policy
       need(
         policy?.mode === 'workers' &&
           policy.permissions === 'auto' &&
@@ -69,11 +71,12 @@ export async function remoteRequest(
           profile.chatPermissions === 'auto',
         'Run execution not authorized',
       )
-      return { vendors: policy.vendors, liveWake: permissions.includes('approval') }
+      return { grant, vendors: policy.vendors, liveWake: permissions.includes('approval') }
     }
-    return { vendors: [], liveWake: permissions.includes('approval') }
+    return { grant, vendors: [], liveWake: permissions.includes('approval') }
   }
   const permission = authorize()
+  const checkWrite = () => requireCurrentGrant(permission.grant)
   const ws = req.workspace
   if (action === 'create' || action === 'created') {
     const { vendors, liveWake } = permission
@@ -96,7 +99,7 @@ export async function remoteRequest(
     function admit() {
       authorize()
       if (!team) return
-      const root = runDirectory(ws, team, true)
+      const root = deviceRunDirectory(ws, team)
       const owner = loadRun(root, 'none')
       need(
         owner.id === team &&
@@ -124,89 +127,97 @@ export async function remoteRequest(
         'Recipient changed',
       )
     }
-    const { dir, duplicate } = await start(
-      ws.root,
-      {
-        key,
-        team: a.team,
-        members: a.members,
-        agent: a.agent,
-        vendors: vendors.join(',') || undefined,
-        permissions: 'ask',
-        timeout: 900,
-        multiline: true,
-      },
-      a.message,
-      {
-        agent: () => resolveRunAgent(ws.root, agent, vendors, env),
-        home: ws.home,
-        authorize: admit,
-        uploads: uploads(a.attachments),
-      },
+    const { dir, duplicate } = await writeGuard.run(checkWrite, () =>
+      start(
+        ws.root,
+        {
+          key,
+          team: a.team,
+          members: a.members,
+          agent: a.agent,
+          vendors: vendors.join(',') || undefined,
+          permissions: 'ask',
+          timeout: 900,
+          multiline: true,
+        },
+        a.message,
+        {
+          agent: () => resolveRunAgent(ws.root, agent, vendors, env),
+          home: ws.home,
+          authorize: admit,
+          uploads: uploads(a.attachments),
+        },
+      ),
     )
     const id = runId(dir)
+    if (duplicate) {
+      authorize()
+      need(deviceRunDirectory(ws, id) === dir, 'Unknown Run')
+    }
     return { value: { status: 'queued', runId: id, duplicate }, runId: id, liveWake, wake: duplicate ? undefined : dir }
   }
   const id = a.runId
-  const dir = runDirectory(ws, id, true)
-  return binding.run({ dir, id }, () =>
-    withWriteSlot(
-      dir,
-      () => {
-        // Recheck both the grant and the visible Run after waiting for the writer.
-        const { vendors, liveWake } = authorize()
-        need(runDirectory(ws, id, true) === dir, 'Unknown Run')
-        if (action === 'approval') {
-          const answer = resolveGate(dir, a.gate, a.choice, () => {}, { attempt: a.attempt, device })
-          return { value: { status: 'recorded', duplicate: !!answer.duplicate } }
-        }
-        if (action === 'decision') {
-          let wake
-          const answer = resolveGate(
-            dir,
-            a.gate,
-            a.message,
-            () => {
-              wake = dir
-            },
-            'remote',
-          )
-          return { value: { status: 'recorded', duplicate: !!answer.duplicate }, liveWake, wake }
-        }
-        if (action === 'stop') {
-          control(dir, a.name, { attempt: a.attempt, remote: true }, 'stop')
-          return { value: { status: 'requested' } }
-        }
-        // Device identity comes from the gateway. Run identity is part of the
-        // existing SQLite receipt fingerprint. Lookup never submits a new message.
-        const key =
-          'remote.' +
-          createHash('sha256')
-            .update(JSON.stringify([device, a.requestId]))
-            .digest('hex')
-        if (action === 'receipt') {
-          const { replay } = loadRun(dir, { limit: 1 }, { from: 'user', key })
-          return { value: replay ? { status: 'queued', id: replay } : { status: 'unknown' } }
-        }
-        if (vendors.length) {
-          const { state } = loadRun(dir, 'none')
-          need(
-            state.vendors?.length && state.vendors.every((v: string) => vendors.includes(v)),
-            'Run execution not authorized',
-          )
-        }
-        const batch = uploads(a.attachments)
-        const message = send(dir, a.name, a.message, {
-          key,
-          multiline: true,
-          remoteTarget: a.expected,
-          images: batch?.files,
-          attachmentDigest: batch?.digest,
-        })
-        const wake = a.name === 'leader' && !message.duplicate ? dir : undefined
-        return { value: { status: 'queued', id: message.id, duplicate: !!message.duplicate }, liveWake, wake }
-      },
-      signal,
+  const dir = deviceRunDirectory(ws, id)
+  return writeGuard.run(checkWrite, () =>
+    binding.run({ dir, id }, () =>
+      withWriteSlot(
+        dir,
+        () => {
+          // Recheck both the grant and the visible Run after waiting for the writer.
+          const { vendors, liveWake } = authorize()
+          need(deviceRunDirectory(ws, id) === dir, 'Unknown Run')
+          if (action === 'approval') {
+            const answer = resolveGate(dir, a.gate, a.choice, () => {}, { attempt: a.attempt, device })
+            return { value: { status: 'recorded', duplicate: !!answer.duplicate } }
+          }
+          if (action === 'decision') {
+            let wake
+            const answer = resolveGate(
+              dir,
+              a.gate,
+              a.message,
+              () => {
+                wake = dir
+              },
+              'remote',
+            )
+            return { value: { status: 'recorded', duplicate: !!answer.duplicate }, liveWake, wake }
+          }
+          if (action === 'stop') {
+            control(dir, a.name, { attempt: a.attempt, remote: true }, 'stop')
+            return { value: { status: 'requested' } }
+          }
+          // Device identity comes from the gateway. Run identity is part of the
+          // existing SQLite receipt fingerprint. Lookup never submits a new message.
+          const key =
+            'remote.' +
+            createHash('sha256')
+              .update(JSON.stringify([device, a.requestId]))
+              .digest('hex')
+          if (action === 'receipt') {
+            const { replay } = loadRun(dir, { limit: 1 }, { from: 'user', key })
+            return { value: replay ? { status: 'queued', id: replay } : { status: 'unknown' } }
+          }
+          if (vendors.length) {
+            const { state } = loadRun(dir, 'none')
+            need(
+              state.vendors?.length && state.vendors.every((v: string) => vendors.includes(v)),
+              'Run execution not authorized',
+            )
+          }
+          const batch = uploads(a.attachments)
+          const message = send(dir, a.name, a.message, {
+            key,
+            multiline: true,
+            remoteTarget: a.expected,
+            images: batch?.files,
+            attachmentDigest: batch?.digest,
+          })
+          const wake = a.name === 'leader' && !message.duplicate ? dir : undefined
+          return { value: { status: 'queued', id: message.id, duplicate: !!message.duplicate }, liveWake, wake }
+        },
+        signal,
+      ),
     ),
   )
 }

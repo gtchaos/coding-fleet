@@ -44,6 +44,7 @@ function collectRuns(ws: ReturnType<typeof workspace>, only: string | undefined,
     for (const [name, dir] of runEntries({ home, root: ws.root }, only, {
       visibleOnly,
       includeUnavailable: local && visibleOnly,
+      device: !local,
     }))
       if (!runs.has(name)) runs.set(name, dir)
   }

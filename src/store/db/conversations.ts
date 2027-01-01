@@ -114,9 +114,11 @@ interface Turn {
 
 // An obsolete question remains readable, but it must not trigger another
 // prompt. Recheck after opening the native session as well as at claim.
+const sameConversationRoot = `r.task_folder IS NULL AND r.origin_root_id=(
+  SELECT origin_root_id FROM conversations WHERE id=i.conversation_id)`
 const currentQuestion = `EXISTS (
   SELECT 1 FROM deliveries d JOIN runs r ON r.id=d.run_id
-  WHERE d.message_id=i.message_id AND d.status='outstanding' AND d.phase!='cancelled'
+  WHERE ${sameConversationRoot} AND d.message_id=i.message_id AND d.status='outstanding' AND d.phase!='cancelled'
   AND d.attempt=json_extract(r.metadata,'$.leader.attempts[#-1].id')
   AND json_extract(r.metadata,'$.ref') IS NULL
   AND json_extract(r.metadata,'$.leader.gate') IS NULL
@@ -126,7 +128,7 @@ const currentQuestion = `EXISTS (
   AND NOT EXISTS (SELECT 1 FROM archived_runs WHERE run_id=r.id))`
 const currentResult = `EXISTS (
   SELECT 1 FROM conversation_results x JOIN runs r ON r.id=x.run_id
-  WHERE x.item_id=i.id AND x.passive=0 AND x.audit_id=json_extract(r.metadata,'$.gated')
+  WHERE ${sameConversationRoot} AND x.item_id=i.id AND x.passive=0 AND x.audit_id=json_extract(r.metadata,'$.gated')
   AND x.audit_id=json_extract(r.metadata,'$.audits[#-1].id')
   AND json_extract(r.metadata,'$.audits[#-1].state')='pass'
   AND NOT EXISTS (SELECT 1 FROM archived_runs WHERE run_id=r.id))`
@@ -144,9 +146,30 @@ const currentAutomation = `EXISTS (
 const eligible = `(i.kind!='question' OR ${currentQuestion}) AND (i.kind!='result' OR ${currentResult})
  AND (i.kind!='automation' OR ${currentAutomation})`
 export const queued = `i.attempt_id IS NULL AND i.kind IN ('first','send','question','result','automation') AND ${eligible}`
-const hasQueuedInput = `EXISTS (SELECT 1 FROM conversation_items i WHERE i.conversation_id=c.id AND ${queued})`
+// A card cannot confer access to its Run. Filter before cursor selection,
+// ordering and unread calculation, including indirect automation reports.
+// Reports point to a reply or result. A reply inherits the scope of the
+// input that started its attempt, even after the attempt has settled.
+const deviceItem = ` AND (i.kind IN ('first','send','automation') OR EXISTS (
+  SELECT 1 FROM conversation_items src
+  JOIN conversations sender ON sender.id=src.conversation_id
+  JOIN conversations target ON target.id=i.conversation_id
+  LEFT JOIN conversation_attempts turn ON src.kind='reply' AND turn.id=src.attempt_id
+  JOIN conversation_items input ON input.id=coalesce(turn.input_id,src.id)
+  LEFT JOIN messages msg ON msg.id=input.message_id
+  LEFT JOIN conversation_results result ON result.item_id=input.id
+  LEFT JOIN runs r ON r.id=coalesce(input.run_id,msg.run_id,result.run_id)
+  WHERE src.id=CASE WHEN i.kind='report'
+    THEN (SELECT source_id FROM automation_reports WHERE item_id=i.id) ELSE i.id END
+    AND sender.origin_root_id=target.origin_root_id AND sender.owner=target.owner
+    AND (input.kind IN ('first','send','automation')
+      OR (r.origin_root_id=target.origin_root_id AND r.task_folder IS NULL))))`
+const visibleAttempt = `EXISTS (SELECT 1 FROM conversation_items i WHERE i.id=a.input_id${deviceItem})`
+function hasQueuedInput(visible = '') {
+  return `EXISTS (SELECT 1 FROM conversation_items i WHERE i.conversation_id=c.id AND ${queued}${visible})`
+}
 const incoming = `(kind IN ('reply','report') OR (kind='question' AND message_id IS NOT NULL)
-  OR (kind='result' AND EXISTS (SELECT 1 FROM conversation_results WHERE item_id=conversation_items.id)))`
+  OR (kind='result' AND EXISTS (SELECT 1 FROM conversation_results WHERE item_id=i.id)))`
 const timeline = `SELECT i.id,i.request_id,i.remote_source,i.kind,i.automation_id,rule.revoked,tick.slot,tick.detail AS tick_detail,schedule.base AS check_base,i.proposal,i.created_at,i.message_id,x.audit_id,x.passive,x.rationale,a.phase,a.input_id AS reply_to,
   CASE WHEN i.image_count>0 THEN (
     SELECT json_group_array(marker ORDER BY position) FROM conversation_images WHERE item_id=i.id
@@ -387,7 +410,10 @@ export function workAutomation(db: DatabaseSync, run: string) {
 
 // The conversation a Run reports to, if it was started from one.
 export function linkedConversation(db: DatabaseSync, run: string) {
-  const card = db.prepare("SELECT conversation_id FROM conversation_items WHERE kind='work' AND run_id=?").get(run)
+  const card = db
+    .prepare(`SELECT i.conversation_id FROM conversation_items i JOIN runs r ON r.id=i.run_id
+    WHERE i.kind='work' AND i.run_id=? AND ${sameConversationRoot}`)
+    .get(run)
   return card ? String(card.conversation_id) : undefined
 }
 
@@ -497,6 +523,9 @@ export function conversations(
   // Only the local owner keeps access to earlier folder chats after git init.
   // A host can gain a local viewer while it is running.
   const folder = ws.repository ? rootId({ kind: 'folder', root: location.root }) : scope
+  function visibleItems() {
+    return authority?.remoteOnly ? deviceItem : ''
+  }
   function historyScope() {
     return authority?.remoteOnly ? scope : folder
   }
@@ -865,7 +894,7 @@ export function conversations(
           .prepare(`SELECT c.id,a.id AS attempt,a.phase FROM conversations c
       LEFT JOIN conversation_attempts a ON a.conversation_id=c.id AND ${activeTurn}
       WHERE c.origin_root_id IN (?,?) AND c.owner=? AND c.route IS ? AND c.native_scope IS ?
-      AND (a.id IS NOT NULL OR (c.paused=0 AND ${hasQueuedInput}))`)
+      AND (a.id IS NOT NULL OR (c.paused=0 AND ${hasQueuedInput()}))`)
           .all(scope, historyScope(), owner, route, storage)
           .map((row) => ({
             conversation: String(row.id),
@@ -1064,8 +1093,11 @@ export function conversations(
   function list(id?: string): ConversationSummary[] {
     checkWorkspace()
     return (
-      query((db) => conversationIndex(db, owner, [scope, historyScope()], id).map(({ root, ...summary }) => summary)) ??
-      []
+      query((db) =>
+        conversationIndex(db, owner, [scope, historyScope()], id, authority?.remoteOnly).map(
+          ({ root, ...summary }) => summary,
+        ),
+      ) ?? []
     )
   }
 
@@ -1162,12 +1194,15 @@ export function conversations(
 
   // The owner may read on multiple devices. Reading a page is a preview;
   // only an explicit action advances the cursor, never a mailbox receipt.
-  function markRead(conversation: string, item: string) {
+  function markRead(conversation: string, item: string, authorize?: () => void) {
     transaction((db) => {
+      authorize?.()
       checkWorkspace()
       chatAccess(db, conversation)
       const target = db
-        .prepare(`SELECT sequence FROM conversation_items WHERE conversation_id=? AND id=? AND ${incoming}`)
+        .prepare(
+          `SELECT sequence FROM conversation_items i WHERE conversation_id=? AND id=? AND ${incoming}${visibleItems()}`,
+        )
         .get(conversation, item)
       need(target, 'Unknown incoming item')
       db.prepare(`UPDATE conversations SET owner_read_through=? WHERE id=? AND owner_read_through<?`).run(
@@ -1183,7 +1218,7 @@ export function conversations(
     return query((db) => {
       const position = chatAccess(db, conversation).owner_read_through
       const row = db
-        .prepare(`SELECT id FROM conversation_items WHERE conversation_id=? AND sequence>? AND ${incoming}
+        .prepare(`SELECT id FROM conversation_items i WHERE conversation_id=? AND sequence>? AND ${incoming}${visibleItems()}
         ORDER BY sequence LIMIT 1`)
         .get(conversation, position)
       return row ? String(row.id) : undefined
@@ -1199,11 +1234,11 @@ export function conversations(
         before === undefined
           ? Number.MAX_SAFE_INTEGER
           : db
-              .prepare('SELECT sequence FROM conversation_items WHERE conversation_id=? AND id=?')
+              .prepare(`SELECT sequence FROM conversation_items i WHERE conversation_id=? AND id=?${visibleItems()}`)
               .get(conversation, before)?.sequence
       need(end, 'Unknown page cursor')
       return db
-        .prepare(`${timeline} WHERE i.conversation_id=? AND i.kind!='follow' AND i.sequence<?
+        .prepare(`${timeline} WHERE i.conversation_id=? AND i.kind!='follow' AND i.sequence<?${visibleItems()}
         ORDER BY i.sequence DESC LIMIT ?`)
         .all(conversation, end, limit)
         .reverse()
@@ -1268,6 +1303,16 @@ export function conversations(
 
   return {
     send,
+    visibleTurn(conversation: string, attempt: string) {
+      checkWorkspace()
+      return query((db) => {
+        chatAccess(db, conversation)
+        return !!db
+          .prepare(`SELECT 1 FROM conversation_attempts a
+          WHERE a.id=? AND a.conversation_id=? AND ${visibleAttempt}`)
+          .get(attempt, conversation)
+      })
+    },
     automations,
     saveAutomation,
     queuedRuns(conversation: string) {
@@ -1511,20 +1556,28 @@ export function conversations(
 }
 
 // The local dashboard may browse the owner's profile. Device and thread requests always pass their verified roots.
-export function conversationIndex(db: DatabaseSync, owner: string, roots?: [string, string], id?: string) {
+export function conversationIndex(
+  db: DatabaseSync,
+  owner: string,
+  roots?: [string, string],
+  id?: string,
+  device = false,
+) {
+  const visible = device ? deviceItem : ''
   const filter = (roots ? 'AND c.origin_root_id IN (?,?)' : '') + (id === undefined ? '' : ' AND c.id=?')
   const args = [...(roots ?? []), ...(id === undefined ? [] : [id])]
   return db
     .prepare(`SELECT c.origin_root_id,c.id,c.route,c.native_scope,c.paused,c.title,c.work_mode,c.permissions,a.phase,last.created_at,
       first.automation_id,coalesce(rule.instruction,first.body) AS opening,
-      CASE WHEN a.id IS NULL AND c.paused=0 THEN ${hasQueuedInput} END AS queued
+      CASE WHEN a.id IS NULL AND c.paused=0 THEN ${hasQueuedInput(visible)} END AS queued
       FROM conversations c
       JOIN conversation_items first ON first.sequence=(
         SELECT min(sequence) FROM conversation_items WHERE conversation_id=c.id)
       LEFT JOIN automations rule ON rule.id=first.automation_id
       JOIN conversation_items last ON last.sequence=(
-        SELECT max(sequence) FROM conversation_items WHERE conversation_id=c.id)
+        SELECT max(sequence) FROM conversation_items i WHERE conversation_id=c.id${visible})
       LEFT JOIN conversation_attempts a ON a.conversation_id=c.id AND ${activeTurn}
+        ${device ? 'AND ' + visibleAttempt : ''}
       WHERE c.owner=? ${filter} ORDER BY last.sequence DESC`)
     .all(owner, ...args)
     .map((row): ConversationSummary & { root: string } => {

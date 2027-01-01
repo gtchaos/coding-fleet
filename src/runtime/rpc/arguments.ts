@@ -58,7 +58,7 @@ export type Inspection =
       raw?: boolean
     }
   | { op: 'observe'; selected?: string; toolPath?: string; checkHead?: boolean; approval?: Device; passive?: true }
-  | { op: 'chatHistory'; selected: string; mode: 'before' | 'message'; cursor: string }
+  | { op: 'chatHistory'; selected: string; mode: 'before' | 'message'; cursor: string; approval?: Device }
 
 export type RunArgs = {
   watch: { dir: string }

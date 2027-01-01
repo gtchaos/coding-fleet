@@ -30,6 +30,7 @@ export interface Request {
   inventory?: true
   releaseGeneration?: number
   owner: string
+  rootId?: string
   device?: { id: string; revision: number }
   call: TerminalCall
   launch?: Launch
@@ -37,7 +38,7 @@ export interface Request {
 export type TerminalInfo = Handle & { pid: number; state: 'running' | 'stopping' | 'exited' }
 export type Screen = { revision: number; lines: string[]; next: number }
 export type Reply =
-  | { status: 'inventory'; active: number }
+  | { status: 'inventory'; active: number; scopedShells?: true }
   | { status: 'list'; items: TerminalInfo[] }
   | ({ status: 'ready' } & TerminalInfo)
   | { status: 'unknown' | 'failed' | 'exited' | 'stopping' | 'detached' | 'accepted' | 'refused' }
