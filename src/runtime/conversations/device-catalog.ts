@@ -14,21 +14,10 @@ export function supportsImages(agent: Route) {
 
 export type ChatMode = NonNullable<Route['deviceMode']> | 'text'
 const supported: Partial<Record<Tool, ChatMode[]>> = {
-  claude: ['ask', 'edit', 'auto'],
   codex: ['ask', 'edit', 'auto'],
-  agy: ['ask', 'plan', 'edit', 'auto'],
+  claude: ['ask', 'edit', 'auto'],
   pi: ['text', 'read', 'edit', 'auto'],
-}
-
-function withMode(base: Route, mode: ChatMode, workers: boolean) {
-  const agent = { ...base }
-  if ((agent.tool === 'agy' || agent.tool === 'pi') && mode === 'auto') agent.deviceMode = mode
-  if (!workers && mode !== 'auto') {
-    if (agent.tool === 'claude' || agent.tool === 'pi') agent.restricted = true
-    if (mode === 'read' || mode === 'edit' || mode === 'plan' || (mode === 'ask' && !agent.restricted))
-      agent.deviceMode = mode
-  }
-  return agent
+  agy: ['ask', 'plan', 'edit', 'auto'],
 }
 
 interface Choice {
@@ -45,7 +34,7 @@ export function deviceCatalog(
   cwd: string,
   env: NodeJS.ProcessEnv,
   source: RemoteSource,
-  execution: Execution,
+  execution: Pick<Execution, 'mode' | 'settings'>,
   signal: AbortSignal,
 ) {
   const workers = execution.mode === 'workers'
@@ -58,7 +47,9 @@ export function deviceCatalog(
           cwd,
           env: { ...env, NO_COLOR: '1' },
           encoding: 'utf8',
-          timeout: 4000,
+          // Antigravity can refresh its model list over the network. Leave
+          // room for that lookup inside the browser's 12 second deadline.
+          timeout: args[0] === 'models' ? 8500 : 4000,
           killSignal: 'SIGKILL',
           maxBuffer: 512 * 1024,
           signal,
@@ -72,12 +63,23 @@ export function deviceCatalog(
     return supportsTextOnly(await read(binary, ['--help']))
   }
 
+  function withMode(base: Route, mode: ChatMode) {
+    const agent = { ...base }
+    // Preserve existing Claude and Codex Bot bindings under explicit Host policies.
+    if (mode === 'auto' && (!source.policy || agent.tool === 'agy' || agent.tool === 'pi')) agent.deviceMode = mode
+    if (!workers && mode !== 'auto') {
+      if (agent.tool === 'claude' || agent.tool === 'pi') agent.restricted = true
+      if (mode === 'read' || mode === 'edit' || mode === 'plan' || (mode === 'ask' && !agent.restricted))
+        agent.deviceMode = mode
+    }
+    return agent
+  }
+
   function permissions(base: Route) {
     const candidates: ChatMode[] = supported[base.tool as Tool] ?? []
     function permitted(mode: ChatMode) {
       if (workers && mode !== 'ask') return false
-      if ((mode === 'auto' || mode === 'edit') && !execution.auto) return false
-      return canSend(source, withMode(base, mode, workers), { ...execution, auto: mode === 'auto' })
+      return canSend(source, withMode(base, mode), { ...execution, auto: mode === 'auto' })
     }
     const modes = candidates.filter(permitted)
     const locked = candidates.filter((mode) => !modes.includes(mode))
@@ -91,7 +93,8 @@ export function deviceCatalog(
       if (
         workers ||
         (tool === 'agy' &&
-          (source.policy?.mode !== 'self' ||
+          source.policy &&
+          (source.policy.mode !== 'self' ||
             (source.policy.vendors.length && !source.policy.vendors.includes('google'))))
       )
         return { rows, reason: 'policy' }
@@ -99,15 +102,16 @@ export function deviceCatalog(
       const flags = tool === 'pi' ? textOnly : []
       const output = await read(binary, [...flags, ...adapters[tool].catalog!])
       const catalog = parseCatalog(tool, output)
-      const groups = new Map<string, Set<string>>()
-      for (const { provider, model } of catalog) {
+      const groups = new Map<string, { provider: string; images: boolean; names: Set<string> }>()
+      for (const { provider, model, images = false } of catalog) {
         if (!validModelName(model)) continue
-        const group = groups.get(provider) ?? new Set<string>()
-        group.add(model)
-        groups.set(provider, group)
+        const key = JSON.stringify([provider, images])
+        const group = groups.get(key) ?? { provider, images, names: new Set<string>() }
+        group.names.add(model)
+        groups.set(key, group)
       }
-      for (const [provider, group] of groups) {
-        const models = [...group]
+      for (const { provider, images, names } of groups.values()) {
+        const models = [...names]
         try {
           const access = permissions(hostRoute({ tool, provider, model: models[0] }, env))
           if (!access.modes.length) continue
@@ -117,7 +121,7 @@ export function deviceCatalog(
             ...(tool === 'pi' ? { provider } : {}),
             requiredModel: true,
             models,
-            images: false,
+            images,
           })
         } catch {
           // Ignore provider IDs that the host cannot bind.
@@ -140,28 +144,37 @@ export function deviceCatalog(
   }
 
   return {
-    async list(details: boolean) {
-      const found = Object.entries(discover(env))
+    tools() {
+      // Never start a CLI to draw the picker. Availability, models and
+      // execution modes are resolved together when a tool is selected.
+      const installed = discover(env)
+      return Object.keys(supported).map((tool) => ({ tool, installed: Object.hasOwn(installed, tool) }))
+    },
+    async list(details: boolean, selected?: string) {
+      need(selected === undefined || Object.hasOwn(supported, selected), 'Invalid agent')
+      const found = Object.entries(discover(env)).filter(([tool]) => selected === undefined || tool === selected)
       const results = await Promise.all(found.map(([tool, binary]) => choices(tool as Tool, binary, details)))
       const agents = results.flatMap(({ rows }) => rows)
       const blocked = results.flatMap(({ rows, reason }, i) => (rows.length ? [] : [{ tool: found[i][0], reason }]))
       return { agents, blocked }
     },
     supportsRestrictedPi,
-    async select(input: { agent: string; model?: string; provider?: string; execution?: ChatMode }) {
+    async select(
+      input: { agent: string; model?: string; provider?: string; execution?: ChatMode },
+      withImages = false,
+    ) {
       const { agent: tool, model, provider } = input
       need(typeof tool === 'string' && tool !== 'native', 'Invalid agent')
       need(tool === 'pi' ? typeof provider === 'string' : provider === undefined, 'Invalid provider')
       const base = hostRoute({ tool, model, provider }, env)
       const mode = input.execution === undefined ? (tool === 'pi' ? 'text' : 'ask') : input.execution
       need(permissions(base).modes.includes(mode), 'Select an agent that supports this Device policy')
-      const agent = withMode(base, mode, workers)
+      const agent = withMode(base, mode)
       if (model !== undefined) {
         const { rows } = await choices(tool as Tool, agent.binary!, true)
-        need(
-          rows.some((row) => row.provider === provider && row.models.includes(model)),
-          'Invalid model',
-        )
+        const choice = rows.find((row) => row.provider === provider && row.models.includes(model))
+        need(choice, 'Invalid model')
+        if (withImages) need(choice.images, 'Invalid attachments')
       }
       return agent
     },

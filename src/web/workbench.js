@@ -548,7 +548,7 @@ function terminalView(parent) {
         ['↓', '\x1b[B'],
         ['Esc', '\x1b'],
       ])
-        button(controls, name, () => send(key))
+        button(controls, name, () => send(key), ['Tab', '↑', '↓', 'Esc'].includes(name) ? 'extra-key' : '')
       for (const cols of [40, 80]) button(controls, cols + ' cols', () => poll(n, cols))
       button(controls, 'Detach', () => {
         remember()

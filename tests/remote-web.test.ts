@@ -29,6 +29,7 @@ class Element extends EventTarget {
   style = {}
   onchange?: () => unknown
   oninput?: () => unknown
+  onkeydown?: (event: { key: string; preventDefault(): void }) => unknown
   checked = false
   disabled = false
   onclick?: () => unknown
@@ -116,15 +117,20 @@ function remotePage(
   const styles = new Map<string, string>()
   const observers = new Map<Element, () => void>()
   const viewport = Object.assign(new EventTarget(), { height: 844, offsetTop: 0, scale: 1 })
+  const attributes = new Set<string>()
   const document = Object.assign(new EventTarget(), {
     hidden: false,
-    documentElement: { style: { setProperty: styles.set.bind(styles), removeProperty: styles.delete.bind(styles) } },
+    documentElement: {
+      style: { setProperty: styles.set.bind(styles), removeProperty: styles.delete.bind(styles) },
+      toggleAttribute: (name: string, on: boolean) => (on ? attributes.add(name) : attributes.delete(name)),
+      removeAttribute: (name: string) => attributes.delete(name),
+    },
     querySelector: element,
     createElement: (tag: string) => new Element(tag),
     createTextNode: (textContent: string) => Object.assign(new Element(), { textContent }),
     createElementNS: () => new Element(),
   })
-  const window = Object.assign(new EventTarget(), { visualViewport: viewport })
+  const window = Object.assign(new EventTarget(), { visualViewport: viewport, innerHeight: 844 })
   const navigator = { onLine: true }
   const requests: {
     url: string
@@ -150,6 +156,10 @@ function remotePage(
     '../shared/terminal/policy.js',
     'client/target.js',
     'client/inbox.js',
+    'client/workspaces.js',
+    'client/settings.js',
+    'client/overview.js',
+    'client/navigation.js',
     'client/composer.js',
     'client/conversations.js',
     'inbox.js',
@@ -289,7 +299,16 @@ function remotePage(
         },
       }
       const preview = partial ? { id: 'turn', body: partial } : undefined
-      const frame = { workspace: body, allow, snapshot, target, device: 'phone', agents: ['codex'], preview }
+      const frame = {
+        workspace: body,
+        computerName: 'Home Mac',
+        allow,
+        snapshot,
+        target,
+        device: 'phone',
+        agents: ['codex'],
+        preview,
+      }
       write('data: ' + JSON.stringify(frame))
     }
     return Object.assign(snapshotFrame, {
@@ -388,6 +407,7 @@ function remotePage(
     stream,
     location,
     viewport,
+    attributes,
     window,
     storage,
     styles,
@@ -396,16 +416,26 @@ function remotePage(
 }
 
 test('Remote follows keyboard panning and keeps only a bottom-pinned conversation at the latest reply', (t) => {
-  const { element, viewport, styles, observers } = remotePage(t)
+  const { client, element, viewport, attributes, styles, observers } = remotePage(t)
+  client.document.dispatchEvent(Object.assign(new Event('pointerdown'), { pointerType: 'touch' }))
+  assert.ok(attributes.has('data-touch'))
+  client.document.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Tab' }))
+  assert.ok(!attributes.has('data-touch'))
+  viewport.height = 760
+  viewport.dispatchEvent(new Event('resize'))
+  assert.ok(!attributes.has('data-keyboard'))
   const main = element('main')
   element('#dock').hidden = false
   main.scrollTop = main.scrollHeight - main.clientHeight
   viewport.height = 472
   viewport.dispatchEvent(new Event('resize'))
+  assert.ok(attributes.has('data-keyboard'))
+  assert.equal(styles.get('--keyboard-bottom'), '372px')
   viewport.offsetTop = 188
   viewport.dispatchEvent(new Event('scroll'))
   assert.equal(styles.get('--remote-height'), '472px')
   assert.equal(styles.get('--remote-top'), '188px')
+  assert.equal(styles.get('--keyboard-bottom'), '184px')
   main.clientHeight = 200
   observers.get(main)!()
   assert.equal(main.scrollTop, main.scrollHeight)
@@ -418,6 +448,14 @@ test('Remote follows keyboard panning and keeps only a bottom-pinned conversatio
   viewport.dispatchEvent(new Event('resize'))
   assert.ok(!styles.has('--remote-height'))
   assert.ok(!styles.has('--remote-top'))
+  assert.ok(!attributes.has('data-keyboard'))
+  assert.ok(!styles.has('--keyboard-bottom'))
+  viewport.scale = 1
+  viewport.height = 844
+  viewport.offsetTop = 0
+  viewport.dispatchEvent(new Event('resize'))
+  assert.ok(!attributes.has('data-keyboard'))
+  assert.equal(styles.get('--remote-height'), '844px')
 })
 
 test('Web shows the paired root and clears a stream from a different target on the same origin', async (t) => {
@@ -1680,6 +1718,150 @@ test('Code hides non-reviewable chats, redundant selectors and empty local patch
   assert.equal(JSON.parse(refreshed.body!).runId, 'another')
 })
 
+test('Mobile keeps one active tab, reorders destinations per pairing and returns from settings', async (t) => {
+  const storage = new Map<string, string>()
+  async function home(allow: string[]) {
+    const page = remotePage(t, '', storage, ['conversations'])
+    page.stream(0)('Workspace', undefined, allow)
+    await setImmediate()
+    return page
+  }
+  const allow = ['chat', 'create']
+  const page = await home(allow)
+  const { element, requests } = page
+  const nav = element('nav')
+  const panel = element('#more-panel')
+  const current = () => nav.children.filter((control) => control.attributes.get('aria-current') === 'true')
+  const order = (root: Element) => root.children.filter((el) => !el.hidden).map((el) => el.textContent)
+  const feed = nav.querySelector('.feed-tab')!
+  const more = nav.querySelector('.more-tab')!
+  assert.deepEqual(order(nav), ['Updates', 'Bots', 'Chats', 'Activity', 'More'])
+  feed.click()
+  requests.at(-1)!.reply(Response.json({ chats: [], bots: [] }))
+  await setImmediate()
+  assert.match(page.content(), /Home Mac/)
+  assert.deepEqual(current(), [feed])
+  element('#content').querySelector('.feed-settings')!.click()
+  assert.match(page.content(), /Settings.*Home Mac/)
+  element('#back').click()
+  assert.deepEqual(current(), [feed])
+  more.click()
+  assert.deepEqual(current(), [more])
+  assert.doesNotMatch(panel.text, /Terminal|Code/)
+  const grip = panel.find((el) => el.attributes.get('aria-label') === 'Reorder Activity')!
+  grip.onkeydown!({ key: 'ArrowDown', preventDefault() {} })
+  click(panel, 'Done')
+  assert.deepEqual(current(), [feed])
+  assert.deepEqual(order(nav), ['Updates', 'Bots', 'Chats', 'Usage', 'More'])
+  const fresh = await home(allow)
+  assert.deepEqual(order(fresh.element('nav')), order(nav))
+  more.click()
+  click(panel, 'Reset')
+  click(panel, 'Settings')
+  assert.match(page.content(), /Settings.*Home Mac/)
+  element('#back').click()
+  assert.deepEqual(order(nav), ['Updates', 'Bots', 'Chats', 'Activity', 'More'])
+  const restricted = await home(['read'])
+  const limited = restricted.element('nav')
+  limited.querySelector('.more-tab')!.click()
+  assert.doesNotMatch(restricted.element('#more-panel').text, /Bots|Code|Terminal/)
+})
+
+test('Mobile settings persist for this phone, and a new snapshot preserves the usage filter', async (t) => {
+  const storage = new Map<string, string>()
+  const page = remotePage(t, '', storage, ['conversations'])
+  const { element, requests, styles } = page
+  const emit = page.stream(0)
+  const frame = () => emit('Workspace', undefined, ['read', 'chat', 'create'])
+  frame()
+  await setImmediate()
+  const menu = (label: string) => {
+    element('nav').querySelector('.more-tab')!.click()
+    click(element('#more-panel'), label)
+  }
+  const root = element('#content')
+  const back = () => element('#back').click()
+  menu('Settings')
+  assert.doesNotMatch(root.text, /Terminal/)
+  click(root, 'Appearance')
+  click(root, 'Dark')
+  assert.equal(styles.get('color-scheme'), 'dark')
+  back()
+  click(root, 'Chat')
+  click(root, 'Serif')
+  click(root, 'Relaxed')
+  const size = root.querySelector('input')!
+  size.value = '19'
+  size.oninput!()
+  back()
+  back()
+  const fresh = remotePage(t, '', storage, ['conversations'])
+  assert.equal(fresh.styles.get('--chat-size'), '19px')
+  assert.match(fresh.styles.get('--chat-font')!, /serif/)
+  assert.equal(fresh.styles.get('--chat-leading'), '1.85')
+  assert.equal(fresh.styles.get('color-scheme'), 'dark')
+  assert.ok(!requests.some((request) => request.url === '/conversations/usage'))
+  const stats = [
+    { tool: 'codex', chats: 2, turns: 4, reported: 3, tokens: 809 },
+    { tool: 'pi', chats: 1, turns: 1, reported: 0, tokens: 0 },
+  ]
+  async function respond(url: string, body: unknown) {
+    const request = requests.at(-1)!
+    assert.equal(request.url, url ? '/conversations/' + url : '/conversations')
+    request.reply(Response.json(body))
+    await setImmediate()
+  }
+  menu('Usage')
+  await respond('usage', stats)
+  assert.match(root.text, /Overview.*3.*Chats.*5.*Replies.*809.*3 \/ 5/)
+  click(root, 'Pi')
+  const count = requests.length
+  frame()
+  await setImmediate()
+  assert.equal(requests.length, count)
+  assert.match(root.querySelector('.stats')!.text, /Not reported/)
+  root.querySelector('.reload')!.click()
+  await respond('usage', stats)
+  assert.equal(root.querySelector('.pref-section')!.textContent, 'Pi')
+  menu('Automations')
+  await respond('automations', [{ conversation: 'x', paused: true, minutes: 5 }])
+  await respond('', [{ conversation: 'x', title: 'Check' }])
+  assert.match(root.text, /Check.*5 min.*Paused/)
+  menu('Tasks')
+  assert.match(root.text, /No tasks yet/)
+  emit.chats([{ id: 'demo', title: 'Release', tasks: 2, done: 1 }])
+  await setImmediate()
+  assert.match(root.text, /Open.*Release.*1 \/ 2/)
+  click(root, 'Release')
+  assert.equal(page.client.history.state?.run, 'demo')
+})
+
+test('Mobile search filters completed chats, shows empty results and clears without leaving the tab', async (t) => {
+  const page = remotePage(t, '', new Map(), ['conversations'])
+  const { element, requests } = page
+  page.stream(0)('Test', undefined, ['chat', 'create'])
+  await setImmediate()
+  element('nav').querySelector('.feed-tab')!.click()
+  const inbox = requests.findLast((r) => r.url === '/conversations/inbox')!
+  inbox.reply(
+    Response.json({
+      bots: [],
+      chats: [{ conversation: 'c', state: 'idle', title: 'Find report', agent: { tool: 'claude' } }],
+    }),
+  )
+  await setImmediate()
+  const field = element('#lookup')
+  field.value = 'report'
+  field.oninput!()
+  assert.match(element('#content').text, /Find report/)
+  field.value = 'unknown'
+  field.oninput!()
+  assert.match(element('#content').text, /No matches/)
+  element('#quick .search-field').querySelector('.clear-search')!.click()
+  assert.equal(field.value, '')
+  assert.match(element('#content').text, /Connection details/)
+})
+
 test('Web opens a local draft, recovers a lost first receipt and reconnects to the exact Conversation', async (t) => {
   const storage = new Map<string, string>()
   const info = {
@@ -1690,6 +1872,7 @@ test('Web opens a local draft, recovers a lost first receipt and reconnects to t
     page: 'https://dev.example.ts.net',
     id: 'phone',
     allow: ['chat', 'create', 'stop', 'approval'],
+    uploads: { count: 6, bytes: 8388608 },
     features: ['conversations'],
   }
   const fresh = () => remotePage(t, '', storage, info.features)
@@ -1720,9 +1903,24 @@ test('Web opens a local draft, recovers a lost first receipt and reconnects to t
   }
   await respond(first, '/conversations/inbox', { bots: [], chats: [] })
   first.element('#start').onclick!()
+  assert.ok(first.element('header').hidden && first.element('nav').hidden)
+  assert.ok(first.element('#content').querySelector('.sheet-loading'))
   await respond(first, '/descriptor', info)
-  await respond(first, '/conversations/options', options)
+  const typing = first.element('#dock').querySelector('textarea')!
+  typing.value = 'typing while loading'
+  typing.oninput!()
+  assert.ok(first.element('#dock').querySelector('.primary')!.disabled)
+  const plus = first.element('#dock').querySelector('.add-options')!
+  assert.ok(first.requests.every((request) => !request.url.includes('/options')))
+  assert.ok(!plus.disabled && !plus.hidden)
   const editor = first.element('#dock')
+  plus.click()
+  const upload = editor.querySelector('input')!
+  Object.assign(upload, { files: [new File(['test'], 'test.png', { type: 'image/png' })] })
+  upload.onchange!()
+  assert.equal(editor.querySelector('textarea'), typing)
+  assert.equal(typing.value, 'typing while loading')
+  assert.equal(first.element('#content').querySelector('.sheet-context')!.attributes.get('aria-hidden'), 'true')
   const text = editor.querySelector('textarea')!
   editor.querySelector('.recipient')!.onclick!()
   const selectModel = (label: string) =>
@@ -1730,25 +1928,61 @@ test('Web opens a local draft, recovers a lost first receipt and reconnects to t
       .element('#extras')
       .find((el) => el.tag === 'button' && el.text.includes(label))!
       .click()
+  await respond(
+    first,
+    '/conversations/tools',
+    ['claude', 'pi', 'agy'].map((tool) => ({ tool, installed: true })),
+  )
+  assert.ok(first.requests.every((request) => !request.url.includes('/options')))
+  selectModel('Antigravity')
+  const slow = first.requests.at(-1)!
+  assert.equal(slow.url, '/conversations/options/agy')
+  await first.element('#extras').querySelector('.sheet-back')!.click()
   selectModel('Pi')
+  await respond(first, '/conversations/options/pi', { agents: [options.agents[1]] })
   selectModel('sample')
-  assert.match(editor.text, /Pi · chat · sample/)
+  assert.match(editor.querySelector('.recipient')!.attributes.get('aria-label')!, /Pi · chat · sample/)
   assert.ok(editor.querySelector('.add-options')!.hidden)
-  editor.querySelector('.recipient')!.click()
+  assert.match(editor.text, /Remove photos/)
+  assert.ok(editor.querySelector('.primary')!.disabled)
+  click(editor, '×')
+  assert.doesNotMatch(editor.text, /Remove photos/)
+  assert.ok(!editor.querySelector('.primary')!.disabled)
+  await editor.querySelector('.recipient')!.click()
   selectModel('Claude Code')
+  await respond(first, '/conversations/options/claude', { agents: [options.agents[0]] })
   selectModel('Sonnet')
   const modeButton = editor.querySelector('.execution-mode')!
   assert.equal(modeButton.text.trim(), 'Ask')
-  modeButton.click()
+  await modeButton.click()
   selectModel('Auto-edit')
+  slow.reply(Response.json({ agents: [{ tool: 'agy', requiredModel: true, models: ['gemini'], modes: ['ask'] }] }))
+  await setImmediate()
+  assert.ok(!first.element('#extras').open)
+  assert.equal(typing.value, 'typing while loading')
+  assert.equal(first.requests.filter((r) => r.url === '/conversations/tools').length, 1)
   assert.equal(modeButton.text.trim(), 'Auto-edit')
-  assert.match(editor.text, /Claude · Sonnet/)
+  assert.equal(editor.querySelector('.recipient')!.text.trim(), 'Sonnet')
   text.value = 'check this'
   text.oninput!()
   assert.ok(first.requests.every((r) => !r.body))
   const stale = fresh()
   await respond(stale, '/descriptor', info)
-  await respond(stale, '/conversations/options', options)
+  assert.ok(stale.requests.every((r) => !r.url.includes('/options')))
+  const changedPolicy = remotePage(t, '', new Map(storage), info.features)
+  await respond(changedPolicy, '/descriptor', info)
+  const restored = changedPolicy.element('#dock')
+  restored.querySelector('.execution-mode')!.click()
+  await respond(changedPolicy, '/conversations/options/claude', {
+    agents: [{ ...options.agents[0], modes: ['ask'], locked: ['edit'] }],
+  })
+  assert.ok(restored.querySelector('.primary')!.disabled)
+  assert.equal(restored.querySelector('textarea')!.value, 'check this')
+  assert.match(changedPolicy.element('#extras').text, /Select an available mode/)
+  assert.equal(
+    changedPolicy.element('#extras').find((el) => el.attributes.has('aria-current')),
+    undefined,
+  )
   const sending = editor.querySelector('.primary')!.onclick!()
   const request = JSON.parse(first.requests.at(-1)!.body!)
   const staleDock = stale.element('#dock')
@@ -1770,7 +2004,6 @@ test('Web opens a local draft, recovers a lost first receipt and reconnects to t
   assert.match(editor.text, /unknown/)
   const second = fresh()
   await respond(second, '/descriptor', info)
-  await respond(second, '/conversations/options', options)
   await respond(second, receipt, { conversation: 'saved', input: 'i1' })
   await respond(second, '/descriptor', info)
   const history = { send: true, agent, items: [{ id: 'i1', from: 'user', body: 'check this', images: [3] }] }
@@ -1833,6 +2066,107 @@ test('Web opens a local draft, recovers a lost first receipt and reconnects to t
   assert.ok(third.requests.every((r) => !r.body))
 })
 
+test('Bot history keeps its name across reconnects and separates approval from tool chatter', async (t) => {
+  const origin = 'https://dev.example.ts.net'
+  const info = {
+    host: 'server',
+    origin,
+    page: origin,
+    workspace: 'test',
+    workspaceName: 'Test',
+    id: 'phone',
+    allow: ['chat', 'create', 'approval', 'stop'],
+    features: ['conversations'],
+  }
+  const page = remotePage(t, '', new Map(), info.features)
+  const { client, requests, element } = page
+  const reply = async (path: string, body: unknown) => {
+    assert.equal(requests.at(-1)?.url, path)
+    requests.at(-1)!.reply(Response.json(body))
+    await setImmediate()
+  }
+  const bot = { id: 'lin', name: 'Lin', role: 'Review', home: 'saved' }
+  const input = { id: 'i1', from: 'user', body: 'You are Lin. Review\n\nThoughts?' }
+  const picture = { id: 'i2', from: 'user', body: '[Image #1]', images: [1] }
+  const history = {
+    items: [input, picture],
+    state: 'running',
+    agent: { tool: 'claude' },
+    bot,
+    stream: {
+      turnId: 'task',
+      streaming: true,
+      text: 'Planning a search',
+      progress: 'Inspecting commits',
+      tools: ['$ git log'],
+      permission: { id: 'request', title: 'Allow access?', once: [0], labels: ['Once'] },
+    },
+  }
+  client.fleetChats.select('saved')
+  await reply('/descriptor', info)
+  await reply('/conversations/saved/history', history)
+  assert.equal(element('#topic').textContent, bot.name)
+  assert.match(page.content(), /Thoughts/)
+  assert.match(page.content(), /Replying/)
+  assert.match(page.content(), /View image 1/)
+  assert.doesNotMatch(page.content(), /Image #1/)
+  assert.match(page.content(), /Allow access/)
+  assert.match(page.content(), /Stop reply/)
+  assert.doesNotMatch(page.content(), /Planning|Inspecting|git log|You are Lin/)
+  void client.connect()
+  await reply('/descriptor', info)
+  assert.equal(element('#topic').textContent, bot.name)
+  assert.match(page.content(), /Thoughts/)
+  await reply('/conversations/saved/history', {
+    ...history,
+    stream: undefined,
+    state: 'idle',
+    items: [input, picture, { id: 'a1', from: 'agent', body: 'Here is my answer' }],
+  })
+  assert.match(page.content(), /Here is my answer/)
+  assert.doesNotMatch(page.content(), /Replying|Allow access|Stop reply/)
+})
+
+test('Workspace switching isolates drafts, blocks stale tabs and forgets every view', async (t) => {
+  const origin = 'https://dev.example.ts.net'
+  const home = {
+    host: 'server',
+    origin,
+    page: origin,
+    workspace: 'test',
+    id: 'phone',
+    allow: ['chat', 'create'],
+    features: ['conversations'],
+    revision: 1,
+  }
+  const key = 'fleet.grant.v1.' + JSON.stringify([home.host, origin, home.workspace, home.id])
+  const storage = new Map([
+    ['fleet.active.v1', key],
+    [key, JSON.stringify({ info: home, token: 'paired' })],
+  ])
+  const view = () => {
+    const page = remotePage(t, '', storage, home.features, true)
+    Object.assign(page.location, { reload() {} })
+    return page.client.fleetTarget
+  }
+  const stale = view()
+  const current = view()
+  current.remember('display', 'dark')
+  current.remember('bot-form', 'primary draft')
+  const child = { ...home, workspace: 'folder', id: 'child', primary: { id: home.id, workspace: home.workspace } }
+  current.switchTo(child)
+  await assert.rejects(stale.current('/conversations', { method: 'POST' }), /Pairing changed/)
+  const folder = view()
+  assert.equal(folder.recall('display'), 'dark')
+  assert.equal(folder.recall('bot-form'), null)
+  folder.remember('bot-form', 'child draft')
+  folder.switchTo(home)
+  const returned = view()
+  assert.equal(returned.recall('bot-form'), 'primary draft')
+  returned.forget(true)
+  assert.equal(storage.size, 0)
+})
+
 test('Mobile Bots create a scoped draft and keep photos out of storage across rejected sends', async (t) => {
   const storage = new Map<string, string>()
   const info = {
@@ -1858,11 +2192,22 @@ test('Mobile Bots create a scoped draft and keep photos out of storage across re
   await setImmediate()
   await respond('/conversations/inbox', { bots: [], chats: [] })
   element('nav').querySelector('.bots-tab')!.onclick!()
+  assert.equal(requests.filter((r) => r.url === '/events').length, 1)
   const inbox = requests.findLast((r) => r.url === '/conversations/inbox')!
   inbox.reply(Response.json({ bots: [], chats: [] }))
   await setImmediate()
   const content = element('#content')
+  page.network(false)
+  content.querySelector('.index-cta')!.click()
+  assert.equal(page.status(), 'Offline')
+  assert.ok(!element('header').hidden && element('nav').hidden)
+  content.querySelector('.sheet-loading')!.querySelector('button')!.click()
+  assert.ok(!element('nav').hidden)
+  page.network(true)
   content.querySelector('.phone-title')!.querySelector('button')!.onclick!()
+  assert.ok(element('header').hidden && element('nav').hidden)
+  assert.match(content.querySelector('.sheet-loading')!.text, /Cancel/)
+  assert.ok(!content.querySelector('.bot-form'))
   const agent = { tool: 'claude', images: true, models: ['sonnet'], modes: ['ask', 'edit', 'auto'] }
   await respond('/descriptor', info)
   const pi = {
@@ -1873,34 +2218,66 @@ test('Mobile Bots create a scoped draft and keep photos out of storage across re
     models: ['chat'],
     images: false,
   }
-  await respond('/conversations/options', {
-    agents: [agent, { ...pi, provider: 'alpha' }, { ...pi, provider: 'beta' }],
-    blocked: [
-      { tool: 'codex', reason: 'policy' },
-      { tool: 'agy', reason: 'policy' },
-    ],
-    bots: [],
-  })
+  const draft = content.querySelector('.bot-form')!
+  draft.querySelector('input')!.value = 'Draft'
+  draft.querySelector('input')!.oninput!()
+  assert.ok(draft.querySelector('.primary')!.disabled)
+  draft.querySelector('.bot-template')!.click()
+  page.network(false)
+  assert.equal(element('header').hidden, false)
+  page.network(true)
+  assert.ok(element('header').hidden)
+  await respond('/descriptor', info)
+  assert.equal(content.querySelectorAll('.bot-form').length, 1)
+  assert.ok(!element('#extras').open)
+  assert.equal(content.querySelector('.bot-form')!.querySelector('input')!.value, 'Draft')
+  content.querySelector('.bot-form')!.querySelector('input')!.value = ''
+  assert.ok(requests.every((r) => !r.url.includes('/options')))
   const form = content.querySelector('.bot-form')!
   const extras = element('#extras')
   const pick = (label: string) => extras.find((el) => el.tag === 'button' && el.text.includes(label))!
+  form.querySelector('.bot-template')!.click()
+  assert.ok(extras.open)
+  pick('Code reviewer').click()
+  assert.ok(!extras.open)
+  assert.equal(form.querySelector('input')!.value, 'Code reviewer')
+  assert.match(form.querySelector('textarea')!.value, /Review changes/)
   const picker = form.querySelector('.recipient')!
   picker.click()
-  assert.ok(pick('Codex').disabled && pick('Antigravity').disabled)
+  await respond('/conversations/tools', [
+    { tool: 'claude', installed: true },
+    { tool: 'pi', installed: true },
+    { tool: 'codex', installed: false },
+    { tool: 'agy', installed: true },
+  ])
+  assert.ok(pick('Codex').disabled)
+  pick('Antigravity').click()
+  await respond('/conversations/options/agy', { agents: [], blocked: [{ tool: 'agy', reason: 'policy' }] })
+  assert.match(extras.text, /Unavailable with this pairing/)
+  await extras.querySelector('.sheet-back')!.click()
   pick('Pi').click()
+  await respond('/conversations/options/pi', {
+    agents: [
+      { ...pi, provider: 'alpha' },
+      { ...pi, provider: 'beta' },
+    ],
+  })
   assert.doesNotMatch(extras.text, /Default/)
   pick('beta').click()
-  assert.match(picker.text, /Pi · chat · beta/)
+  assert.match(picker.attributes.get('aria-label')!, /Pi · chat · beta/)
   const modeButton = form.querySelector('.execution-mode')!
-  assert.equal(modeButton.text.trim(), 'Text only')
-  modeButton.click()
+  assert.equal(modeButton.text.trim(), 'No tools')
+  await modeButton.click()
   assert.equal(pick('Auto (YOLO)').disabled, true)
-  pick('Text only').click()
-  picker.click()
+  pick('No tools').click()
+  await picker.click()
   pick('Claude Code').click()
+  await respond('/conversations/options/claude', { agents: [agent] })
   pick('Default').click()
-  modeButton.click()
+  await modeButton.click()
   pick('Auto (YOLO)').click()
+  assert.equal(modeButton.text.trim(), 'YOLO')
+  assert.match(modeButton.attributes.get('aria-label')!, /Auto \(YOLO\)/)
   const name = form.querySelector('input')!
   const role = form.querySelector('textarea')!
   name.value = 'Lin'
@@ -1912,7 +2289,7 @@ test('Mobile Bots create a scoped draft and keep photos out of storage across re
   await respond('/conversations/bots', { id: bot.id })
   await creating
   await respond('/descriptor', info)
-  await respond('/conversations/options', { agents: [agent], bots: [{ ...bot, agent }] })
+  await respond('/conversations/inbox', { chats: [], bots: [{ ...bot, agent }] })
   const dock = element('#dock')
   const send = dock.querySelector('.primary')!
   assert.ok(send.disabled)

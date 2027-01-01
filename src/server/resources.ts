@@ -66,8 +66,11 @@ async function conversationRequest(req: IncomingMessage, parts: string[]): Promi
   const [conversation, method] = parts
   if (req.method === 'GET') {
     if (!parts.length) return { op: 'list' }
+    if (parts.length === 1 && (conversation === 'usage' || conversation === 'automations')) return { op: conversation }
     if (parts.length === 1 && conversation === 'inbox') return { op: 'list', inbox: true }
     if (parts.length === 1 && conversation === 'options') return { op: 'agents', options: true }
+    if (parts.length === 1 && conversation === 'tools') return { op: 'agents', options: 'tools' }
+    if (parts.length === 2 && conversation === 'options') return { op: 'agents', options: true, tool: method }
     if (parts.length === 1 && conversation === 'agents') return { op: 'agents' }
     if (parts.length === 2 && conversation === 'receipts') return { op: 'receipt', requestId: method }
     if (

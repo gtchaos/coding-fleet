@@ -32,7 +32,8 @@ export interface Grant extends GrantRef {
   expires: number
   revoked?: number
 }
-type Stored = Grant & { digest?: string; scopeVersion?: 1 | 2; gitDir?: GitDirectory }
+type Binding = { id: string; root: string; workspace: string; gitDir?: GitDirectory }
+type Stored = Grant & { digest?: string; scopeVersion?: 1 | 2; gitDir?: GitDirectory; bindings?: Binding[] }
 // Terminal compatibility is independent of the on-disk format.
 export const grantReaderVersion = 2
 const grantVersion = 2
@@ -112,8 +113,32 @@ function validRecord(record: Stored, host: string) {
     validScope(record.allow, record.policy)
   )
 }
-function exposed({ digest: _, gitDir: _dir, scopeVersion: _version, ...grant }: Stored): Grant {
+// A workspace has a distinct Device ID for drafts, receipts and Bots, but no
+// independent credential or lifetime. Only the primary pairing can authenticate.
+function lookup(data: Registry, id: string) {
+  for (const parent of data.devices) {
+    if (parent.id === id) return parent
+    const child = parent.bindings?.find((entry) => entry.id === id)
+    if (!child) continue
+    const { root, ...target } = child
+    const record: Stored = {
+      ...exposed(parent),
+      ...target,
+      scopeVersion: child.gitDir ? 2 : 1,
+      allow: parent.allow.filter((access) =>
+        ['read', 'chat', 'create', 'stop', 'decision', 'approval'].includes(access),
+      ),
+    }
+    return record
+  }
+}
+
+function exposed({ digest: _, gitDir: _dir, scopeVersion: _version, bindings: _bindings, ...grant }: Stored): Grant {
   return grant
+}
+function validIds(data: Registry) {
+  const ids = data.devices.flatMap((device) => [device.id, ...(device.bindings ?? []).map((entry) => entry.id)])
+  return new Set(ids).size === ids.length
 }
 function active(record: Stored, now: number) {
   return record.revoked === undefined && now < record.expires
@@ -185,7 +210,21 @@ export function deviceRegistry(ws?: Workspace, now = () => Date.now()) {
         idPattern.test(data.host) &&
         Array.isArray(data.devices) &&
         data.devices.every((d) => validRecord(d, data.host) && validEvidence(d, data.version)) &&
-        new Set(data.devices.map((d) => d.id)).size === data.devices.length,
+        data.devices.every(
+          (d) =>
+            d.bindings === undefined ||
+            (Array.isArray(d.bindings) &&
+              d.bindings.length <= 64 &&
+              d.allow.includes('create') &&
+              d.bindings.every(
+                (b) =>
+                  idPattern.test(b.id) &&
+                  digest.test(b.workspace) &&
+                  path.isAbsolute(b.root) &&
+                  (!b.gitDir || (path.isAbsolute(b.gitDir.path) && typeof b.gitDir.identity === 'string')),
+              )),
+        ) &&
+        validIds(data),
       'Unsupported Fleet grants',
     )
     return data
@@ -256,10 +295,54 @@ export function deviceRegistry(ws?: Workspace, now = () => Date.now()) {
     list({ allowMissing = false, id }: { allowMissing?: boolean; id?: string } = {}) {
       const file = existing()
       if (!file && allowMissing) return []
-      const records = load(file).devices.filter((d) => (id === undefined || d.id === id) && active(d, now()))
+      const data = load(file)
+      const match = id === undefined ? undefined : lookup(data, id)
+      const records = (id === undefined ? data.devices : match ? [match] : []).filter((d) => active(d, now()))
       if (!ws) return records.map(exposed)
       const git = ws.repository && records.length ? gitDirectory(ws) : undefined
       return records.filter((d) => verified(d, git)).map(exposed)
+    },
+    bindings(ref: GrantRef) {
+      const parent = load().devices.find((record) => record.id === ref.id)
+      need(
+        parent &&
+          active(parent, now()) &&
+          sameTarget(parent, ref) &&
+          parent.revision === ref.revision &&
+          verified(parent),
+        'Device changed',
+      )
+      return parent.bindings ?? []
+    },
+    bindWorkspace(ref: GrantRef, child: Workspace) {
+      return change((data) => {
+        const parent = data.devices.find((record) => record.id === ref.id)
+        need(
+          parent &&
+            active(parent, now()) &&
+            sameTarget(parent, ref) &&
+            parent.revision === ref.revision &&
+            verified(parent) &&
+            parent.allow.includes('create'),
+          'Device changed',
+        )
+        const workspace = scope(child, parent.origin)
+        need(workspace !== parent.workspace, 'Already paired')
+        const gitDir = child.repository ? gitDirectory(child) : undefined
+        const bindings = (parent.bindings ??= [])
+        const found = bindings.find((entry) => entry.workspace === workspace)
+        if (found) {
+          need(
+            found.root === child.root && (gitDir ? sameDirectory(found.gitDir, gitDir) : !found.gitDir),
+            'Workspace changed',
+          )
+          return found
+        }
+        need(bindings.length < 64, 'Workspace limit reached')
+        const entry = { id: randomUUID(), root: child.root, workspace, gitDir }
+        bindings.push(entry)
+        return entry
+      })
     },
     issue(
       target: Target,
@@ -376,7 +459,7 @@ export function deviceRegistry(ws?: Workspace, now = () => Date.now()) {
     evidence(ref: GrantRef) {
       try {
         const data = load()
-        const record = data.devices.find((d) => d.id === ref.id)
+        const record = lookup(data, ref.id)
         if (!record || !sameTarget(ref, record) || record.revision < ref.revision)
           return { state: 'unavailable' } as const
         const grant = exposed(record)

@@ -68,6 +68,104 @@ test('remote invitations expire and credentials stay scoped to one workspace and
   assert.throws(() => scope(ws, 'https://one'), /Unsafe Run home/)
 })
 
+test('a shared directory lets one phone switch workspaces while grants, streams and revocation stay scoped', async (t) => {
+  const r = repo(t)
+  const home = workspace(r.cwd)
+  const probe = net.createServer().listen(0, '127.0.0.1')
+  await once(probe, 'listening')
+  const { port } = probe.address() as net.AddressInfo
+  probe.close()
+  await once(probe, 'close')
+  const origin = new URL('http://127.0.0.1:' + port)
+  const devices = registry(home, origin.origin)
+  const token = (await devices.exchange(devices.invite(['chat', 'create', 'terminal', 'maintain'])))!
+  const other = (await devices.exchange(devices.invite(['chat', 'create'])))!
+  const owner = devices.identify(token)!
+  const root = path.join(fs.realpathSync(r.tmp), 'Shared')
+  fs.mkdirSync(root, { mode: 0o700 })
+  const git = path.join(root, 'Git')
+  fs.mkdirSync(git, { mode: 0o700 })
+  r.git(git, 'init', '-q')
+  fs.symlinkSync(r.cwd, path.join(root, 'link'))
+  const { server, revoke } = gateway(home, origin, devices, undefined, undefined, [], {
+    [owner]: root,
+    [devices.identify(other)!]: root + '/missing',
+  })
+  server.listen(port, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => {
+    server.close()
+    server.closeAllConnections()
+  })
+  const key = devices.target.workspace
+  function call(url: string, subject = key, input?: object, auth = token) {
+    return fetch(origin.origin + url, {
+      method: input ? 'POST' : 'GET',
+      headers: {
+        origin: origin.origin,
+        authorization: 'Bearer ' + auth,
+        'x-fleet-host': devices.target.host,
+        'x-fleet-workspace': subject,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify(input),
+      signal: AbortSignal.timeout(8000),
+    })
+  }
+  const list = async () => (await call('/workspaces')).json()
+  const initial = await list()
+  assert.deepEqual(
+    initial.items.map((entry: Fields) => entry.name),
+    ['repo', 'Git'],
+  )
+  const candidate = initial.items[1]
+  assert.equal((await call('/workspaces', key, undefined, other)).status, 403)
+  assert.equal((await call('/descriptor', candidate.key)).status, 403)
+  for (const input of [{ name: '../other' }, { name: '.git' }, { pick: 'link' }, { name: 'Bad', extra: true }]) {
+    assert.equal((await call('/workspaces', key, input)).status, 400)
+  }
+  const create = { name: '手机项目' }
+  const result = await call('/workspaces', key, create)
+  assert.equal(result.status, 200)
+  const child = await result.json()
+  assert.equal(child.workspaceName, create.name)
+  assert.deepEqual(child.allow, ['chat', 'create'])
+  assert.deepEqual(child.primary, { id: owner, workspace: key })
+  assert.notEqual(child.id, owner)
+  assert.equal((await call('/workspaces', key, create)).status, 409)
+  assert.equal((await call('/descriptor', child.workspace, undefined, other)).status, 403)
+  assert.equal((await call('/terminals', child.workspace)).status, 403)
+  assert.deepEqual(await (await call('/conversations/inbox', child.workspace)).json(), { chats: [], bots: [] })
+  const stream = await call('/events', child.workspace)
+  const reader = stream.body!.pipeThrough(new TextDecoderStream()).getReader()
+  let frame = ''
+  while (!frame.includes('data: {')) {
+    const chunk = await reader.read()
+    assert.ok(!chunk.done)
+    frame += chunk.value
+  }
+  const view = JSON.parse(frame.split('data: ')[1].split('\n')[0])
+  assert.equal(view.device, child.id)
+  assert.equal(view.target.workspace, child.workspace)
+  await reader.cancel()
+  const selected = await (await call('/workspaces', key, { pick: candidate.pick })).json()
+  assert.equal(selected.workspaceName, 'Git')
+  const items = (await list()).items
+  assert.ok(items.every((entry: Fields) => entry.added))
+  const pick = items.find((entry: Fields) => entry.key === child.workspace).pick
+  assert.deepEqual(await (await call('/workspaces', key, { pick })).json(), child)
+  assert.equal((await (await call('/workspaces', key, { pick: key })).json()).id, owner)
+  const folder = path.join(root, create.name)
+  fs.renameSync(folder, folder + '-old')
+  fs.mkdirSync(folder, { mode: 0o700 })
+  assert.equal((await call('/descriptor', child.workspace)).status, 403)
+  assert.equal((await call('/workspaces', key, { pick })).status, 400)
+  assert.equal((await call('/descriptor', selected.workspace)).status, 200)
+  revoke(owner)
+  assert.equal((await call('/descriptor', selected.workspace)).status, 403)
+  assert.equal((await call('/workspaces')).status, 401)
+})
+
 test('remote CLI pairs once, observes without presence, fences writes and cuts live streams on revoke', async (t) => {
   const r = repo(t)
   r.init({ tasks: [task(), task('docs')] })
@@ -961,9 +1059,11 @@ test('Server cutover separates status, renews the same Device and reattaches sur
    if(m.type==='control_request')return send({type:'control_response',response:{subtype:'success'}})
    send({type:'system',subtype:'init',session_id})
    if(line.includes('hold the turn'))return send({type:'stream_event',session_id,event:{type:'content_block_delta',delta:{type:'text_delta',text:'working'}}})
+   if(line.includes('Mode probe')) return send({type:'result',session_id,result:args[args.indexOf('--permission-mode')+1]})
    if(line.includes('You are Lin.')){
     const correct=args[args.indexOf('--model')+1]==='sonnet' && line.includes('image/jpeg')
-    return send({type:'result',session_id,result:correct?'Bot received image':'Incorrect Bot target'})
+    send({type:'stream_event',session_id,event:{type:'content_block_delta',delta:{type:'text_delta',text:'Checking git log'}}})
+    return setTimeout(()=>send({type:'result',session_id,result:correct?'Bot received image':'Incorrect Bot target'}),750)
    }
    send({type:'result',session_id,result:'Hello from a stub'})
   })`,
@@ -1022,9 +1122,20 @@ test('Server cutover separates status, renews the same Device and reattaches sur
   }
   const status = await (await exchange(pair())).text()
   assert.deepEqual((await value(status, '/descriptor')).allow, [])
-  for (const path of ['/events', '/conversations', '/terminals', '/runs', '/actions/pushKey'])
+  for (const path of [
+    '/events',
+    '/conversations',
+    '/conversations/usage',
+    '/conversations/automations',
+    '/terminals',
+    '/runs',
+    '/actions/pushKey',
+  ])
     assert.equal((await call(status, path, path.startsWith('/actions') ? {} : undefined)).status, 403, path)
-  const limited = await (await exchange(pair('--allow', 'read,chat,create,decision,stop'))).text()
+  const invitation = pair('--allow', 'read,chat,create,decision,stop')
+  assert.match(invitation, /Full OS account access/)
+  assert.match(invitation, /YOLO/)
+  const limited = await (await exchange(invitation)).text()
   const descriptor = await value(limited, '/descriptor')
   assert.deepEqual(descriptor.allow, ['read', 'chat', 'create', 'decision', 'stop'])
   assert.equal(descriptor.policy, undefined)
@@ -1076,7 +1187,7 @@ test('Server cutover separates status, renews the same Device and reattaches sur
   assert.deepEqual(await value(limited, '/conversations/agents'), ['claude'])
   const options = await value(limited, '/conversations/options')
   assert.deepEqual(options.agents, [
-    { tool: 'claude', models: ['sonnet', 'opus', 'haiku'], images: true, modes: ['ask'], locked: ['edit', 'auto'] },
+    { tool: 'claude', models: ['sonnet', 'opus', 'haiku'], images: true, modes: ['ask', 'edit', 'auto'], locked: [] },
   ])
   const bot = { id: randomUUID(), name: 'Lin', role: 'Check code.', agent: 'claude', model: 'sonnet' }
   const bots = '/conversations/bots'
@@ -1120,15 +1231,54 @@ test('Server cutover separates status, renews the same Device and reattaches sur
     (await call(limited, base + '/messages', { body: 'next', requestId: randomUUID(), model: 'opus' })).status,
     400,
   )
+  let sawBotReplying = false
   for (let i = 0; ; i++) {
     const history = await value(limited, base + '/history')
     assert.equal(history.agent.model, 'sonnet')
+    if (history.stream?.streaming) {
+      sawBotReplying = true
+      assert.deepEqual(history.stream, { streaming: true, turnId: history.stream.turnId })
+    }
+    assert.doesNotMatch(JSON.stringify(history), /Checking git log/)
     if (history.items.at(-1).body === 'Bot received image') break
     assert.ok(i < 100, JSON.stringify(history))
     await new Promise((resolve) => setTimeout(resolve, 50))
   }
+  assert.ok(sawBotReplying)
+  assert.deepEqual(await value(limited, '/conversations/automations'), [])
+  const usage = await value(limited, '/conversations/usage')
+  assert.deepEqual(usage, [{ tool: 'claude', chats: 1, turns: 1, reported: 0, tokens: 0 }])
+  const autoBot = { ...bot, id: randomUUID(), name: 'Automatic', execution: 'auto' }
+  await value(limited, bots, autoBot)
+  const profiles = await value(limited, '/conversations/options')
+  assert.equal(profiles.bots.find((b: { id: string }) => b.id === autoBot.id).agent.execution, 'auto')
+  for (const [execution, expected] of [
+    ['auto', 'bypassPermissions'],
+    ['edit', 'acceptEdits'],
+    [undefined, 'default'],
+  ]) {
+    const probe = {
+      agent: 'claude',
+      model: 'sonnet',
+      body: 'Mode probe',
+      requestId: randomUUID(),
+      execution,
+      bot: execution === 'auto' ? autoBot.id : undefined,
+    }
+    const receipt = await value(limited, '/conversations', probe)
+    const path = '/conversations/' + receipt.conversation
+    for (let i = 0; ; i++) {
+      const history = await value(limited, path + '/history')
+      assert.equal(history.agent.execution, execution ?? 'ask')
+      if (history.items.at(-1).body === expected) break
+      assert.ok(i < 100, JSON.stringify(history))
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+  }
+  const unchanged = await (await exchange(pair('--allow', 'chat,create', '--agent-policy'))).text()
+  assert.equal((await value(unchanged, '/descriptor')).policy.permissions, 'ask')
   r.stub('codex', '')
-  r.stub('agy', "require('fs').writeFileSync('unexpected-agy', 'invoked')")
+  r.stub('agy', "console.log('gemini-test')")
   r.stub(
     'pi',
     `const args = process.argv.slice(2)
@@ -1139,31 +1289,43 @@ test('Server cutover separates status, renews the same Device and reattaches sur
     }
     if (!flags.every(flag=>args.includes(flag))) process.exit(1)
     if (args.includes('--list-models')) {
-      console.log('provider model context')
-      console.log('alpha one 100')
-      console.log('beta two 200')
+      console.log('provider model context max-out thinking images')
+      console.log('alpha one 100 10 yes no')
+      console.log('beta two 200 20 no yes')
       process.exit(0)
     }
     const old=args.includes('--session')
+    const fs=require('node:fs')
+    const images=args.filter(a=>a.startsWith('@'))
+    if(images.length!==1 || fs.readFileSync(images[0].slice(1)).toString('base64')!=='/9j/AQ==')process.exit(1)
+    if(old && args.at(-1)!==' @not-a-path')process.exit(1)
+    fs.writeFileSync('image-location',images[0].slice(1))
     const id=args[args.indexOf(old?'--session':'--session-id')+1]
     console.log(JSON.stringify({type:'session',id}))
     console.log(JSON.stringify({type:'message_end',message:{role:'assistant',provider:args[args.indexOf('--provider')+1],
       model:args[args.indexOf('--model')+1],stopReason:'stop',content:[{type:'text',text:old?'Continued':'First'}]}}))`,
   )
-  const catalog = await value(limited, '/conversations/options')
-  assert.deepEqual(catalog.blocked, [
-    { tool: 'codex', reason: 'policy' },
-    { tool: 'agy', reason: 'policy' },
-  ])
-  assert.deepEqual(await value(limited, '/conversations/agents'), ['claude', 'pi'])
+  assert.equal((await call(status, '/conversations/tools')).status, 403)
+  assert.equal((await call(status, '/conversations/options/claude')).status, 403)
+  assert.equal((await call(limited, '/conversations/options/unknown')).status, 400)
   assert.deepEqual(
-    catalog.agents.slice(1).map((a: { provider: string; models: string[] }) => [a.provider, a.models]),
+    await value(limited, '/conversations/tools'),
+    ['codex', 'claude', 'pi', 'agy'].map((tool) => ({ tool, installed: true })),
+  )
+  const single = await value(limited, '/conversations/options/claude')
+  assert.deepEqual(single, { agents: options.agents, blocked: [] })
+  const catalog = await value(limited, '/conversations/options')
+  assert.deepEqual(catalog.blocked, [])
+  assert.deepEqual(await value(limited, '/conversations/agents'), ['codex', 'claude', 'agy', 'pi'])
+  assert.deepEqual(
+    catalog.agents
+      .filter((a: { tool: string }) => a.tool === 'pi')
+      .map((a: { provider: string; models: string[] }) => [a.provider, a.models]),
     [
       ['alpha', ['one']],
       ['beta', ['two']],
     ],
   )
-  assert.ok(!fs.existsSync(r.cwd + '/unexpected-agy'))
   const piBot = {
     id: randomUUID(),
     name: 'Pi bot',
@@ -1184,13 +1346,25 @@ test('Server cutover separates status, renews the same Device and reattaches sur
     execution: 'text',
     bot: piBot.id,
     body: 'Hello',
+    attachments: [photo],
   }
-  assert.equal((await call(limited, '/conversations', { ...piStart, provider: 'alpha', model: 'one' })).status, 409)
+  const unsupported = { ...piStart, bot: undefined, provider: 'alpha', model: 'one' }
+  assert.equal((await call(limited, '/conversations', unsupported)).status, 400)
+  assert.equal(
+    (await call(limited, '/conversations', { ...piStart, attachments: undefined, provider: 'alpha', model: 'one' }))
+      .status,
+    409,
+  )
   assert.equal((await call(limited, '/conversations', { ...piStart, execution: 'auto' })).status, 409)
   const piHome = await value(limited, '/conversations', piStart)
   const piPath = '/conversations/' + piHome.conversation
   for (const expected of ['First', 'Continued']) {
-    if (expected === 'Continued') await value(limited, piPath + '/messages', { requestId: randomUUID(), body: 'Again' })
+    if (expected === 'Continued')
+      await value(limited, piPath + '/messages', {
+        requestId: randomUUID(),
+        body: '@not-a-path',
+        attachments: [photo],
+      })
     for (let i = 0; ; i++) {
       const history = await value(limited, piPath + '/history')
       assert.equal(history.agent.provider, 'beta')
@@ -1199,6 +1373,7 @@ test('Server cutover separates status, renews the same Device and reattaches sur
       await new Promise((resolve) => setTimeout(resolve, 50))
     }
   }
+  assert.equal(fs.existsSync(fs.readFileSync(path.join(r.cwd, 'image-location'), 'utf8')), false)
   r.stub('pi', "console.log('Older version')")
   const stalePi = await value(limited, '/conversations/options')
   assert.ok(
@@ -1208,10 +1383,10 @@ test('Server cutover separates status, renews the same Device and reattaches sur
   const requestId = randomUUID()
   const receipt = await value(limited, '/conversations', { requestId, agent: 'claude', body: 'Hi' })
   assert.deepEqual(await value(limited, '/conversations/receipts/' + requestId), receipt)
-  const path = '/conversations/' + receipt.conversation + '/history'
-  assert.equal((await value(limited, path)).send, true)
+  const historyPath = '/conversations/' + receipt.conversation + '/history'
+  assert.equal((await value(limited, historyPath)).send, true)
   for (let i = 0; ; i++) {
-    const history = await value(limited, path)
+    const history = await value(limited, historyPath)
     if (history.items.some((item: { body: string }) => item.body === 'Hello from a stub')) break
     assert.ok(i < 100, JSON.stringify(history))
     await new Promise((resolve) => setTimeout(resolve, 50))
@@ -1221,6 +1396,10 @@ test('Server cutover separates status, renews the same Device and reattaches sur
   const b = await value(token, '/terminals', { requestId: randomUUID() })
   assert.notEqual(a.pid, b.pid)
   const first = '/conversations/' + receipt.conversation
+  const unread = (await value(limited, historyPath)).unread
+  assert.ok(unread)
+  assert.equal(await value(limited, first + '/read', { item: unread }), true)
+  assert.equal((await value(limited, historyPath)).unread, undefined)
   const sibling =
     '/conversations/' +
     (await value(limited, '/conversations', { requestId: randomUUID(), agent: 'claude', body: 'hold the turn' }))

@@ -11,7 +11,8 @@ globalThis.fleetIndex = (() => {
   function group(parent, name) {
     const block = add(parent, 'details', '', 'chat-group')
     block.open = true
-    const title = add(block, 'summary', name)
+    const title = add(block, 'summary', '')
+    add(title, 'span', name)
     icon(title, 'next')
     return block
   }
@@ -24,7 +25,7 @@ globalThis.fleetIndex = (() => {
     const workspace = info.workspaceName ?? data.workspaceName ?? data.workspace
     const pending = localStorage.getItem(fleetChats.key(info, 'draft', 'new'))
     const queryLabel = botPage
-      ? t('Search bots', '搜索 bots')
+      ? t('Search bots', '搜索 Bots')
       : activity
         ? t('Search activity', '搜索活动')
         : t('Search chats', '搜索对话')
@@ -36,11 +37,42 @@ globalThis.fleetIndex = (() => {
     startChat.onclick = () => select('new')
     narrow.hidden = feed || botPage
     narrow.setAttribute('aria-label', t('Unread only', '仅看未读'))
+    if (feed) {
+      const settings = add(heading, 'button', '', 'feed-settings')
+      settings.setAttribute('aria-label', t('Settings', '设置'))
+      icon(settings, 'settings')
+      settings.onclick = () => openTool(5)
+    }
     if (botPage && create) {
       const plus = add(heading, 'button', '')
       icon(plus, 'plus')
       plus.setAttribute('aria-label', t('Create Bot', '新建 Bot'))
       plus.onclick = () => select('create-bot')
+    }
+    const workspaceView = page === 0 && !!history.state?.workspaces
+    if (page === 0) {
+      const tabs = add(parent, 'div', '', 'index-tabs')
+      for (const [label, value] of [
+        [t('Chats', '对话'), false],
+        [t('Workspace', '工作区'), true],
+      ]) {
+        const control = add(tabs, 'button', label)
+        control.setAttribute('aria-pressed', String(value === workspaceView))
+        control.onclick = () => {
+          if (value === workspaceView) return
+          history.replaceState(fleetTarget.state({ page, workspaces: value }), '')
+          lookup.value = filter.value = ''
+          content.replaceChildren()
+          render()
+        }
+      }
+      parent = add(parent, 'div', '')
+      if (workspaceView && data.workspaces) return fleetWorkspaces.open(parent, info)
+      if (!workspaceView && data.workspaces) {
+        const current = add(heading, 'button', workspace, 'current-workspace')
+        icon(current, 'folder')
+        current.onclick = () => tabs.children[1].click()
+      }
     }
     try {
       const { chats, bots } = await fleetResource('/conversations/inbox')
@@ -50,7 +82,12 @@ globalThis.fleetIndex = (() => {
       function row(container, item, bot) {
         const control = add(container, 'button', '', 'chat-row')
         control.onclick = () => select(item?.conversation ?? 'bot-' + bot.id)
-        if (bot) face(control, bot.id)
+        if (container.className === 'chat-group') {
+          const dot = add(control, 'span', '', 'chat-dot')
+          if (item?.unread) dot.dataset.unread = 'true'
+          const mark = add(control, 'span', '', 'chat-brand')
+          brand(mark, item.agent?.tool)
+        } else if (bot) face(control, bot.id)
         else avatar(control, item.agent?.tool)
         const copy = add(control, 'span', '', 'chat-copy')
         add(copy, 'strong', bot?.name ?? item.title)
@@ -70,7 +107,6 @@ globalThis.fleetIndex = (() => {
         const when = add(control, 'time', stamp(item?.updatedAt))
         if (item?.unread) when.setAttribute('aria-label', t('Unread', '未读') + ' · ' + when.textContent)
       }
-      let workspaceView = false
       function draw() {
         parent.replaceChildren()
         const query = lookup.value.trim().toLowerCase()
@@ -98,6 +134,11 @@ globalThis.fleetIndex = (() => {
               tile.onclick = () => select(bot.home ?? 'bot-' + bot.id)
             }
           }
+          if (query) {
+            for (const item of results) row(parent, item, byHome.get(item.conversation))
+            if (!available.length && !results.length) add(parent, 'p', t('No matches', '没有匹配的结果'), 'index-empty')
+            return
+          }
           for (const [states, title] of [
             [['uncertain', 'paused', 'mismatch'], t('Needs attention', '需要处理')],
             [['running', 'queued'], t('In progress', '工作中')],
@@ -108,28 +149,14 @@ globalThis.fleetIndex = (() => {
               for (const item of items) row(parent, item, byHome.get(item.conversation))
             }
           }
-          if (!query) {
-            add(parent, 'h2', t('Computer', '电脑'))
-            const host = add(parent, 'button', '', 'host-row')
-            add(host, 'span', workspace)
-            add(host, 'small', t('Connection details', '连接详情'))
-            host.onclick = () => openTool(5)
-          }
+          add(parent, 'h2', t('Computer', '电脑'))
+          const host = add(parent, 'button', '', 'host-row')
+          add(host, 'span', data.computerName || workspace)
+          add(host, 'small', t('Connection details', '连接详情'))
+          host.onclick = () => openTool(5, '', 'host')
         } else if (activity) {
           for (const item of results) row(parent, item, byHome.get(item.conversation))
         } else {
-          const tabs = add(parent, 'div', '', 'index-tabs')
-          for (const [name, value] of [
-            [t('Chats', '对话'), false],
-            [t('Workspace', '工作区'), true],
-          ]) {
-            const button = add(tabs, 'button', name)
-            button.setAttribute('aria-pressed', String(value === workspaceView))
-            button.onclick = () => {
-              workspaceView = value
-              draw()
-            }
-          }
           if (workspaceView) {
             const block = group(parent, workspace)
             add(block, 'p', t('Paired workspace', '已配对工作区') + ' · ' + results.length + t(' chats', ' 个对话'))

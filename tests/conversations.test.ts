@@ -114,6 +114,31 @@ function workersChat(t: TestContext) {
   return { r, ws, native, chat, conversation, rule, open }
 }
 
+test('paired summaries count settled replies and omit rule details, other owners and revoked rules', (t) => {
+  const { chat, ws, conversation, rule, open } = workersChat(t)
+  const phone = conversations(ws, 'owner', undefined, { remoteOnly: true })
+  const other = conversations(ws, 'other', undefined, { remoteOnly: true })
+  assert.deepEqual(other.deviceSchedules(), [])
+  assert.deepEqual(other.deviceUsage(), [])
+  assert.deepEqual(phone.deviceSchedules(), [{ conversation, paused: false }])
+  assert.deepEqual(
+    phone.deviceUsage().map(({ route, ...stats }) => stats),
+    [{ chats: 1, turns: 1, reported: 0, tokens: 0 }],
+  )
+  const second = open('worker-two')
+  chat.send({ request: 'followup', conversation: second, body: 'Question' })
+  const turn = chat.claim(second)!
+  chat.submitting(turn, 'worker-two')
+  assert.equal(phone.deviceUsage()[0].turns, 2)
+  chat.settle(turn, 'Answer', 75)
+  assert.deepEqual(
+    phone.deviceUsage().map(({ route, ...stats }) => stats),
+    [{ chats: 2, turns: 3, reported: 1, tokens: 75 }],
+  )
+  chat.revokeAutomation(conversation, rule)
+  assert.deepEqual(phone.deviceSchedules(), [])
+})
+
 test('a work rule starts one autonomous Run per request and shares only its gated result', async (t) => {
   const { chat, ws, r, conversation } = workersChat(t)
   const id = chat.saveAutomation(conversation, 'Implement A', 'new', conversation, { base: r.base })

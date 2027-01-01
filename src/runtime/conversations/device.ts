@@ -20,8 +20,10 @@ import type { LiveStreamState, PermissionAnswer } from '../agent-session/live-st
 
 export type DeviceAction =
   | { op: 'preview'; conversation: string }
+  | { op: 'usage' }
+  | { op: 'automations' }
   | { op: 'list'; inbox?: boolean }
-  | { op: 'agents'; options?: boolean }
+  | { op: 'agents'; options?: boolean | 'tools'; tool?: string }
   | {
       op: 'createBot'
       id: string
@@ -53,7 +55,7 @@ export type DeviceAction =
 
 function images(agent: Route, files?: Upload[]) {
   if (files === undefined) return
-  need(supportsImages(agent) && validUploads(files), 'Invalid attachments')
+  need((agent.tool === 'pi' || supportsImages(agent)) && validUploads(files), 'Invalid attachments')
   return files.map((file, i) => {
     const bytes = Buffer.from(file.bytes, 'base64')
     const mimeType = imageType(bytes)
@@ -122,10 +124,9 @@ export async function deviceAction(
     }))
   }
   const mode = profile.workMode ?? 'self'
-  const allowAuto = mode === 'self' && grant.policy?.permissions === 'auto' && profile.chatPermissions === 'auto'
   function catalog() {
     need(source && env, 'Device access denied')
-    return deviceCatalog(ws.root, env, source, { mode, auto: allowAuto, settings: profile }, signal)
+    return deviceCatalog(ws.root, env, source, { mode, settings: profile }, signal)
   }
   if (a.op === 'createBot') {
     need(source && env, 'Device access denied')
@@ -141,7 +142,9 @@ export async function deviceAction(
     }
   }
   if (a.op === 'agents') {
-    const { agents, blocked } = await catalog().list(!!a.options)
+    if (a.options === 'tools') return { value: catalog().tools() }
+    const { agents, blocked } = await catalog().list(!!a.options, a.tool)
+    if (a.tool) return { value: { agents, blocked } }
     if (!a.options) return { value: [...new Set(agents.map((row) => row.tool))] }
     return { value: { agents, blocked, bots: bots() } }
   }
@@ -152,6 +155,20 @@ export async function deviceAction(
       canSend(source, savedRoute(route), { mode: workMode ?? 'self', auto: permissions === 'auto', settings: profile })
     )
   }
+  if (a.op === 'usage') {
+    const agents = new Map<string, { tool: string; chats: number; turns: number; reported: number; tokens: number }>()
+    for (const row of store.deviceUsage()) {
+      const tool = publicAgent(row.route)?.tool ?? ''
+      const stats = agents.get(tool) ?? { tool, chats: 0, turns: 0, reported: 0, tokens: 0 }
+      stats.chats += row.chats
+      stats.turns += row.turns
+      stats.reported += row.reported
+      stats.tokens += row.tokens
+      agents.set(tool, stats)
+    }
+    return { value: Array.from(agents.values()) }
+  }
+  if (a.op === 'automations') return { value: store.deviceSchedules() }
   if (a.op === 'list') {
     const chats = store.list().map((item) => {
       const { conversation, title, state, updatedAt } = item
@@ -177,8 +194,14 @@ export async function deviceAction(
     need(text(conversation), 'Unknown conversation')
     const binding = store.binding(conversation)
     function visibleStream() {
-      const stream = control.stream(conversation)
-      if (stream?.turnId && !store.visibleTurn(conversation, stream.turnId)) return
+      const live = control.stream(conversation)
+      if (!live || (live.turnId && !store.visibleTurn(conversation, live.turnId))) return
+      // A Bot speaks through the saved answer. In-flight text can include
+      // commentary between tool calls. Keep the controls for this turn.
+      const stream =
+        live.streaming && store.isBotHome(conversation)
+          ? { streaming: true, turnId: live.turnId, permission: live.permission }
+          : live
       if (!stream?.permission || (stream.permission.once?.length && permits(grant, 'approval'))) return stream
       const { permission, ...publicState } = stream
       return { ...publicState, needsApproval: true }
@@ -215,7 +238,8 @@ export async function deviceAction(
         }
       }
       case 'markRead':
-        return { value: store.markRead(conversation, a.item, () => requireCurrentGrant(grant)) }
+        store.markRead(conversation, a.item, () => requireCurrentGrant(grant))
+        return { value: true }
       case 'stop':
         if (!store.visibleTurn(conversation, a.attempt)) return { value: false }
         return { value: control.stop(conversation, a.attempt) }
@@ -238,8 +262,15 @@ export async function deviceAction(
           'Start a compatible chat',
         )
         const key = requestKey(grant, a.requestId)
-        if (agent.tool === 'pi' && (agent.restricted || agent.deviceMode) && !store.receipt(key, source))
-          need(await catalog().supportsRestrictedPi(agent.binary!), 'Pi tool controls unavailable')
+        if (agent.tool === 'pi' && !store.receipt(key, source)) {
+          if (a.attachments) {
+            await catalog().select(
+              { agent: 'pi', provider: agent.provider, model: agent.model, execution: agent.deviceMode },
+              true,
+            )
+          } else if (agent.restricted || agent.deviceMode)
+            need(await catalog().supportsRestrictedPi(agent.binary!), 'Pi tool controls unavailable')
+        }
         await checkLogin(agent, saved.workMode === 'workers', key)
         return applyConversation(
           ws,
@@ -257,7 +288,7 @@ export async function deviceAction(
       }
     }
   }
-  const agent = await catalog().select(a)
+  const agent = await catalog().select(a, !!a.attachments)
   need(source && env, 'Device access denied')
   await checkLogin(agent, mode === 'workers', requestKey(grant, a.requestId))
   const auto = a.execution === 'auto'
@@ -270,7 +301,7 @@ export async function deviceAction(
       request: requestKey(grant, a.requestId),
       body: a.body,
       images: images(agent, a.attachments),
-      options: { bot: a.bot, workMode: mode, permissions: auto ? 'auto' : 'ask', defaultPermissions: auto },
+      options: { bot: a.bot, workMode: mode, permissions: auto ? 'auto' : 'ask' },
     },
     signal,
     source,

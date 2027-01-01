@@ -251,11 +251,13 @@ export function conversationHost(
     const file = log(claim.attempt)
     let writer: ReturnType<typeof claimSession>
     let submitted = false
+    let imageDir: string | undefined
     const attempt: Attempt = { id: claim.attempt, log: file }
     try {
       need(!stopped() && !signal.aborted, 'Chat session closed')
       need(scope === storage(), 'Native storage changed')
-      if (store.images(claim).length) throw new UnsupportedImages()
+      const images = store.images(claim)
+      if (images.length && agent.tool !== 'pi') throw new UnsupportedImages()
       const previous = session ? { session, evidence: 'observed' as const } : undefined
       const start = invocation(agent, previous, false, claim.auto, !ws.repository)
       Object.assign(attempt, start)
@@ -268,10 +270,23 @@ export function conversationHost(
       // Pi also reads @ arguments as files, even after an end-of-options marker.
       const positional = prompt.startsWith('-') || (agent.tool === 'pi' && prompt.startsWith('@'))
       const input = positional ? ' ' + prompt : prompt
+      const files: string[] = []
+      if (images.length) {
+        // Pi takes local @files. Never interpret a supplied filename or the
+        // user's prompt as a path. The store verified the bytes and MIME.
+        const dir = file + '.images'
+        fs.mkdirSync(dir, { mode: 0o700 })
+        imageDir = dir
+        for (const image of images) {
+          const name = path.join(imageDir, image.index + '.' + image.mimeType.slice(6))
+          fs.writeFileSync(name, image.bytes, { flag: 'wx', mode: 0o600 })
+          files.push('@' + name)
+        }
+      }
       store.submitting(claim, session ?? null)
       submitted = true
       const outcome = await execute(
-        [...start.argv, input],
+        [...start.argv, ...files, input],
         ws.root,
         file,
         claim.timeout,
@@ -302,11 +317,16 @@ export function conversationHost(
       failed(conversation, () => store.release(claim), error)
     } finally {
       if (writer) release(conversation, writer)
-      if (submitted) removeLogs(claim.attempt)
+      if (imageDir || submitted) removeLogs(claim.attempt)
     }
   }
 
   function removeLogs(attempt: string) {
+    try {
+      fs.rmSync(log(attempt) + '.images', { recursive: true, force: true })
+    } catch {
+      // Cleanup cannot change delivery.
+    }
     for (const suffix of ['', '.err', '.stop']) {
       try {
         fs.unlinkSync(log(attempt) + suffix)

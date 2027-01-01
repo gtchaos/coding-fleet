@@ -133,6 +133,7 @@ function endpoint(value: string | undefined, port: number) {
 function remoteDefaults(): {
   port?: number
   origin?: string
+  workspaceDirectories?: Record<string, string>
   previews?: string[]
   agentCommands?: AgentCommand[]
   projects?: { workspace: string; origin: string; port: number }[]
@@ -231,7 +232,7 @@ export async function remote(action: string | undefined, id: string | undefined,
         origin: origin.origin,
         port,
         devices,
-        ...gateway(ws, origin, devices, accessHost, agents, previews),
+        ...gateway(ws, origin, devices, accessHost, agents, previews, defaults.workspaceDirectories),
       }
     })
     const control = net.createServer((peer) => {

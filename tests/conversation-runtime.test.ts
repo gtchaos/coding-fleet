@@ -2090,15 +2090,28 @@ test('Device model selection follows the explicit Self policy and cannot upgrade
   for (const flag of ['--tools','--list-models','--session-id','--no-tools','--no-extensions','--no-mcp','--no-skills','--no-prompt-templates','--no-themes','--no-context-files','--no-approve']) console.log(flag+'  help')
   } else console.log('provider model context\\nopenai first 10\\nother second 20')`,
   )
-  r.stub('agy', "console.log('gemini-test\\tGemini Test')")
+  const probe = path.join(r.tmp, 'agy-queried')
+  r.stub(
+    'agy',
+    `require('node:fs').writeFileSync(${JSON.stringify(probe)}, 'yes')
+  console.log('gemini-test\\tGemini Test')`,
+  )
   const catalog = deviceCatalog(
     ws.root,
     r.env,
     source,
-    { mode: 'self', auto: true, settings: { chatPermissions: 'auto' } },
+    { mode: 'self', settings: { chatPermissions: 'auto' } },
     new AbortController().signal,
   )
+  assert.ok(catalog.tools().find((entry) => entry.tool === 'agy')?.installed)
+  const codexOnly = await catalog.list(true, 'codex')
+  assert.deepEqual(
+    codexOnly.agents.map((agent) => agent.tool),
+    ['codex'],
+  )
+  assert.equal(fs.existsSync(probe), false)
   const { agents, blocked } = await catalog.list(true)
+  assert.equal(fs.existsSync(probe), true)
   assert.deepEqual(
     agents.map((row) => [row.tool, row.models]),
     [
@@ -2146,7 +2159,7 @@ test('Device model selection follows the explicit Self policy and cannot upgrade
     ws.root,
     r.env,
     { ...source, policy: { ...policy, permissions: 'ask' } },
-    { mode: 'self', auto: false, settings: { chatPermissions: 'ask' } },
+    { mode: 'self', settings: { chatPermissions: 'ask' } },
     new AbortController().signal,
   )
   assert.deepEqual(
@@ -2172,6 +2185,12 @@ test('the host rechecks the pinned scope and device at claim without starting a 
   const ordinary = sourceOf(repo.issue(target, ['chat', 'create']).grant)
   assert.equal(canSend(ordinary, agent, { mode: 'self', auto: true, settings: { chatPermissions: 'auto' } }), false)
   assert.equal(canSend(ordinary, agent, { mode: 'self', auto: false, settings: {} }), false)
+  const phoneAgent = { ...agent, deviceMode: 'auto' as const }
+  const execution = { mode: 'self' as const, auto: true, settings: { chatPermissions: 'ask' as const } }
+  assert.equal(canSend(ordinary, phoneAgent, execution), true)
+  assert.equal(canSend(sourceOf(repo.issue(target, ['chat']).grant), phoneAgent, execution), false)
+  assert.equal(canSend(ordinary, phoneAgent, { ...execution, mode: 'workers' }), false)
+  assert.equal(canSend(ordinary, phoneAgent, { ...execution, auto: false }), false)
   let source = sourceOf(authorizeDevice(ws, grant, 'chat'))
   const store = conversations(ws, 'owner', conversationBinding(agent))
   const send = (conversation?: string) =>
@@ -2249,7 +2268,7 @@ test('Device RPC persists the first reply without a viewer, shares one approval 
   const provision = { ...first, workspace: 'sibling', members: ['web'] }
   await assert.rejects(call(all.grant, provision), /Unexpected Device action field/)
   assert.equal(await call(all.grant, { op: 'receipt', requestId }), null)
-  await assert.rejects(call(all.grant, { ...first, agent: 'codex' }), /compatible|supports/)
+  await assert.rejects(call(all.grant, { ...first, agent: 'codex', execution: 'text' }), /compatible|supports/)
   const receipt = (await call(all.grant, first)) as { conversation: string; input: string }
   const { conversation } = receipt
   const next = repo.renew(all.grant, all.token)
