@@ -29,14 +29,28 @@ export function savedRuns(ws: ReturnType<typeof workspace>, name?: string) {
 }
 
 export function selectRuns(ws: ReturnType<typeof workspace>, only?: string, visibleOnly = false) {
+  return collectRuns(ws, only, visibleOnly, true)
+}
+
+// Git initialization preserves the local owner's folder history. A Device
+// paired to the Git checkout has no grant for the earlier folder.
+export function remoteRuns(ws: ReturnType<typeof workspace>, visibleOnly = true) {
+  return collectRuns(ws, undefined, visibleOnly, false)
+}
+
+function collectRuns(ws: ReturnType<typeof workspace>, only: string | undefined, visibleOnly: boolean, local: boolean) {
   const runs = new Map<string, string>()
   function collect(home: string) {
     if (!fs.existsSync(home)) return
-    for (const [name, dir] of runEntries(home, only, visibleOnly)) if (!runs.has(name)) runs.set(name, dir)
+    for (const [name, dir] of runEntries({ home, root: ws.root }, only, {
+      visibleOnly,
+      includeUnavailable: local && visibleOnly,
+    }))
+      if (!runs.has(name)) runs.set(name, dir)
   }
   collect(ws.home)
   // After git init, retain access to local conversations without copying or promoting their evidence.
-  if (ws.repository) collect(folderHome(ws.root))
+  if (local && ws.repository) collect(folderHome(ws.root))
   function runDir(key: string) {
     const dir = runs.get(key)
     need(dir, 'Unknown Run')

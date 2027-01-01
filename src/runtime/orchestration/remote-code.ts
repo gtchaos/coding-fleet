@@ -3,8 +3,8 @@ import { isDeepStrictEqual } from 'node:util'
 import { commit, git, gitResult, need } from '../../governance/git.ts'
 import { checks, github } from '../../integrations/github.ts'
 import { devicePermissions } from '../../devices/scope.ts'
-import { findRunById, selectRuns, read, locked } from '../../store/store.ts'
-import { runId } from '../../store/db/runs/run-store.ts'
+import { read, locked } from '../../store/store.ts'
+import { runDirectory } from '../../store/db/runs/run-store.ts'
 import { binding } from '../../store/db/runs/binding.ts'
 import { requireProject, workspace } from '../../store/workspace.ts'
 import type { Fields } from '../../types.ts'
@@ -79,13 +79,10 @@ export function remoteCode({ origin, device, revision, ws, input, action }: Fiel
       untrackedCount,
     }
   }
-  const runs = selectRuns(ws, undefined, true)
-  const dir = findRunById(runs, input.runId)
-  need(dir, 'Unknown Run')
+  const dir = runDirectory(ws, input.runId, true)
   function admission() {
     authorize()
-    const visible = selectRuns(ws, undefined, true)
-    need(visible.list.some((name) => visible.runDir(name) === dir) && runId(dir!) === input.runId, 'Unknown Run')
+    need(runDirectory(ws, input.runId, true) === dir, 'Unknown Run')
   }
   return binding.run({ dir, id: input.runId }, () => {
     const s = read(dir)
@@ -130,7 +127,7 @@ export function remoteCode({ origin, device, revision, ws, input, action }: Fiel
         truncated: changes.truncated || untracked.length > 500,
       }
     }
-    need(s.ref && workspace(s.root).home === ws.home, 'Unknown project')
+    need(s.ref && s.root === ws.root, 'Unknown project')
     const head = commit(s.root, s.ref)
     if (action === 'repository' && input.kind === 'file') return repository(s.root, head, s.base, input)
     const audit = s.audits.at(-1)

@@ -55,7 +55,7 @@ import { workspace, workspaceHead, requireProject, checkoutIdentity } from '../.
 import { conversations, type WorkOrigin, type FollowUp } from '../../store/db/conversations.ts'
 import { binding } from '../../store/db/runs/binding.ts'
 import { generateId } from '../../store/db/generated-id.ts'
-import { runDirectory, runId } from '../../store/db/runs/run-store.ts'
+import { checkNewRunName, runDirectory, runId } from '../../store/db/runs/run-store.ts'
 import { progress } from '../../store/view.ts'
 import { turnLimit, idleTurns, asked, mayTurn, outagePause, quiet, repairsLeft } from '../../store/rules.ts'
 import { adapters } from '../../agents/adapters.ts'
@@ -261,7 +261,7 @@ export async function start(
   ])
   fs.mkdirSync(home, { recursive: true, mode: 0o700 })
   function lookup() {
-    const receipt = lookupLaunch(home, a.key)
+    const receipt = lookupLaunch({ home, root }, a.key)
     if (!receipt) return
     const { dir } = receipt
     const prior = binding.run(receipt, () => optionalRun(dir)?.startRequest)
@@ -329,6 +329,7 @@ export async function createRun(
   const { root, home } = ws
   need(!ws.dir || path.dirname(ws.dir) === home, 'Run already exists in folder history. Choose a new name.')
   need(!ws.dir, 'Run already exists. Choose a new name.')
+  checkNewRunName(home, name)
   const vendors = vendorList(a.vendors)
   need(!vendors.length || vendors.includes(agent.vendor), 'Leader outside authorized vendors')
   const leader: Leader = { id: 'leader', agent, goal, attempts: [], state: 'queued', timeout: a.timeout }
@@ -540,7 +541,7 @@ export function followWork(
   validateKey(request)
   const ws = workspace(repo)
   const { target } = conversations(ws, owner).follow(conversation, run, request, remote)
-  const dir = runDirectory(ws.home, run)
+  const dir = runDirectory(ws, run)
   const key =
     'follow:' +
     createHash('sha256')

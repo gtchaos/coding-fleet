@@ -95,7 +95,7 @@ export async function applyConversation(
       const { startWork, followWork } = await import('../orchestration/leader.ts')
       if (a.op === 'followWork') {
         store.follow(a.conversation, a.run, a.request)
-        const dir = runDirectory(ws.home, a.run)
+        const dir = runDirectory(ws, a.run)
         const value = await withWriteSlot(dir, () => followWork(ws.root, localOwner, a), signal)
         return { value, runId: value.run, wake: dir }
       }
@@ -111,7 +111,7 @@ export async function applyConversation(
         },
       )
       store.follow(a.conversation, value.run, a.request)
-      return { value, runId: value.run, wake: runDirectory(ws.home, value.run) }
+      return { value, runId: value.run, wake: runDirectory(ws, value.run) }
     }
     case 'rename':
       return { value: store.rename(a.conversation, a.title) }

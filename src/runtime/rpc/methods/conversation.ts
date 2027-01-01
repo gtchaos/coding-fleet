@@ -223,7 +223,7 @@ export async function conversationRequest(
       if (result.rouse) rouse(result.rouse)
       if (result.work || result.timer) {
         need(env, 'Missing caller environment')
-        const wake = (_name: string, run: string) => ensureLinkedWake(ws.home, run, env)
+        const wake = (_name: string, run: string) => ensureLinkedWake(ws, run, env)
         if (result.work) wake(result.work.name, result.work.run)
         if (result.timer) {
           const { rule, ...timer } = result.timer
@@ -321,7 +321,7 @@ export function serveConversation(request: ConversationStreamRequest, peer: Sock
   bound(store, conversation, storage)
   signal.throwIfAborted()
   // The previous Runtime could have stopped between commit and wake.
-  for (const work of store.queuedRuns(conversation)) ensureLinkedWake(ws.home, work.run, env)
+  for (const work of store.queuedRuns(conversation)) ensureLinkedWake(ws, work.run, env)
   return new Promise<RuntimeResult>((resolve, reject) => {
     const viewer: Viewer = {
       hear(update) {
