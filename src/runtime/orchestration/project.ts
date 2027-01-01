@@ -1,9 +1,8 @@
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import { directory } from '../../store/db/runs/home.ts'
 import { commit, git, gitOutput, need } from '../../governance/git.ts'
-import { requireProject, workspace } from '../../store/workspace.ts'
+import { requireProject, workspace, taskFolderHome } from '../../store/workspace.ts'
 import type { ProjectTask, Run } from '../../types.ts'
 
 const validName = (name: string) => /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/.test(name)
@@ -95,7 +94,7 @@ export async function createTask(parent: string, members: string, run: string, a
     const { root, source } = sourceRoot(parent, name)
     return { name, root, source, base: commit(root, 'HEAD') }
   })
-  const home = path.join(fs.realpathSync(os.homedir()), 'fleet-worktrees')
+  const home = taskFolderHome()
   fs.mkdirSync(home, { recursive: true, mode: 0o700 })
   identity(home)
   need(!workspace(home).repository, 'Use a non-Git ~/fleet-worktrees directory')

@@ -1,3 +1,4 @@
+import { generateId } from '../src/store/db/generated-id.ts'
 import { settings, update as updateSettings } from '../src/store/settings.ts'
 import { databaseFile } from '../src/store/db/orchestration-connection.ts'
 import { DatabaseSync } from 'node:sqlite'
@@ -757,7 +758,7 @@ test('bare fleet starts fresh even with a saved run and creates nothing until th
   const s = openScreen('node "' + cli + '"', 100, 24, { cwd: r.cwd, env: { ...r.env, TERM: 'xterm-256color' } })
   t.after(() => s.child.kill())
   const blank = await s.see('Ask a question')
-  assert.match(blank, /Workspace upgrade preview · \/doctor/)
+  assert.doesNotMatch(blank, /Workspace upgrade preview/)
   assert.doesNotMatch(blank, /original message|answer recorded|publication enabled/)
   s.type('\x12')
   await s.see('No prompts yet in this chat')
@@ -3519,10 +3520,11 @@ test('/usage opens global statistics from an empty folder without creating a Run
   r.stub('codex', 'process.exit(1)')
   const { save } = await import('../src/store/store.ts')
   const agent = { tool: 'codex' as const, provider: 'openai', vendor: 'openai' }
-  const dir = path.join(r.cwd, '.git', 'fleet-node', 'saved')
+  const root = fs.realpathSync(r.cwd)
+  const dir = path.join(root, '.git', 'fleet-node', generateId('run'))
   fs.mkdirSync(path.dirname(dir), { recursive: true })
   save(dir, {
-    ...emptyRun(r.cwd, 'saved'),
+    ...emptyRun(root, 'saved'),
     leader: {
       id: 'leader',
       goal: 'Coordinate',

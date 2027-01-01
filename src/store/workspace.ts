@@ -15,6 +15,10 @@ export function checkoutIdentity(root: string) {
     .digest('hex')
 }
 
+export function taskFolderHome() {
+  return path.join(fs.realpathSync(os.homedir()), 'fleet-worktrees')
+}
+
 export function runCheckoutParent(root: string, run: string) {
   need(/^run_[a-f0-9]{24}$/.test(run), 'Invalid Run ID')
   return path.join(path.dirname(root), path.basename(root) + '-fleet', run)

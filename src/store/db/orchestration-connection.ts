@@ -3,8 +3,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { need } from '../../governance/git.ts'
-import { application, checkVersion, createTables, schemaVersion, upgradeOnOpen } from './schema/upgrade.ts'
-export { checkVersion, schemaVersion } from './schema/upgrade.ts'
+import { application, checkVersion, createTables, schemaVersion, verifyCurrentLayout } from './schema/profile.ts'
+export { checkVersion, schemaVersion } from './schema/profile.ts'
 import { runLifecycleWriteTransaction } from './lifecycle-transition.ts'
 import { generateId } from './generated-id.ts'
 
@@ -50,7 +50,10 @@ function connect(file: string, readOnly: boolean) {
   const db = new DatabaseSync(file, { readOnly, enableForeignKeyConstraints: true })
   try {
     db.exec('PRAGMA busy_timeout=10000; PRAGMA trusted_schema=OFF')
-    if (readOnly) upgradeOnOpen(db, () => connect(file, false))
+    if (readOnly) {
+      checkVersion(db)
+      verifyCurrentLayout(db)
+    }
     return db
   } catch (error) {
     db.close()

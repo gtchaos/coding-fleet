@@ -1,9 +1,7 @@
 import { verifySources } from './runs/sources.ts'
-import { creationTables } from './schema/017-creations.ts'
-import { catalogTables } from './schema/016-workspaces.ts'
+import { creationTables, catalogTables } from './schema/create-workspace-tables-sql.ts'
 import * as optional from './schema/optional.ts'
-import { verifyCurrentLayout } from './schema/upgrade.ts'
-import { activityTables } from './schema/create-activity-tables-sql.ts'
+import { verifyCurrentLayout } from './schema/profile.ts'
 import { activeTurn } from './schema/create-conversation-tables-sql.ts'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -321,10 +319,9 @@ export function maintenance() {
 
 // Never discard the identity of a request that a disconnected client can still retry.
 export function rememberRemoved(db: DatabaseSync, id?: string) {
-  db.exec(optional.deletedTable)
   db.exec(optional.discardedRequests)
   db.exec(optional.retiredRevisions)
-  db.prepare(`INSERT OR IGNORE INTO deleted_launches SELECT home,launch_key FROM runs
+  db.prepare(`INSERT OR IGNORE INTO deleted_launches SELECT workspace_id,origin_root_id,launch_key FROM runs
     WHERE launch_key IS NOT NULL AND (? IS NULL OR id=?)`).run(id ?? null, id ?? null)
   db.prepare(`INSERT OR IGNORE INTO discarded_requests SELECT r.caller_fingerprint,r.request_id
     FROM mutation_receipts r JOIN messages m ON m.id=r.message_id WHERE ? IS NULL OR m.run_id=?`).run(
@@ -445,7 +442,6 @@ export async function restore(id: string, signal: AbortSignal) {
           need(names.includes(String(row.name)), 'Unknown profile table. Restore with the matching version.')
       }
       db.exec('PRAGMA defer_foreign_keys=ON')
-      if (!table(db, 'run_visits')) db.exec(activityTables)
       for (const sql of Object.values(optional)) db.exec(sql)
       rememberRemoved(db)
       db.exec(`INSERT OR IGNORE INTO retired_chat_requests
@@ -494,7 +490,7 @@ export async function restore(id: string, signal: AbortSignal) {
         db.prepare('UPDATE conversation_items SET attempt_id=? WHERE id=?').run(attempt, input.id)
       }
       need(!db.prepare('PRAGMA main.foreign_key_check').get(), 'Invalid restored references')
-      db.exec(`DELETE FROM deleted_launches WHERE (home,launch_key) IN (SELECT home,launch_key FROM runs WHERE launch_key IS NOT NULL);
+      db.exec(`DELETE FROM deleted_launches WHERE (workspace_id,origin_root_id,launch_key) IN (SELECT workspace_id,origin_root_id,launch_key FROM runs WHERE launch_key IS NOT NULL);
         DELETE FROM discarded_requests WHERE (caller_fingerprint,request_id) IN (SELECT caller_fingerprint,request_id FROM mutation_receipts);
         DELETE FROM retired_chat_requests WHERE (caller,request_id) IN (SELECT caller,request_id FROM conversation_items)`)
       db.exec('UPDATE runs SET revision=max(revision,coalesce((SELECT max(revision) FROM retired_revisions),0))+1')

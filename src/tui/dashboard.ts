@@ -56,7 +56,6 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
   const catalog = await runtime
     .catalog()
     .catch(() => ({ names: [] as string[], prior: [], permissions: undefined, access: 'Cannot inspect Fleet state' }))
-  const preview = !dir && 'hasWorkspaceHistory' in catalog && catalog.hasWorkspaceHistory
   const draftAgent = dir ? undefined : views.choose(repo, { ...options, catalog }, true)
   const saved = dir ? await runtime.screen(dir) : undefined
   const ui = new DashboardState({ repo, cmd, dir, options, catalog, draftAgent, saved })
@@ -229,7 +228,7 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
       talk.sync(
         ui.dir
           ? historyBlocks({ snapshot: ui.snapshot, row, head: ui.data.head }, talk.expanded, ui.absent)
-          : (ui.thread?.blocks ?? welcome(ui.draftAgent, ui.options.publish, access, tools.installed.length, preview)),
+          : (ui.thread?.blocks ?? welcome(ui.draftAgent, ui.options.publish, access, tools.installed.length)),
       )
       ui.renderedRow = row
     }

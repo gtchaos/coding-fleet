@@ -18,10 +18,11 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { Run, WorkPublication } from '../../types.ts'
 import { alive } from '../../agents/agents.ts'
 import { need, text } from '../../governance/git.ts'
-import { folderHome, workspace } from '../workspace.ts'
+import { workspace } from '../workspace.ts'
+import { origin as physicalOrigin, ensureOrigin } from './workspaces/access.ts'
+import { rootId } from './workspaces/catalog.ts'
 import { generateId } from './generated-id.ts'
 import { query, transaction } from './orchestration-connection.ts'
-import { directory } from './runs/home.ts'
 import { activeTurn } from './schema/create-conversation-tables-sql.ts'
 
 export class AutomationRevoked extends Error {
@@ -72,6 +73,7 @@ export interface ConversationOptions {
 }
 
 interface Send {
+  expectedOrigin?: string
   options?: ConversationOptions
   conversation?: string
   request: string
@@ -134,7 +136,7 @@ const currentAutomation = `EXISTS (
   WHERE rule.id=i.automation_id AND rule.revoked=0 AND origin.paused=0
   AND origin.work_mode='workers' AND origin.permissions='ask' AND ${reportAllowed}
   AND target.work_mode='workers' AND target.permissions='ask'
-  AND origin.workspace=target.workspace AND origin.owner=target.owner
+  AND origin.origin_root_id=target.origin_root_id AND origin.owner=target.owner
   AND origin.route=target.route AND origin.native_scope=target.native_scope
   AND ((rule.destination='current' AND target.id=origin.id)
     OR (rule.destination='new' AND target.id!=origin.id AND target.session IS NULL
@@ -244,7 +246,7 @@ function spent(db: DatabaseSync, owner: string, request: string, remote?: Remote
 function access(db: DatabaseSync, scope: string, owner: string, id: string, start = false, folder = scope) {
   const row = db
     .prepare(
-      'SELECT workspace,paused,work_mode,permissions,timeout,route,native_scope,session,owner_read_through FROM conversations WHERE id=? AND workspace IN (?,?) AND owner=?',
+      'SELECT origin_root_id,paused,work_mode,permissions,timeout,route,native_scope,session,owner_read_through FROM conversations WHERE id=? AND origin_root_id IN (?,?) AND owner=?',
     )
     .get(id, scope, folder, owner)
   need(row, 'Unknown conversation')
@@ -256,8 +258,8 @@ function executionChat(db: DatabaseSync, conversation: string, fresh: boolean) {
   if (!fresh) return conversation
   const target = generateId('conversation')
   // Copy only the pinned execution policy. No native session, history or linked work follows.
-  db.prepare(`INSERT INTO conversations(id,workspace,owner,route,native_scope,permissions,timeout,work_mode)
-          SELECT ?,workspace,owner,route,native_scope,permissions,timeout,work_mode FROM conversations WHERE id=?`).run(
+  db.prepare(`INSERT INTO conversations(id,origin_root_id,owner,route,native_scope,permissions,timeout,work_mode)
+          SELECT ?,origin_root_id,owner,route,native_scope,permissions,timeout,work_mode FROM conversations WHERE id=?`).run(
     target,
     conversation,
   )
@@ -370,7 +372,7 @@ function workPublication(value: unknown): WorkPublication | undefined {
 export function workAutomation(db: DatabaseSync, run: string) {
   const rule = db
     .prepare(`SELECT rule.id,rule.work_publication, (rule.revoked=0 AND origin.paused=0 AND execution.paused=0
-   AND execution.owner=origin.owner AND execution.workspace=origin.workspace
+   AND execution.owner=origin.owner AND execution.origin_root_id=origin.origin_root_id
    AND execution.route=origin.route AND execution.native_scope=origin.native_scope
    AND origin.work_mode='workers' AND execution.work_mode='workers'
    AND origin.permissions='ask' AND execution.permissions='ask' AND ${reportAllowed}) AS active
@@ -489,12 +491,12 @@ export function conversations(
   need(text(owner), 'Missing conversation owner')
   const route = native?.route ?? null
   const storage = native?.storage ?? null
-  const identity = directory(ws.root)
-  const scope = JSON.stringify([ws.root, identity, ws.home, ws.repository])
+  const location = physicalOrigin(ws)
+  const scope = rootId(location)
 
   // Only the local owner keeps access to earlier folder chats after git init.
   // A host can gain a local viewer while it is running.
-  const folder = ws.repository ? JSON.stringify([ws.root, identity, folderHome(ws.root), false]) : scope
+  const folder = ws.repository ? rootId({ kind: 'folder', root: location.root }) : scope
   function historyScope() {
     return authority?.remoteOnly ? scope : folder
   }
@@ -503,14 +505,14 @@ export function conversations(
   }
 
   function checkWorkspace() {
-    need(directory(ws.root) === identity, 'Workspace changed')
+    need(rootId(physicalOrigin(ws)) === scope, 'Workspace changed')
   }
 
   function recipient(db: DatabaseSync, id: string, start = true, remote?: RemoteSource) {
     const row = remote ? access(db, scope, owner, id, start) : chatAccess(db, id, start)
     need(row.route === route && row.native_scope === storage, 'Conversation route changed')
     return {
-      workspace: row.workspace,
+      origin: row.origin_root_id,
       session: row.session === null ? undefined : String(row.session),
       workMode: row.work_mode === 'workers' ? ('workers' as const) : ('self' as const),
       permissions: row.permissions,
@@ -624,7 +626,7 @@ export function conversations(
     return { target, name }
   }
 
-  function send({ conversation, request, body, images = [], options }: Send, remote?: RemoteSource) {
+  function send({ conversation, request, body, images = [], options, expectedOrigin }: Send, remote?: RemoteSource) {
     checkWorkspace()
     need(text(request) && request.isWellFormed(), 'Missing request ID')
     need(
@@ -642,6 +644,7 @@ export function conversations(
     const kind = conversation === undefined ? 'first' : 'send'
     return transaction((db) => {
       checkWorkspace()
+      need(expectedOrigin === undefined || expectedOrigin === scope, 'Workspace changed. Reopen Fleet before sending.')
       if (remote) need(checkSource(deviceRegistry(ws), remote, true) === 'allowed', 'Device access denied')
       const prior = spent(db, owner, request, remote)
       if (prior) {
@@ -678,8 +681,9 @@ export function conversations(
           updateSettings(db, (current) => {
             current.chatPermissions = permissions
           })
+        ensureOrigin(db, location)
         db.prepare(
-          'INSERT INTO conversations(id,workspace,owner,route,native_scope,permissions,timeout,work_mode) VALUES(?,?,?,?,?,?,?,?)',
+          'INSERT INTO conversations(id,origin_root_id,owner,route,native_scope,permissions,timeout,work_mode) VALUES(?,?,?,?,?,?,?,?)',
         ).run(id, scope, owner, route, storage, permissions, timeout, workMode)
       } else recipient(db, id, true, remote)
       const input = generateId('input')
@@ -860,7 +864,7 @@ export function conversations(
         db
           .prepare(`SELECT c.id,a.id AS attempt,a.phase FROM conversations c
       LEFT JOIN conversation_attempts a ON a.conversation_id=c.id AND ${activeTurn}
-      WHERE c.workspace IN (?,?) AND c.owner=? AND c.route IS ? AND c.native_scope IS ?
+      WHERE c.origin_root_id IN (?,?) AND c.owner=? AND c.route IS ? AND c.native_scope IS ?
       AND (a.id IS NOT NULL OR (c.paused=0 AND ${hasQueuedInput}))`)
           .all(scope, historyScope(), owner, route, storage)
           .map((row) => ({
@@ -880,14 +884,14 @@ export function conversations(
         auto: row.permissions === 'auto',
         settings: readSettings(db),
       }) ?? 'unavailable'
-    if (row.workspace === scope || permission === 'denied') return permission
+    if (row.origin === scope || permission === 'denied') return permission
     // A Git Device cannot target an earlier folder chat, even after a policy
     // change. Hold genuine folder inputs until their own scope is available.
     return remote.workspace === deviceScope(ws, remote.origin) ? 'denied' : 'unavailable'
   }
   function claim(conversation: string) {
-    checkWorkspace()
     return transaction((db) => {
+      checkWorkspace()
       const { session, permissions, timeout, workMode } = recipient(db, conversation)
       if (db.prepare(`SELECT 1 FROM conversation_attempts WHERE conversation_id=? AND ${activeTurn}`).get(conversation))
         return
@@ -1006,7 +1010,7 @@ export function conversations(
         db
           .prepare(`SELECT a.id,a.conversation_id,a.controller_pid,a.created_at,a.phase
       FROM conversations c JOIN conversation_attempts a ON a.conversation_id=c.id
-      WHERE c.workspace IN (?,?) AND c.owner=? AND a.phase IN ('claimed','submitting')`)
+      WHERE c.origin_root_id IN (?,?) AND c.owner=? AND a.phase IN ('claimed','submitting')`)
           .all(scope, historyScope(), owner),
       ) ?? []
     const recovered: string[] = []
@@ -1016,6 +1020,7 @@ export function conversations(
       if (alive(controller, String(row.created_at))) continue
       const turn = { conversation: String(row.conversation_id), attempt: String(row.id) }
       const changed = transaction((db) => {
+        checkWorkspace()
         const current = db
           .prepare(
             `SELECT 1 FROM conversation_attempts WHERE id=? AND conversation_id=? AND phase=? AND controller_pid=? AND created_at=?`,
@@ -1056,7 +1061,7 @@ export function conversations(
       JOIN conversation_items last ON last.sequence=(
         SELECT max(sequence) FROM conversation_items WHERE conversation_id=c.id)
       LEFT JOIN conversation_attempts a ON a.conversation_id=c.id AND ${activeTurn}
-      WHERE c.workspace IN (?,?) AND c.owner=? ${id === undefined ? '' : 'AND c.id=?'} ORDER BY last.sequence DESC`)
+      WHERE c.origin_root_id IN (?,?) AND c.owner=? ${id === undefined ? '' : 'AND c.id=?'} ORDER BY last.sequence DESC`)
           .all(scope, historyScope(), owner, ...(id === undefined ? [] : [id]))
           .map((row): ConversationSummary => {
             const opening = String(row.opening ?? '')
@@ -1099,7 +1104,7 @@ export function conversations(
         db
           .prepare(`SELECT a.conversation_id,a.id,a.phase FROM conversations c
       JOIN conversation_attempts a ON a.conversation_id=c.id
-      WHERE c.workspace IN (?,?) AND c.owner=? AND a.phase IN ('uncertain','mismatch') ORDER BY a.created_at,a.id`)
+      WHERE c.origin_root_id IN (?,?) AND c.owner=? AND a.phase IN ('uncertain','mismatch') ORDER BY a.created_at,a.id`)
           .all(scope, historyScope(), owner)
           .map((row) => ({
             conversation: String(row.conversation_id),
@@ -1114,8 +1119,8 @@ export function conversations(
   // keeps its attempt, so nothing submits it again, and the next input may run.
   // This needs no route: the decision is about the record, not the session.
   function abandon({ conversation, attempt }: Turn) {
-    checkWorkspace()
     transaction((db) => {
+      checkWorkspace()
       chatAccess(db, conversation)
       const held = db
         .prepare('SELECT phase FROM conversation_attempts WHERE conversation_id=? AND id=?')
@@ -1176,8 +1181,8 @@ export function conversations(
   // which may hold later turns than the snapshot. The owner decides when it
   // may run again; its next turn starts a fresh session.
   function resume(conversation: string) {
-    checkWorkspace()
     transaction((db) => {
+      checkWorkspace()
       chatAccess(db, conversation)
       db.prepare('UPDATE conversations SET paused=0 WHERE id=?').run(conversation)
     })
@@ -1186,8 +1191,8 @@ export function conversations(
   // The owner may read on multiple devices. Reading a page is a preview;
   // only an explicit action advances the cursor, never a mailbox receipt.
   function markRead(conversation: string, item: string) {
-    checkWorkspace()
     transaction((db) => {
+      checkWorkspace()
       chatAccess(db, conversation)
       const target = db
         .prepare(`SELECT sequence FROM conversation_items WHERE conversation_id=? AND id=? AND ${incoming}`)
@@ -1314,7 +1319,7 @@ export function conversations(
         LEFT JOIN conversation_attempts a ON a.conversation_id=c.id AND ${activeTurn}
         JOIN conversation_items i ON i.id=coalesce(a.input_id,
           (SELECT i.id FROM conversation_items i WHERE i.conversation_id=c.id AND ${queued} ORDER BY i.sequence LIMIT 1))
-        WHERE c.workspace=? AND c.owner=? AND c.paused=0
+        WHERE c.origin_root_id=? AND c.owner=? AND c.paused=0
         AND EXISTS(SELECT 1 FROM conversation_items x WHERE x.conversation_id=c.id AND x.remote_source IS NOT NULL
          AND x.kind IN ('first','send') AND (x.attempt_id IS NULL OR x.attempt_id=a.id))
         LIMIT 128`)
@@ -1324,7 +1329,7 @@ export function conversations(
           JOIN conversations c ON c.id=r.conversation_id
           JOIN conversation_attempts a ON a.id=r.attempt_id
           JOIN conversation_items i ON i.id=a.input_id
-          WHERE c.workspace=? AND c.owner=? AND c.paused=0 AND r.kind='reply' AND r.proposal=1
+          WHERE c.origin_root_id=? AND c.owner=? AND c.paused=0 AND r.kind='reply' AND r.proposal=1
           AND i.remote_source IS NOT NULL ORDER BY r.sequence DESC LIMIT 128`)
           .all(scope, owner)
         const pending = proposals.filter((row) => {
@@ -1410,9 +1415,9 @@ export function conversations(
       return image
     },
     rename(conversation: string, value: string) {
-      checkWorkspace()
       const title = threadTitle(value)
       return transaction((db) => {
+        checkWorkspace()
         chatAccess(db, conversation)
         db.prepare('UPDATE conversations SET title=? WHERE id=?').run(title, conversation)
         return title
@@ -1422,7 +1427,7 @@ export function conversations(
       checkWorkspace()
       return !!query((db) =>
         db
-          .prepare('SELECT 1 FROM conversations WHERE workspace IN (?,?) AND owner=? LIMIT 1')
+          .prepare('SELECT 1 FROM conversations WHERE origin_root_id IN (?,?) AND owner=? LIMIT 1')
           .get(scope, historyScope(), owner),
       )
     },
@@ -1467,8 +1472,8 @@ export function conversations(
     resume,
     // Commit before invoking the adapter. A crash from here on is not proof of rejection.
     submitting(turn: Turn, session?: string | null) {
-      checkWorkspace()
       transaction((db) => {
+        checkWorkspace()
         const input = advance(db, turn, 'claimed', 'submitting')
         const item = db
           .prepare(

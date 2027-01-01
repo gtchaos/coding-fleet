@@ -4,10 +4,10 @@ import { clean } from './format.ts'
 
 type Preview = Diagnosis['workspaceUpgrade']
 type Root = Preview['roots'][number]
-export const upgradeTitle = 'Workspace upgrade preview'
-const status = { ready: 'Ready to verify', missing: 'Missing or inaccessible', conflict: 'Conflicting evidence' }
+export const upgradeTitle = 'Workspace health'
+const status = { ready: 'Ready', missing: 'Missing or inaccessible', conflict: 'Conflicting evidence' }
 const advice = {
-  ready: 'Use /resume to settle decisions and finish queued or unpublished work before upgrading.',
+  ready: 'Use /resume to settle decisions and finish queued or unpublished work.',
   missing: 'Restore the mount or directory access and run doctor again.',
   conflict: 'Inspect the original directory, Git links and worktrees before resuming.',
 }
@@ -25,9 +25,9 @@ function notes(report: Preview) {
   const lines: string[] = []
   if (report.unavailable) lines.push('Cannot read the Fleet profile. Check Store access and retry.')
   else if (!report.roots.length) lines.push('No saved work to verify.')
-  else lines.push('Estimates only. Earlier versions may not detect a replaced checkout or Git directory.')
+  else lines.push('Read-only checks of saved work and local directories.')
   if (report.daemon === 'unknown')
-    lines.push('Incompatible or unknown Terminal Daemon. Finish shells with the previous build before upgrading.')
+    lines.push('Incompatible or unknown Terminal Daemon. Check active shells before restarting Fleet.')
   return lines
 }
 

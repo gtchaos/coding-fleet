@@ -1,4 +1,6 @@
 import path from 'node:path'
+import { runPattern } from '../runs/home.ts'
+import { runCheckoutParent, taskFolderHome } from '../../workspace.ts'
 import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { need } from '../../../governance/git.ts'
@@ -73,13 +75,20 @@ export function createProject(request: CatalogRequest, name: string) {
   })
 }
 
-export function findRoot(db: DatabaseSync, location: Location, status?: 'current') {
+// Bind the same physical checkout across snapshot restores. Discovery also
+// carries transient fields, so hash only the persisted identity.
+export function rootId(location: Location) {
+  const git = location.kind === 'git' ? location : undefined
+  const key = encoded([location.kind, location.root, git?.gitDir, git?.commonDir])
+  return 'root_' + createHash('sha256').update(key).digest('hex')
+}
+
+export function findRoot(db: DatabaseSync, location: Location) {
   const { root } = location
   const git = location.kind === 'git' ? location : undefined
   return db
     .prepare(`SELECT id,workspace_id FROM workspace_roots WHERE kind=? AND path=? AND identity=?
-    AND git_path IS ? AND git_identity IS ? AND common_path IS ? AND common_identity IS ?
-    ${status ? "AND status='current'" : ''}`)
+    AND git_path IS ? AND git_identity IS ? AND common_path IS ? AND common_identity IS ?`)
     .get(
       location.kind,
       root.path,
@@ -94,6 +103,23 @@ export function findRoot(db: DatabaseSync, location: Location, status?: 'current
 type Source = { location: Location; main?: Checkout; sourceName: string; project: string | null }
 
 export function checkAvailable(db: DatabaseSync, target: string) {
+  // Workers, handoffs, reviews and forks live below the Run's checkout
+  // parent. A multi-repository task owns its whole isolated task directory.
+  // Only inspect candidate IDs. An unrelated folder with the same basename
+  // outside the recorded parent is still a valid workspace.
+  for (let dir = target; dir !== path.dirname(dir); dir = path.dirname(dir)) {
+    const id = path.basename(dir).toLowerCase()
+    if (!runPattern.test(id)) continue
+    // The first member is visible while later checkouts are still being
+    // allocated. The Run row only exists once all members are ready.
+    need(!overlap(path.join(taskFolderHome(), id), dir), 'Workspace reserved by a Run')
+    const row = db
+      .prepare(`SELECT o.path FROM runs r
+      JOIN workspace_roots o ON o.id=r.origin_root_id WHERE r.id=?`)
+      .get(id)
+    if (!row) continue
+    need(!overlap(runCheckoutParent(String(row.path), id), dir), 'Workspace reserved by a Run')
+  }
   const reservations = db
     .prepare(`SELECT destination FROM workspace_allocations a JOIN workspace_creations c USING(request_id)
     WHERE c.state IN ('pending','retained') AND a.phase!='released'`)
@@ -163,7 +189,7 @@ export function singleWorkspace(
   project: string | null,
 ) {
   const workspace = generateId('workspace')
-  const root = generateId('root')
+  const root = rootId(location)
   db.prepare('INSERT INTO workspaces(id,project_id,name,primary_root) VALUES(?,?,?,?)').run(
     workspace,
     project,

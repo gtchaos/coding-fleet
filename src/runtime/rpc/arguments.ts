@@ -77,6 +77,7 @@ export type WorkspaceArgs = {
   usage: { dir?: string; scope?: UsageScope }
   storage: { action: string; target?: string; confirm?: boolean }
   create: Policy & {
+    expectedOrigin?: string
     dir?: string
     permissions: Run['permissions']
     timeout?: number

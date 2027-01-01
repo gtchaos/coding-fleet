@@ -4,11 +4,11 @@ import { archivedTable } from './optional.ts'
 // stays active until its owner abandons it; nothing resubmits its input.
 export const activeTurn = `phase NOT IN ('released','settled','abandoned')`
 
-export const conversationTables = (extraColumns = '') => `
+export const conversationTables = `
 ${archivedTable};
 CREATE TABLE conversations (
   id TEXT PRIMARY KEY,
-  workspace TEXT NOT NULL,
+  origin_root_id TEXT NOT NULL REFERENCES workspace_roots(id),
   owner TEXT NOT NULL,
   title TEXT,
   work_mode TEXT NOT NULL DEFAULT 'self' CHECK(work_mode IN ('self','workers')),
@@ -24,7 +24,7 @@ CREATE TABLE conversations (
   UNIQUE(native_scope,session),
   UNIQUE(id,owner)
 ) STRICT;
-CREATE INDEX conversations_by_owner ON conversations(workspace,owner);
+CREATE INDEX conversations_by_owner ON conversations(origin_root_id,owner);
 
 -- A manual rule is immutable. Replacing a revoked rule always gets a fresh ID.
 CREATE TABLE automations (
@@ -57,7 +57,8 @@ CREATE TABLE conversation_items (
   caller TEXT,
   request_id TEXT,
   attempt_id TEXT,
-  created_at TEXT NOT NULL DEFAULT (datetime('now'))${extraColumns},
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  remote_source TEXT CHECK(remote_source IS NULL OR json_valid(remote_source)),
   UNIQUE(caller,request_id),
   UNIQUE(conversation_id,id),
   CHECK(kind='work' OR (kind='automation')=(automation_id IS NOT NULL)),

@@ -329,7 +329,7 @@ export async function createRun(
   const { root, home } = ws
   need(!ws.dir || path.dirname(ws.dir) === home, 'Run already exists in folder history. Choose a new name.')
   need(!ws.dir, 'Run already exists. Choose a new name.')
-  checkNewRunName(home, name)
+  const expectedOrigin = checkNewRunName(ws, name, a.expectedOrigin)
   const vendors = vendorList(a.vendors)
   need(!vendors.length || vendors.includes(agent.vendor), 'Leader outside authorized vendors')
   const leader: Leader = { id: 'leader', agent, goal, attempts: [], state: 'queued', timeout: a.timeout }
@@ -373,7 +373,7 @@ export async function createRun(
   const run = generateId('run')
   const dir = path.join(home, run)
   fs.mkdirSync(home, { recursive: true, mode: 0o700 })
-  const launch = { run, first, attachments: images }
+  const launch = { run, first, attachments: images, expectedOrigin }
   if (a.members === undefined) save(dir, state, launch)
   else {
     need(!ws.repository && !a.publish, 'Open a non-Git parent folder to start a multi-repo task')

@@ -2,11 +2,11 @@ import { runMetadata, type RunHistoryRow } from './db/runs/leader-attempts.ts'
 import fs from 'node:fs'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
-import type { DatabaseSync } from 'node:sqlite'
 import type { Run, Attempt } from '../types.ts'
 import { query } from './db/orchestration-connection.ts'
 import { loadTasks } from './db/tasks/task-store.ts'
 import type { nativeUsage, NativeReport } from './native-usage.ts'
+import { originId } from './db/workspaces/access.ts'
 import { homeKey, directory } from './db/runs/home.ts'
 import { folderHome, type workspace } from './workspace.ts'
 
@@ -26,10 +26,10 @@ export interface UsageSample {
 }
 
 type Workspace = ReturnType<typeof workspace>
-function projects(db: DatabaseSync, ws: Workspace) {
+function projects(ws: Workspace) {
   const homes = [ws.home]
   if (ws.repository) homes.push(folderHome(ws.root))
-  return new Map(homes.filter((home) => fs.existsSync(home)).map((home) => [homeKey(db, home), home]))
+  return new Map(homes.filter((home) => fs.existsSync(home)).map((home) => [homeKey(home), home]))
 }
 
 // Native CLIs may start in a subdirectory or a linked Git worktree.
@@ -102,17 +102,21 @@ export function workspaceUsage(
   // Existing Run data supplies attribution and fallback for tools without native history.
   // Never add Fleet's receipt on top of the same native session.
   query((db) => {
-    const homes = projects(db, ws)
+    const homes = projects(ws)
     for (const row of db
-      .prepare(
-        'SELECT id,home,directory,name,COALESCE(data_key,name) AS key,metadata,history_count,task_folder FROM runs',
-      )
-      .iterate() as Iterable<RunHistoryRow & { home: string; directory: string; name: string; key: string }>) {
+      .prepare(`SELECT r.id,home,directory,r.name,metadata,history_count,task_folder,o.path AS origin_path,r.origin_root_id,
+        count(*) OVER (PARTITION BY home,r.name) AS same_name
+        FROM runs r JOIN workspace_roots o ON o.id=r.origin_root_id`)
+      .iterate() as Iterable<
+      RunHistoryRow & { home: string; directory: string; name: string; origin_root_id: string; same_name: number }
+    >) {
       const home = homes.get(row.home)
       let local = false
       if (home) {
         try {
-          local = directory(path.join(home, row.key)) === row.directory
+          local =
+            directory(path.join(home, row.id)) === row.directory &&
+            originId({ home, root: row.origin_path }) === row.origin_root_id
         } catch {
           /* removed checkout */
         }
@@ -133,7 +137,7 @@ export function workspaceUsage(
       }
       const project = local ? current : root(typeof state.root === 'string' ? state.root : '')
       const name = home && ws.repository && home !== ws.home ? row.name + ' · folder' : row.name
-      const run = global ? row.name + ' · ' + row.id.slice(-8) : name
+      const run = global || row.same_name > 1 ? row.name + ' · ' + row.id.slice(-8) : name
       function attempt(role: string, r: Attempt, fallback?: string) {
         if (!r || r.evidence === 'mismatch') {
           if (global || local) skipped++

@@ -4,7 +4,6 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { DatabaseSync } from 'node:sqlite'
 import { repo, testFolder } from './helpers.ts'
 import { discoverWorkspace } from '../src/runtime/workspaces/discovery.ts'
 import { addSource, saveWorkspace, selectWorkspace } from '../src/runtime/workspaces/catalog.ts'
@@ -18,9 +17,7 @@ import {
   updateSource,
   updateWorkspace,
 } from '../src/store/db/workspaces/catalog.ts'
-import { databaseFile, transaction, query, schemaVersion } from '../src/store/db/orchestration-connection.ts'
-import { application } from '../src/store/db/schema/upgrade.ts'
-import { version16 } from '../src/store/db/schema/016-workspaces.ts'
+import { databaseFile, transaction, query } from '../src/store/db/orchestration-connection.ts'
 import { snapshot, restore } from '../src/store/db/backups.ts'
 
 const none = new Set<string>()
@@ -79,7 +76,7 @@ test('a failure recording the request rolls back the root, workspace and source 
   saveWorkspace(first, location, none)
   assert.equal(catalog()!.roots.length, 1)
   assert.throws(() => transaction((db) => db.exec("UPDATE workspaces SET primary_root='missing'")), /FOREIGN KEY/)
-  assert.throws(() => transaction((db) => db.exec("UPDATE workspace_roots SET git_path='invalid'")), /CHECK/)
+  assert.throws(() => transaction((db) => db.exec("UPDATE workspace_roots SET git_path='invalid'")), /evidence changed/)
 })
 
 test('moving a repository during checkout selection preserves both roots and removing a Project only ungroups', (t) => {
@@ -145,28 +142,6 @@ test('restoring a matching snapshot preserves catalog references and rejects sta
   assert.equal(
     query((db) => db.prepare('PRAGMA foreign_key_check').get()),
     undefined,
-  )
-})
-
-test('opening v15 adds an empty catalog without adopting existing work', (t) => {
-  testFolder(t)
-  const file = databaseFile()
-  fs.mkdirSync(path.dirname(file), { recursive: true })
-  const db = new DatabaseSync(file)
-  fs.chmodSync(file, 0o600)
-  db.exec(version16.source)
-  db.exec('PRAGMA application_id=' + application + '; PRAGMA user_version=15; PRAGMA journal_mode=WAL')
-  db.exec(`INSERT INTO conversations(id,workspace,owner,route,native_scope) VALUES('c','project','owner','route','scope');
-    INSERT INTO conversation_items(id,conversation_id,kind,body,caller,request_id) VALUES('i','c','first','saved','owner','first')`)
-  db.close()
-  assert.equal(catalog()!.roots.length, 0)
-  assert.equal(
-    query((db) => db.prepare("SELECT body FROM conversation_items WHERE id='i'").get()?.body),
-    'saved',
-  )
-  assert.equal(
-    query((db) => db.prepare('PRAGMA user_version').get()?.user_version),
-    schemaVersion,
   )
 })
 
