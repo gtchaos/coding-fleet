@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- After `git init`, a newly paired Git Device can no longer read or continue earlier folder Conversations. Local history stays available. Fleet rejects queued Git Device messages addressed to those earlier chats.
+
 - Run lists, lookups and launch retries now respect the checkout that started the Run. Use `--repo PATH` to select that checkout. Linked worktrees still share the same pool of Run names and launch keys.
 
 - **Device registry format 2.** New Git pairings and the first authenticated request from an existing Git Device pin its checkout’s Git directory. Existing permissions and expiry stay unchanged. Reconnect each Git Device to resume its queued work. Older builds cannot read the converted registry. See the [Server upgrade notes](docs/remote.md).

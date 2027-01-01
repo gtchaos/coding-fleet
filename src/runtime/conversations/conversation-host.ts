@@ -54,7 +54,7 @@ const tell = (event: ConversationEvent, sent = () => {}) => {
 
 function host(root: string, owner: string, conversation: string, remoteOnly: boolean) {
   const ws = workspace(root)
-  const saved = conversations(ws, owner).binding(conversation)
+  const saved = conversations(ws, owner, undefined, { remoteOnly }).binding(conversation)
   need(saved.route, 'Unknown conversation')
   const agent = savedRoute(saved.route)
   // Sessions live where the caller's environment puts them. Started elsewhere, this conversation's are out of reach.

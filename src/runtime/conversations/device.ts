@@ -55,7 +55,7 @@ export async function deviceAction(
   )
   need(a && Object.hasOwn(rights, a.op), 'Unknown Device action')
   const grant = authorizeDevice(ws, ref, rights[a.op])
-  const store = conversations(ws, localOwner)
+  const store = conversations(ws, localOwner, undefined, { remoteOnly: true })
   const profile = settings()
   const source = permits(grant, 'chat') ? sourceOf(grant) : undefined
   if ((a.op === 'send' || a.op === 'create') && source?.policy?.mode === 'workers') source.base = workspaceHead(ws)

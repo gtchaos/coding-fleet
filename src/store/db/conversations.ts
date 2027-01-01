@@ -1,3 +1,4 @@
+import { scope as deviceScope } from '../../devices/target.ts'
 import { deviceRegistry } from '../../devices/registry.ts'
 import {
   proposalKey,
@@ -243,7 +244,7 @@ function spent(db: DatabaseSync, owner: string, request: string, remote?: Remote
 function access(db: DatabaseSync, scope: string, owner: string, id: string, start = false, folder = scope) {
   const row = db
     .prepare(
-      'SELECT paused,work_mode,permissions,timeout,route,native_scope,session,owner_read_through FROM conversations WHERE id=? AND workspace IN (?,?) AND owner=?',
+      'SELECT workspace,paused,work_mode,permissions,timeout,route,native_scope,session,owner_read_through FROM conversations WHERE id=? AND workspace IN (?,?) AND owner=?',
     )
     .get(id, scope, folder, owner)
   need(row, 'Unknown conversation')
@@ -479,7 +480,7 @@ export function conversations(
   native?: { route: string; storage: string },
   authority?: {
     remoteOnly?: boolean
-    check(
+    check?(
       source: RemoteSource,
       execution: { mode: WorkMode; auto: boolean; settings: ReturnType<typeof readSettings> },
     ): 'allowed' | 'denied' | 'unavailable'
@@ -491,21 +492,25 @@ export function conversations(
   const identity = directory(ws.root)
   const scope = JSON.stringify([ws.root, identity, ws.home, ws.repository])
 
-  // A folder keeps its chats after git init. Starting or following governed work
-  // still requires the exact repository scope in origin() and follow().
+  // Only the local owner keeps access to earlier folder chats after git init.
+  // A host can gain a local viewer while it is running.
   const folder = ws.repository ? JSON.stringify([ws.root, identity, folderHome(ws.root), false]) : scope
+  function historyScope() {
+    return authority?.remoteOnly ? scope : folder
+  }
   function chatAccess(db: DatabaseSync, id: string, start = false) {
-    return access(db, scope, owner, id, start, folder)
+    return access(db, scope, owner, id, start, historyScope())
   }
 
   function checkWorkspace() {
     need(directory(ws.root) === identity, 'Workspace changed')
   }
 
-  function recipient(db: DatabaseSync, id: string, start = true) {
-    const row = chatAccess(db, id, start)
+  function recipient(db: DatabaseSync, id: string, start = true, remote?: RemoteSource) {
+    const row = remote ? access(db, scope, owner, id, start) : chatAccess(db, id, start)
     need(row.route === route && row.native_scope === storage, 'Conversation route changed')
     return {
+      workspace: row.workspace,
       session: row.session === null ? undefined : String(row.session),
       workMode: row.work_mode === 'workers' ? ('workers' as const) : ('self' as const),
       permissions: row.permissions,
@@ -641,7 +646,7 @@ export function conversations(
       const prior = spent(db, owner, request, remote)
       if (prior) {
         const id = String(prior.conversation_id)
-        const saved = recipient(db, id, false)
+        const saved = recipient(db, id, false, remote)
         if (kind === 'first') {
           need(
             saved.workMode === workMode && saved.permissions === permissions && saved.timeout === timeout,
@@ -676,7 +681,7 @@ export function conversations(
         db.prepare(
           'INSERT INTO conversations(id,workspace,owner,route,native_scope,permissions,timeout,work_mode) VALUES(?,?,?,?,?,?,?,?)',
         ).run(id, scope, owner, route, storage, permissions, timeout, workMode)
-      } else recipient(db, id)
+      } else recipient(db, id, true, remote)
       const input = generateId('input')
       db.prepare(`INSERT INTO conversation_items(id,conversation_id,kind,body,caller,request_id,image_count,remote_source)
         VALUES(?,?,?,?,?,?,?,?)`).run(
@@ -857,7 +862,7 @@ export function conversations(
       LEFT JOIN conversation_attempts a ON a.conversation_id=c.id AND ${activeTurn}
       WHERE c.workspace IN (?,?) AND c.owner=? AND c.route IS ? AND c.native_scope IS ?
       AND (a.id IS NOT NULL OR (c.paused=0 AND ${hasQueuedInput}))`)
-          .all(scope, folder, owner, route, storage)
+          .all(scope, historyScope(), owner, route, storage)
           .map((row) => ({
             conversation: String(row.id),
             attempt: row.attempt === null ? null : String(row.attempt),
@@ -869,10 +874,16 @@ export function conversations(
 
   function permissionFor(db: DatabaseSync, conversation: string, remote: RemoteSource) {
     const row = recipient(db, conversation, false)
-    return (
-      authority?.check(remote, { mode: row.workMode, auto: row.permissions === 'auto', settings: readSettings(db) }) ??
-      'unavailable'
-    )
+    const permission =
+      authority?.check?.(remote, {
+        mode: row.workMode,
+        auto: row.permissions === 'auto',
+        settings: readSettings(db),
+      }) ?? 'unavailable'
+    if (row.workspace === scope || permission === 'denied') return permission
+    // A Git Device cannot target an earlier folder chat, even after a policy
+    // change. Hold genuine folder inputs until their own scope is available.
+    return remote.workspace === deviceScope(ws, remote.origin) ? 'denied' : 'unavailable'
   }
   function claim(conversation: string) {
     checkWorkspace()
@@ -880,43 +891,45 @@ export function conversations(
       const { session, permissions, timeout, workMode } = recipient(db, conversation)
       if (db.prepare(`SELECT 1 FROM conversation_attempts WHERE conversation_id=? AND ${activeTurn}`).get(conversation))
         return
-      const item = db
-        .prepare(`${timeline} WHERE i.conversation_id=? AND ${queued}
+      const next = db.prepare(`${timeline} WHERE i.conversation_id=? AND ${queued}
         ORDER BY i.sequence LIMIT 1`)
-        .get(conversation)
-      if (!item) return
-      const remote = readSource(item.request_id, item.remote_source)
-      if (!remote && authority?.remoteOnly) return
-      const permission = remote ? permissionFor(db, conversation, remote) : 'allowed'
-      if (permission === 'unavailable') return
-      const attempt = generateId('attempt')
-      db.prepare(`INSERT INTO conversation_attempts(id,conversation_id,input_id,controller_pid,created_at,phase)
+      // One wake must reach the first eligible input behind rejected messages.
+      while (true) {
+        const item = next.get(conversation)
+        if (!item) return
+        const remote = readSource(item.request_id, item.remote_source)
+        if (!remote && authority?.remoteOnly) return
+        const permission = remote ? permissionFor(db, conversation, remote) : 'allowed'
+        if (permission === 'unavailable') return
+        const attempt = generateId('attempt')
+        db.prepare(`INSERT INTO conversation_attempts(id,conversation_id,input_id,controller_pid,created_at,phase)
         VALUES(?,?,?,?,?,'claimed')`).run(attempt, conversation, item.id, process.pid, new Date().toISOString())
-      db.prepare('UPDATE conversation_items SET attempt_id=? WHERE id=?').run(attempt, item.id)
-      if (permission === 'denied') {
-        move(db, { conversation, attempt }, 'claimed', 'abandoned', process.pid)
-        return
-      }
-      const source =
-        item.kind === 'result'
-          ? { run: String(item.run_id), audit: String(item.audit_id) }
-          : item.kind === 'question'
-            ? { run: String(item.run_id), question: String(item.message_id) }
-            : undefined
-      return {
-        conversation,
-        attempt,
-        input: String(item.id),
-        body: String(item.body),
-        ...(item.automation_id ? { automation: String(item.automation_id) } : {}),
-        device: !!remote,
-        scheduled: item.slot !== null,
-        checkBase: item.check_base ? String(item.check_base) : undefined,
-        session,
-        source,
-        workMode,
-        auto: permissions === 'auto',
-        timeout,
+        db.prepare('UPDATE conversation_items SET attempt_id=? WHERE id=?').run(attempt, item.id)
+        if (permission === 'denied') {
+          move(db, { conversation, attempt }, 'claimed', 'abandoned', process.pid)
+          continue
+        }
+        const source =
+          item.kind === 'result'
+            ? { run: String(item.run_id), audit: String(item.audit_id) }
+            : item.kind === 'question'
+              ? { run: String(item.run_id), question: String(item.message_id) }
+              : undefined
+        return {
+          conversation,
+          attempt,
+          input: String(item.id),
+          body: String(item.body),
+          ...(item.automation_id ? { automation: String(item.automation_id) } : {}),
+          device: !!remote,
+          scheduled: item.slot !== null,
+          checkBase: item.check_base ? String(item.check_base) : undefined,
+          session,
+          source,
+          workMode,
+          auto: permissions === 'auto',
+          timeout,
+        }
       }
     })
   }
@@ -994,7 +1007,7 @@ export function conversations(
           .prepare(`SELECT a.id,a.conversation_id,a.controller_pid,a.created_at,a.phase
       FROM conversations c JOIN conversation_attempts a ON a.conversation_id=c.id
       WHERE c.workspace IN (?,?) AND c.owner=? AND a.phase IN ('claimed','submitting')`)
-          .all(scope, folder, owner),
+          .all(scope, historyScope(), owner),
       ) ?? []
     const recovered: string[] = []
     for (const row of candidates) {
@@ -1044,7 +1057,7 @@ export function conversations(
         SELECT max(sequence) FROM conversation_items WHERE conversation_id=c.id)
       LEFT JOIN conversation_attempts a ON a.conversation_id=c.id AND ${activeTurn}
       WHERE c.workspace IN (?,?) AND c.owner=? ${id === undefined ? '' : 'AND c.id=?'} ORDER BY last.sequence DESC`)
-          .all(scope, folder, owner, ...(id === undefined ? [] : [id]))
+          .all(scope, historyScope(), owner, ...(id === undefined ? [] : [id]))
           .map((row): ConversationSummary => {
             const opening = String(row.opening ?? '')
             const prefix = row.automation_id ? 'Automation ' + String(row.id).slice(-8) + ' · ' : ''
@@ -1087,7 +1100,7 @@ export function conversations(
           .prepare(`SELECT a.conversation_id,a.id,a.phase FROM conversations c
       JOIN conversation_attempts a ON a.conversation_id=c.id
       WHERE c.workspace IN (?,?) AND c.owner=? AND a.phase IN ('uncertain','mismatch') ORDER BY a.created_at,a.id`)
-          .all(scope, folder, owner)
+          .all(scope, historyScope(), owner)
           .map((row) => ({
             conversation: String(row.conversation_id),
             attempt: String(row.id),
@@ -1410,7 +1423,7 @@ export function conversations(
       return !!query((db) =>
         db
           .prepare('SELECT 1 FROM conversations WHERE workspace IN (?,?) AND owner=? LIMIT 1')
-          .get(scope, folder, owner),
+          .get(scope, historyScope(), owner),
       )
     },
     receipt(request: string, remote: RemoteSource) {
@@ -1419,7 +1432,7 @@ export function conversations(
         const row = spent(db, owner, request, remote)
         if (!row || (row.kind !== 'send' && row.kind !== 'first')) return
         const conversation = String(row.conversation_id)
-        chatAccess(db, conversation)
+        access(db, scope, owner, conversation)
         return { conversation, input: String(row.id) }
       })
     },

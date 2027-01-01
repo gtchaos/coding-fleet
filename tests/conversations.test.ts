@@ -1683,3 +1683,61 @@ test('remote input and receipt share one grant across rotations and never acquir
   transaction((db) => db.prepare('UPDATE conversation_items SET remote_source=NULL WHERE id=?').run(receipt.input))
   assert.throws(() => chat.receipt(request, source), /Missing remote source/)
 })
+
+test('Git Device retries and queued input cannot inherit local access to earlier folder chats', async (t) => {
+  const r = testFolder(t)
+  const old = conversations(workspace(r.cwd), 'owner')
+  const { conversation } = old.send(first)
+  const turn = old.claim(conversation)!
+  old.submitting(turn)
+  old.accepted(turn)
+  old.settle(turn, 'done')
+  r.git(r.cwd, 'init', '-q')
+  const ws = workspace(r.cwd)
+  const { requestKey, sourceOf } = await import('../src/devices/source.ts')
+  const { deviceRegistry } = await import('../src/devices/registry.ts')
+  const repo = deviceRegistry(ws)
+  const origin = 'https://test.example'
+  const target = { host: repo.initialize(), workspace: scope(ws, origin), origin, page: origin }
+  const source = sourceOf(repo.issue(target, ['chat', 'create']).grant)
+  const local = conversations(ws, 'owner', undefined, { check: () => 'unavailable' })
+  const message = { conversation, request: requestKey(source, crypto.randomUUID()), body: 'Git only' }
+  assert.throws(() => local.send(message, source), /Unknown conversation/)
+
+  // Reproduce a queued send admitted by an older Server before the scope check.
+  const prior = local.send({ ...message, request: 'legacy' })
+  transaction((db) =>
+    db
+      .prepare('UPDATE conversation_items SET request_id=?,remote_source=? WHERE id=?')
+      .run(message.request, JSON.stringify(source), prior.input),
+  )
+  assert.throws(() => local.receipt(message.request, source), /Unknown conversation/)
+  assert.throws(() => local.send(message, source), /Unknown conversation/)
+  const next = local.send({ conversation, request: 'local', body: 'continue locally' })
+  assert.equal(local.claim(conversation)?.input, next.input)
+  assert.equal(local.history(conversation)?.find((item) => item.id === prior.input)?.phase, 'abandoned')
+})
+
+test('git init leaves a genuine folder Device input pending for its original scope', async (t) => {
+  const { cwd, git } = testFolder(t)
+  const ws = workspace(cwd)
+  const chat = conversations(ws, 'owner')
+  const { requestKey, sourceOf, checkSource } = await import('../src/devices/source.ts')
+  const { deviceRegistry } = await import('../src/devices/registry.ts')
+  const repo = deviceRegistry(ws)
+  const origin = 'https://test.example'
+  const target = { host: repo.initialize(), workspace: scope(ws, origin), origin, page: origin }
+  const source = sourceOf(repo.issue(target, ['chat', 'create']).grant)
+  const receipt = chat.send({ ...first, request: requestKey(source, crypto.randomUUID()) }, source)
+  git(cwd, 'init', '-q')
+  const gitWorkspace = workspace(cwd)
+  const devices = deviceRegistry(gitWorkspace)
+  const checkout = conversations(gitWorkspace, 'owner', undefined, { check: (source) => checkSource(devices, source) })
+  assert.equal(checkout.claim(receipt.conversation), undefined)
+  assert.equal(checkout.work()[0]?.conversation, receipt.conversation)
+  assert.equal(checkout.work()[0]?.phase, 'queued')
+  const next = checkout.send({ conversation: receipt.conversation, request: 'local', body: 'after revocation' })
+  repo.revoke(source.id)
+  assert.equal(checkout.claim(receipt.conversation)?.input, next.input)
+  assert.equal(checkout.history(receipt.conversation)?.[0].phase, 'abandoned')
+})
