@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## v0.8.0 — 2027-01-01
+
+- **Breaking upgrade from v0.6.x or v0.7.0.** Start with a fresh profile. Schema 1 and its snapshots stay with the old build. See the [upgrade instructions](README.md#install) before replacing Fleet. In-place upgrades start at schema 13.
+
+- Ordinary chat now starts a Conversation. Use Self for direct work or Workers to delegate linked Runs. Save [Automations](docs/guide.md#automate-work) to run an objective manually or on a schedule.
+
 - **Workspace upgrade preview.** Open `/doctor` or run `fleet doctor` to inspect saved work before workspace ownership changes. Finish pending decisions and queued work, restore missing mounts and check conflicting Git locations. Close older Fleet processes before the v18 Store upgrade. It preserves the original project folder and ordered task checkouts. Keep a backup with its matching build.
 - In the upcoming ownership update, Run names will be local to a workspace. Sibling checkouts will no longer share short names. Devices will keep their existing permissions and target. Git access will require a matching checkout before Fleet records new evidence. A phone cannot verify saved work for you. An incompatible Terminal Daemon may require finishing existing shells first.
 

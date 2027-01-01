@@ -4,15 +4,19 @@
 
 Ask one coding agent a question or let it split a task across your local agents. Coding Fleet keeps their sessions in one terminal, gives each worker a Git worktree and checks the exact commit you want to publish.
 
-[Install](#install) · [Guide](docs/guide.md) · [Multi-repo projects](docs/guide.md#multi-repo-projects) · [Commands](docs/guide.md#chat-commands) · [Notifications](docs/guide.md#notifications) · [Fleet Remote](docs/remote.md) · [Design](docs/design.md) · [Changelog](CHANGELOG.md)
+[Install](#install) · [Guide](docs/guide.md) · [Multi-repo projects](docs/guide.md#multi-repo-projects) · [Commands](docs/guide.md#chat-commands) · [Notifications](docs/guide.md#notifications) · [Fleet Server](docs/remote.md) · [Design](docs/design.md) · [Changelog](CHANGELOG.md)
 
 ![Codex assigns two Claude Code tasks to fix duplicate orders. The first commit passes review. A follow-up fails review despite passing all 15 tests.](docs/images/checkout.svg)
 
 *Four moments from a local run on a development build. The first fix passed review. On the follow-up, all 15 tests passed, but Codex found a way to bypass the cart check. Nothing was published.*
 
-[Startup screen](docs/images/welcome.png) · [Unreleased changes](CHANGELOG.md#unreleased)
+[Startup screen](docs/images/welcome.png) · [Release notes](CHANGELOG.md)
 
 ## Install
+
+**Upgrading from v0.6.x or v0.7.0?** The existing SQLite profile (schema 1) cannot be opened or imported by v0.8.0. Finish active work. On v0.7.0, run `fleet storage backup`. Stop Fleet processes and preserve `~/.coding-fleet` and backups with the old build. Start with a fresh profile, for example in a separate OS account. Running `fleet update` alone will leave the old database unreadable by the new build.
+
+**Development profiles on schemas 13–17** upgrade to schema 18 on first open. Finish shells and native panes with their original build, close older Fleet processes and make sure `lsof` is available. Keep a backup with the matching build. Older builds cannot open upgraded profiles. Run `fleet doctor` after upgrading to preview workspace changes.
 
 Install with Node.js 24+, curl and tar on macOS or Linux. Open Fleet in any trusted folder. Sign in to a [coding agent](#components) to chat. Team worktrees, audits and delivery require Git 2.38+ and a repository with a commit.
 
@@ -30,8 +34,6 @@ The installer tracks the [stable release](https://github.com/gtchaos/coding-flee
 ### Install with npm
 
 On macOS or Linux with Node.js 24+, choose one installation method per machine. For releases that include `coding-fleet.tgz`, install or upgrade directly from GitHub without an npm account. Finish active Runs before replacing the global package.
-
-**Development branch** — Fleet upgrades v13 and v14 profiles in place to v15 on first open. Close native panes with their original Fleet build first. An unresolved attachment blocks the upgrade until the original owner releases it. Older builds cannot open an upgraded profile. Keep pre-v13 profiles and older snapshots with their matching Fleet build. Restore accepts only snapshots of the current schema.
 
 ```sh
 npm install -g https://github.com/gtchaos/coding-fleet/releases/latest/download/coding-fleet.tgz
