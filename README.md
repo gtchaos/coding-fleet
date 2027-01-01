@@ -14,11 +14,11 @@ Ask one coding agent a question or let it split a task across your local agents.
 
 ## Install
 
-**Upgrading from v0.6.x or v0.7.0?** The existing SQLite profile (schema 1) cannot be opened or imported by v0.8.0. Finish active work. On v0.7.0, run `fleet storage backup`. Stop Fleet processes and preserve `~/.coding-fleet` and backups with the old build. Start with a fresh profile, for example in a separate OS account. Running `fleet update` alone will leave the old database unreadable by the new build.
+**Upgrading from v0.8.0 or earlier?** Start v1.0.0 with a fresh Fleet profile. It requires SQLite schema 20 and cannot open earlier databases or restore their snapshots. Running `fleet update` alone will not convert your profile.
 
-**Building from main?** Use a fresh Fleet profile. This branch creates schema 20 and refuses older databases and snapshots. Keep existing work and backups with their matching build. Use a separate OS account to try the new build without disturbing active work. Running `fleet update` alone will not convert an existing profile.
+Finish active work and back up with the matching build (`fleet storage backup` on v0.8.0). Stop Fleet processes and keep the old build, `~/.coding-fleet`, backups and checkouts together. A separate OS account lets you try v1.0.0 without changing the old profile. If you run Fleet Server, review the [Device upgrade notes](docs/remote.md) before reconnecting.
 
-Each workspace has its own Run names and launch keys. Two linked worktrees can each have a Run called `demo`. Each Run uses its ID for storage. An explicit integration branch still belongs to one Run across the whole repository. Use `/doctor` to check saved work and missing or replaced directories.
+Each workspace has its own Run names and launch keys. Two linked worktrees in different workspaces can each have a Run called `demo`. Each Run uses its ID for storage. An explicit integration branch still belongs to one Run across the whole repository. Use `/doctor` to check saved work and missing or replaced directories.
 
 Install with Node.js 24+, curl and tar on macOS or Linux. Open Fleet in any trusted folder. Sign in to a [coding agent](#components) to chat. Team worktrees, audits and delivery require Git 2.38+ and a repository with a commit.
 

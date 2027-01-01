@@ -8,7 +8,7 @@ A Git Device can access Conversations and Runs only in its paired checkout. Link
 
 **Switching from Fleet Remote to Fleet Server** requires pairing each browser once. Old grants cannot establish consent for the new access scopes. Routine Server updates and restarts preserve valid pairings. Existing work stays in place. Old tokens and push registrations no longer work. Copy unsent drafts manually from **Earlier drafts**. Enable notifications again after pairing.
 
-**Building from main after v0.8.0?** Reconnect each paired Git Device before renewing it or expecting its queued work to resume. The first authenticated request records the checkout’s Git directory without extending the grant. Keep linked worktrees in their original locations until then. If that directory is replaced after verification, pair again. Plain folders need no new pairing.
+**Upgrading to v1.0.0?** Follow the [fresh profile instructions](../README.md#install) first. A new profile needs new pairings. If you have an existing Device registry on a compatible profile, reconnect each Git Device before renewing it or expecting its queued work to resume. The first authenticated request records the checkout’s Git directory without extending the grant. Keep linked worktrees in their original locations until then. If that directory is replaced after verification, pair again. Plain folders need no new pairing.
 
 The first new or upgraded Git grant converts the shared Device registry to format 2. Older Servers cannot read that file, including after rollback. Keep a compatible build available. If Fleet cannot verify the Terminal Daemon, finish the old shells with their original build and retry. Compatible shells stay running. Use `fleet pair revoke DEVICE_ID` even if the checkout is offline.
 
