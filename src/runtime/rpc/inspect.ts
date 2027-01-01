@@ -1,3 +1,4 @@
+import { managedRunId } from '../orchestration/caller.ts'
 import type { Inspection } from './arguments.ts'
 import type { Fields } from '../../types.ts'
 import { basename } from 'node:path'
@@ -10,6 +11,7 @@ export function inspector(repo: string, run?: string) {
     const { value } = await callRuntime(
       {
         method: 'inspect',
+        runId: managedRunId(),
         workspace: (ws ??= workspace(repo)),
         run: 'dir' in args && args.dir ? basename(args.dir) : run,
         name,

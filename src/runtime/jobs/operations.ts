@@ -1,3 +1,4 @@
+import { binding } from '../../store/db/runs/binding.ts'
 import { actor, reportChecks } from '../orchestration/protocol.ts'
 import { background } from './client.ts'
 import { location, read, edit, task, guardFirstWrite } from '../../store/store.ts'
@@ -7,6 +8,8 @@ import { claim, bind, launch, handoff, finish, cleanup } from '../orchestration/
 import { audit, gate, amend } from '../../governance/audit.ts'
 import { deliverNotice } from '../orchestration/notify.ts'
 
+import { workspace } from '../../store/workspace.ts'
+import { participantRun } from '../orchestration/participant.ts'
 import { basename } from 'node:path'
 import { json, need, text } from '../../governance/git.ts'
 import { vendorList } from '../../agents/agents.ts'
@@ -52,15 +55,26 @@ export async function perform(request: Operation, accept?: (receipt: Fields) => 
     // Check raw input even when the typed caller cannot send these flags.
     const flags: Record<string, unknown> = a
     need(!flags.once && !flags.permissions && !flags.vendors && !flags.publish, 'Only a user can set startup policy')
-    need(!run || (cmd === 'init' ? a.run === run : basename(dir) === run), 'Wrong Run')
+    if (turn) {
+      need(text(run) && run.startsWith('run_'), 'Stale sender or inbox. Missing Run ID')
+      const target = participantRun(run, role, turn, workspace('.'), cmd === 'init' ? a.run : undefined)
+      if (cmd === 'init') {
+        need(!a.repo || workspace(a.repo).root === target.workspace.root, 'Wrong Run')
+        request.dir = target.dir
+        a.run = target.name
+      } else need(dir === target.dir, 'Wrong Run')
+    } else need(!run || (cmd === 'init' ? a.run === run : basename(dir) === run), 'Wrong Run')
   }
-  if (role)
-    return guardFirstWrite(
-      (s) => {
-        if (turn || s.leader) need(actor(s) === 'leader', 'Stale leader')
-      },
-      () => execute(request, accept),
-    )
+  if (role) {
+    const guarded = () =>
+      guardFirstWrite(
+        (s) => {
+          if (turn || s.leader) need(actor(s) === 'leader', 'Stale leader')
+        },
+        () => execute(request, accept),
+      )
+    return turn && run ? binding.run({ dir: request.dir, id: run }, guarded) : guarded()
+  }
   return execute(request)
 }
 async function execute(request: Operation, accept?: (receipt: Fields) => void) {
@@ -77,9 +91,13 @@ async function execute(request: Operation, accept?: (receipt: Fields) => void) {
   if (cmd === 'init') {
     need(name, 'Supply a plan file')
     const plan = json(name)
+    if (role && process.env.FLEET_RUN?.startsWith('run_') && plan.name === process.env.FLEET_RUN) plan.name = a.run
     need(!a.run || a.run === plan.name, 'Run name mismatch')
     need(a.publish !== 'merge', 'Use --publish merge when starting a managed Run')
-    if (role && turn) actor(read(location(repo, plan.name).dir!))
+    if (role && turn) {
+      need(location(repo, plan.name).dir === dir, 'Wrong Run')
+      actor(read(dir))
+    }
     result = init(repo, plan, vendorList(a.vendors), { permissions: a.permissions, autoPublish: a.publish })
     if (role) dir = location(repo, plan.name).dir!
   } else {

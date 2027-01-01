@@ -1,3 +1,4 @@
+import { managedRunId } from '../runtime/orchestration/caller.ts'
 import { upgradeLines } from '../tui/workspace-upgrade.ts'
 import {
   attach,
@@ -367,6 +368,7 @@ export async function runCommand(parsed: Command, tty: boolean) {
       const { workspace } = await import('../store/workspace.ts')
       const { task, pid, id } = await startWorker({
         dir,
+        runId: managedRunId(),
         name,
         workspace: workspace(repo),
         role: process.env.FLEET_ROLE,
@@ -407,6 +409,7 @@ export async function runCommand(parsed: Command, tty: boolean) {
             role: process.env.FLEET_ROLE,
             turn: process.env.FLEET_TURN,
             run: process.env.FLEET_RUN,
+            runId: managedRunId(),
             dir,
             pid: process.pid,
             name,

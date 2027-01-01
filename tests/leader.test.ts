@@ -1,3 +1,4 @@
+import { runId } from '../src/store/db/runs/run-store.ts'
 import type { Audit, Message, Attempt } from '../src/types.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -107,6 +108,7 @@ test('cold leader → init → dispatch → ask → exact reply → completion w
       "if(e.kind==='objective'){",
       "const plan={branch:'integration',base:'HEAD',name:process.env.FLEET_RUN,checks:{unit:['true']},tasks:[{id:'api',goal:'array',paths:['api'],agent:{tool:'claude'}}],reviewer:{tool:'codex'}}",
       "fs.writeFileSync('.git/test-plan',JSON.stringify(plan))",
+      "process.env.GIT_DIR='/missing-agent-git-dir'",
       "call('init','.git/test-plan');call('claim','api');call('dispatch','api');answer('dispatched')",
       '}else{',
       "if(!process.argv.includes('resume')||!process.argv.includes(sid))process.exit(5)",
@@ -168,6 +170,7 @@ test('a linked leader receives its owner answer while another Run has a worker i
     'codex',
     [
       'const name=process.env.FLEET_RUN',
+      'if(!/^run_[a-f0-9]{24}$/.test(name))process.exit(8)',
       "fs.appendFileSync('.git/'+name+'.prompts',prompt+'\\n')",
       "const session=fullBrief?require('crypto').randomUUID():process.argv.find(a=>/^[0-9a-f-]{36}$/.test(a))",
       "emit({type:'thread.started',thread_id:session})",
@@ -212,9 +215,9 @@ test('a linked leader receives its owner answer while another Run has a worker i
     (s) => s.tasks[0].state === 'passed' && s.leader.state === 'idle' && s.leader.attempts.length >= 2,
   )
   const prompts = (name: string) => fs.readFileSync(path.join(r.cwd, '.git', name + '.prompts'), 'utf8')
-  assert.match(prompts(a.name), /array-for-A/)
-  assert.doesNotMatch(prompts(a.name), /private-chat|only-B/)
-  assert.doesNotMatch(prompts(b.name), /private-chat|only-A|array-for-A/)
+  assert.match(prompts(a.run), /array-for-A/)
+  assert.doesNotMatch(prompts(a.run), /private-chat|only-B/)
+  assert.doesNotMatch(prompts(b.run), /private-chat|only-A|array-for-A/)
   const attempts = state(r, a.name).leader.attempts
   assert.equal(attempts.length, 2)
   assert.ok(attempts[0].session)
@@ -401,12 +404,29 @@ test('a conversation never runs out of turns and a message restarts a leader tha
 
 test('worker mail is task-scoped and worker replies stay in private history', (t) => {
   const r = repo(t)
+  const sibling = path.join(r.tmp, 'sibling')
+  r.git(r.cwd, 'worktree', 'add', '--detach', sibling, 'HEAD')
   mock(
     r,
     'codex',
     [
       "emit({type:'thread.started',thread_id:sid})",
-      "const mail=call('inbox')",
+      "const mail=call('inbox','-f','demo')",
+      'const deny=(extra,env,cwd)=>{',
+      "  const result=cp.spawnSync(process.execPath,[cli,'inbox','--json',...extra],{env:{...process.env,...env},cwd})",
+      '  if(result.status!==2) process.exit(17)',
+      '}',
+      'const sibling=' + JSON.stringify(sibling),
+      "deny(['--repo',sibling])",
+      "deny([],{GIT_WORK_TREE:process.cwd(),GIT_DIR:fs.readFileSync('.git','utf8').slice(8).trim()},sibling)",
+      "const marker=fs.readFileSync('.git')",
+      "try{fs.copyFileSync(sibling+'/.git','.git');deny([])}finally{fs.writeFileSync('.git',marker)}",
+      "deny(['-f','wrong'])",
+      "deny([],{FLEET_RUN:'demo'})",
+      "deny([],{FLEET_TURN:'expired'})",
+      "deny([],{FLEET_RUN:'run_'+ '0'.repeat(24)})",
+      'deny([],{},' + JSON.stringify(r.cwd) + ')',
+      'fs.writeFileSync(' + JSON.stringify(path.join(r.tmp, 'worker-run')) + ',process.env.FLEET_RUN)',
       "if(mail.length!==1 || mail[0].body!=='only api' || prompt.includes('only ui')) process.exit(5)",
       "call('send','user','--message','api reply')",
       "fs.writeFileSync('api','ok')",
@@ -417,6 +437,7 @@ test('worker mail is task-scoped and worker replies stay in private history', (t
   r.call('send', 'ui', '--message', 'only ui')
   r.call('claim', 'api')
   r.call('dispatch', 'api', '--wait')
+  assert.equal(fs.readFileSync(path.join(r.tmp, 'worker-run'), 'utf8'), runId(path.join(r.cwd, '.git/fleet-node/demo')))
   assert.ok(r.call('inbox').some((m: Message) => m.from === 'api' && m.body === 'api reply'))
   r.fail('send', 'review', '--message', 'approve')
   r.fail('send', 'api', '--message', 'after completion')

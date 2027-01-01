@@ -5,6 +5,8 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { randomUUID } from 'node:crypto'
 import { instructions } from '../../governance/brief.ts'
 import { turnImages } from '../../store/images.ts'
+import { loadRun } from '../../store/db/runs/run-store.ts'
+import { checkoutIdentity } from '../../store/workspace.ts'
 import { edit, read } from '../../store/store.ts'
 import { mayTurn } from '../../store/rules.ts'
 import { attached, cleanEnv, identified, stranded, witness } from '../../agents/agents.ts'
@@ -102,8 +104,8 @@ export function createLiveLeader(
 
   async function ensureSession(silent = false): Promise<LiveSession | undefined> {
     if (closed || fallback) return
-    const snap = read(dir),
-      c = snap.leader
+    const { state: snap, id: run } = loadRun(dir)
+    const c = snap.leader
     if (!c || c.state === 'blocked' || attached(c) || !supportsLive(c.agent)) return
     // Another process owns the current turn. Opening its session here would give it two writers.
     if (c.state === 'running') return
@@ -137,7 +139,7 @@ export function createLiveLeader(
         opened = await openLiveSession(
           c.agent,
           taskRoot(snap),
-          { ...cleanEnv(), FLEET_ROLE: 'leader', FLEET_TURN: token, FLEET_RUN: snap.name },
+          { ...cleanEnv(), FLEET_ROLE: 'leader', FLEET_TURN: token, FLEET_RUN: run },
           { old, auto: snap.permissions !== 'ask', token, signal: lifecycle.signal },
         )
         if (closed) {
@@ -228,6 +230,7 @@ export function createLiveLeader(
           if (opened && leader.attempts.at(-1)?.id !== lastTurn) return
           const sid = old ?? opened?.sessionId ?? null
           const attempt: Launched = {
+            worktreeIdentity: s.base ? checkoutIdentity(s.root) : undefined,
             id: randomUUID(),
             live: opened?.token ?? randomUUID(),
             owner: process.pid,

@@ -189,7 +189,12 @@ for (const choice of ['Send', 'Cancel', 'changed', 'stopped'])
     assert.match(leaderPrompt(state, [], ''), /pr notify .*--channel=CHANNEL --mention=aliases --request=review\|merge/)
     assert.doesNotMatch(leaderPrompt(state, [], '', true), /pr notify/)
     const args = ['pr', 'notify', '--channel=feishu', '--mention=小李', '--request=merge', '--json']
-    const env = { ...r.env, FLEET_ROLE: 'leader', FLEET_TURN: run.live ?? run.id, FLEET_RUN: 'demo' }
+    const env = {
+      ...r.env,
+      FLEET_ROLE: 'leader',
+      FLEET_TURN: run.live ?? run.id,
+      FLEET_RUN: runId(path.join(r.cwd, '.git/fleet-node/demo')),
+    }
     const request = () =>
       promisify(execFile)(process.execPath, [cli, ...args], { cwd: r.cwd, env, timeout: 30000 }).then(
         ({ stdout }) => JSON.parse(stdout),
@@ -546,7 +551,11 @@ test('leader needs a human one-shot grant bound to audit, head and draft', (t) =
   const s = r.history()
   s.leader = { state: 'running', id: 'leader', agent: { tool: 'codex', vendor: 'openai' }, attempts: [{ id: 'turn' }] }
   r.replaceState(s)
-  Object.assign(r.env, { FLEET_ROLE: 'leader', FLEET_TURN: 'turn', FLEET_RUN: 'demo' })
+  Object.assign(r.env, {
+    FLEET_ROLE: 'leader',
+    FLEET_TURN: 'turn',
+    FLEET_RUN: runId(path.join(r.cwd, '.git/fleet-node/demo')),
+  })
   const messages = mockFeishu(r)
   r.fail('pr', 'create')
   r.fail('pr', 'allow')
@@ -694,7 +703,7 @@ test('a draft automation binds its publication to the audited head and cannot tu
       startedAt: new Date().toISOString(),
     })
   })
-  Object.assign(r.env, { FLEET_ROLE: 'leader', FLEET_TURN: 'turn', FLEET_RUN: current().name })
+  Object.assign(r.env, { FLEET_ROLE: 'leader', FLEET_TURN: 'turn', FLEET_RUN: runId(dir) })
   assert.match(r.invoke('pr', 'create').stderr, /draft PRs only/)
   assert.equal(r.git(r.cwd, 'ls-remote', 'origin', 'refs/heads/integration'), '')
   assert.equal(r.call('pr', 'create', '--draft').url, url)
@@ -727,7 +736,11 @@ for (const [mode, ready] of [
     }
     s.autoPublish = mode
     r.replaceState(s)
-    Object.assign(r.env, { FLEET_ROLE: 'leader', FLEET_TURN: 'turn', FLEET_RUN: 'demo' })
+    Object.assign(r.env, {
+      FLEET_ROLE: 'leader',
+      FLEET_TURN: 'turn',
+      FLEET_RUN: runId(path.join(r.cwd, '.git/fleet-node/demo')),
+    })
     if (ready) assert.equal(r.call('pr', 'create').url, url)
     else {
       assert.match(r.invoke('pr', 'create').stderr, /draft PRs only/)

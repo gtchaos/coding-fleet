@@ -38,6 +38,8 @@ test('one native conversation edits two isolated repositories and keeps its laun
     'codex',
     `const fs=require('node:fs')
  if(!process.env.FLEET_ROLE)process.exit(0)
+ const status=require('node:child_process').execFileSync(process.execPath,[${JSON.stringify(cli)},'status','--json'])
+ if(JSON.parse(status).project.root!==process.cwd())process.exit(8)
  for(const name of ['web','api'])fs.appendFileSync(name+'/file',' updated')
  console.log(JSON.stringify({type:'thread.started',thread_id:'${sid}'}))
  console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'Both changed'}}))

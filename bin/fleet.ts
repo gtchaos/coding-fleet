@@ -7,6 +7,21 @@ import { clean } from '../src/tui/format.ts'
 import { isMailboxMethod } from '../src/runtime/rpc/client.ts'
 
 async function main() {
+  // Fleet selects the checkout by directory. Keep Git writes there too,
+  // even when a hook or agent inherited routing for another repository.
+  for (const key of [
+    'GIT_DIR',
+    'GIT_COMMON_DIR',
+    'GIT_WORK_TREE',
+    'GIT_INDEX_FILE',
+    'GIT_OBJECT_DIRECTORY',
+    'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+    'GIT_NAMESPACE',
+    'GIT_PREFIX',
+    'GIT_CEILING_DIRECTORIES',
+    'GIT_DISCOVERY_ACROSS_FILESYSTEM',
+  ])
+    delete process.env[key]
   const tty = !!(stdin.isTTY && stdout.isTTY && process.env.TERM !== 'dumb')
   const parsed = parseCommand(tty)
   const { a, cmd, name, sub, usage } = parsed
@@ -49,8 +64,13 @@ async function main() {
   need(a.publish !== 'merge' || cmd !== 'init', 'Use --publish merge when starting a managed Run')
   if (process.env.FLEET_ROLE) {
     need(process.env.FLEET_ROLE !== ':chat', 'Conversation agents cannot act as users or Run participants')
-    need(!a.run || a.run === process.env.FLEET_RUN, 'Wrong Run')
-    a.run = process.env.FLEET_RUN
+    const run = process.env.FLEET_RUN
+    need(!a.run || a.run === run || run?.startsWith('run_'), 'Wrong Run')
+    if (run?.startsWith('run_') && a.repo) {
+      const { workspace } = await import('../src/store/workspace.ts')
+      need(workspace(a.repo).root === workspace('.').root, 'Wrong Run checkout')
+    }
+    a.run ??= run
     need(
       process.env.FLEET_ROLE === 'leader' ||
         ['ask', 'ack', 'gates', 'inbox', 'send', 'status', 'verify', 'diff'].includes(cmd),

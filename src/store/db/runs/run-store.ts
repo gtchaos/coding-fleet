@@ -38,6 +38,24 @@ export function runNames(home: string, only?: string, visibleOnly = false) {
   )
 }
 
+export function storedRun(run: string) {
+  need(/^run_[0-9a-f]{24}$/.test(run), 'Invalid Run ID')
+  const result = query((db) => {
+    const row = db.prepare('SELECT home,name FROM runs WHERE id=?').get(run)
+    need(row, 'Unknown Run')
+    const key = String(row.home)
+    const home = key.startsWith('[') ? JSON.parse(key)[0] : key
+    const name = String(row.name)
+    need(path.isAbsolute(home) && /^[a-z0-9][a-z0-9-]{0,47}$/.test(name), 'Invalid Run location')
+    const dir = path.join(home, name)
+    const saved = snapshot(db, dir, 'none')
+    need(saved.id === run, 'Run replaced')
+    return { dir, state: saved.state }
+  })
+  need(result, 'Unknown Run')
+  return result
+}
+
 export function runId(dir: string) {
   const id = query((db) => runIdentity(db, dir).id)
   need(id, 'Unknown Run')

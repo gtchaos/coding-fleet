@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { gitResult, need } from '../../governance/git.ts'
+import { gitResult, need, discoveryEnvironment } from '../../governance/git.ts'
 import { directory } from '../../store/db/runs/home.ts'
 
 function evidence(location: string) {
@@ -22,12 +22,7 @@ function checkParents(cwd: string, root?: string) {
   }
 }
 
-export function discoveryEnvironment() {
-  // An agent or Git hook may have inherited another checkout's environment.
-  const env: NodeJS.ProcessEnv = { ...process.env, LC_ALL: 'C' }
-  for (const key of Object.keys(env)) if (key.startsWith('GIT_')) delete env[key]
-  return env
-}
+export { discoveryEnvironment } from '../../governance/git.ts'
 
 function gitPaths(cwd: string) {
   const env = discoveryEnvironment()

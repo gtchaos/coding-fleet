@@ -51,7 +51,7 @@ import {
   recordLeaderAction,
   managedLeader,
 } from '../../store/store.ts'
-import { workspace, workspaceHead, requireProject } from '../../store/workspace.ts'
+import { workspace, workspaceHead, requireProject, checkoutIdentity } from '../../store/workspace.ts'
 import { conversations, type WorkOrigin, type FollowUp } from '../../store/db/conversations.ts'
 import { binding } from '../../store/db/runs/binding.ts'
 import { generateId } from '../../store/db/generated-id.ts'
@@ -1023,7 +1023,7 @@ export async function wake(dir: string, resume?: Fields, transfer = false) {
   const rules = instructions('Leader')
   for (;;) {
     let rest = 0
-    const turn = claiming(dir, (s, claim) => {
+    const turn = claiming(dir, (s, claim, run) => {
       const c = managedLeader(s)
       if (attached(c)) {
         need(!resume, 'Session already attached')
@@ -1120,6 +1120,7 @@ export async function wake(dir: string, resume?: Fields, transfer = false) {
               ? last
               : latestIdentifiedAttempt(c)
         const attempt: Launched = {
+          worktreeIdentity: s.base ? checkoutIdentity(cwd) : undefined,
           ...invocation(replacement ?? c.agent, prior, false, s.permissions !== 'ask', s.base === ''),
           id: randomUUID(),
           owner: process.pid,
@@ -1172,7 +1173,7 @@ export async function wake(dir: string, resume?: Fields, transfer = false) {
               ),
             )
         }
-        return { attempt, c, s, cwd, writer, input: beginLeaderTurn(s, attempt, batch, rules) }
+        return { attempt, c, s, cwd, writer, run, input: beginLeaderTurn(s, attempt, batch, rules) }
       } catch (e) {
         // No turn starts, so nothing holds the session.
         writer?.release()
@@ -1211,7 +1212,7 @@ export async function wake(dir: string, resume?: Fields, transfer = false) {
               Object.assign(active, { pid, guard })
             })
           },
-          { ...cleanEnv(), FLEET_ROLE: 'leader', FLEET_TURN: attempt.id, FLEET_RUN: s.name },
+          { ...cleanEnv(), FLEET_ROLE: 'leader', FLEET_TURN: attempt.id, FLEET_RUN: turn.run },
           attempt.acp,
           (request, signal, pause) => permission(dir, 'leader', attempt.id, request, signal, pause),
         ),

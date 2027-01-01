@@ -1,3 +1,4 @@
+import { runId } from '../src/store/db/runs/run-store.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -922,7 +923,7 @@ test('foreground checkout rejects a stale turn and survives disconnect after adm
   const r = repo(t)
   r.init()
   const dir = path.join(workspace(r.cwd).home, 'demo')
-  const env = { ...r.env, FLEET_ROLE: 'leader', FLEET_RUN: 'demo', FLEET_TURN: 'stale' }
+  const env = { ...r.env, FLEET_ROLE: 'leader', FLEET_RUN: runId(dir), FLEET_TURN: 'stale' }
   await assert.rejects(
     promisify(execFile)(process.execPath, [cli, 'claim', 'api'], { cwd: r.cwd, env }),
     /Stale sender/,
@@ -978,7 +979,7 @@ test('an expired leader cannot inspect, stop or recover a later turn', (t) => {
       attempts: [{ id: 'current', owner: process.pid, state: 'running', log }],
     }
   })
-  Object.assign(r.env, { FLEET_ROLE: 'leader', FLEET_RUN: 'demo', FLEET_TURN: 'expired' })
+  Object.assign(r.env, { FLEET_ROLE: 'leader', FLEET_RUN: runId(dir), FLEET_TURN: 'expired' })
   for (const args of [['stop', 'leader'], ['recover', 'leader'], ['history']])
     assert.match(r.fail(...args).message, /Stale sender/)
   assert.equal(fs.existsSync(log + '.stop'), false)
