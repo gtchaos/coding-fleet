@@ -199,7 +199,7 @@ test('a backup from active work is readable but cannot restore a live owner or a
   const r = repo(t)
   r.init()
   r.call('storage', 'archive', 'demo')
-  r.init({ name: 'busy' })
+  r.init({ name: 'busy', branch: undefined })
   edit(r.cwd + '/.git/fleet-node/busy', (s) => {
     s.tasks[0].state = 'running'
   })

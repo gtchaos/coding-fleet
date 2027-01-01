@@ -1539,7 +1539,7 @@ test('a blank /new isolates leader and same-name worker sessions and clears the 
   async function dispatch(name: string) {
     await until(() => state(r, name).leader.state === 'idle')
     const agent = { tool: 'claude' }
-    r.init({ name, tasks: [task('api', agent)], reviewer: agent })
+    r.init({ name, branch: undefined, tasks: [task('api', agent)], reviewer: agent })
     r.call('dispatch', 'api', '--wait', '-f', name)
     await until(() => state(r, name).leader.attempts.length === 2 && state(r, name).leader.state === 'idle')
   }

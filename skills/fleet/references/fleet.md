@@ -4,7 +4,7 @@ Use the installed Fleet CLI. From a host shell, pass `--repo PATH --run NAME` af
 
 ## Managed leader
 
-Use the supplied CLI prefix, name, root and base. Initialize the waiting Run once on a dedicated integration branch. Never nest leaders. Report permission failures. Only the user authorizes sharing, approval and publication. Naming an agent authorizes its vendor for that work subject to any explicit vendor list.
+Use the supplied CLI prefix, name, root and base. Initialize the waiting Run once. Omit `branch` to let Fleet create a dedicated integration branch. For a user-specified branch, use its exact name. Each integration branch belongs to one Run. Never nest leaders. Report permission failures. Only the user authorizes sharing, approval and publication. Naming an agent authorizes its vendor for that work subject to any explicit vendor list.
 
 ### On each wake
 

@@ -1,3 +1,4 @@
+import fs from 'node:fs'
 import { isDeepStrictEqual } from 'node:util'
 import { insertTaskFolder } from './sources.ts'
 import { findReceipt, type RequestIdentity } from '../mutation-receipts/mutation-receipt-store.ts'
@@ -113,6 +114,21 @@ export function loadRun(dir: string, mail: Projection = 'all', request?: Request
   return result
 }
 
+function checkIntegrationOwner(db: DatabaseSync, home: string, run: string, ref: string) {
+  const other = db
+    .prepare(`
+    SELECT 1 FROM runs
+    WHERE home=? AND id<>? AND json_extract(metadata,'$.ref')=? LIMIT 1
+  `)
+    .get(homeKey(db, home), run, ref)
+  need(!other, 'Integration branch belongs to another Run')
+}
+
+// Check before touching Git, then again in the write transaction for concurrent plans.
+export function checkIntegrationBranch(home: string, run: string, ref: string) {
+  if (fs.existsSync(home)) query((db) => checkIntegrationOwner(db, home, run, ref))
+}
+
 export function writeRun(
   dir: string,
   state: NewRun & { updated: string },
@@ -130,6 +146,7 @@ export function writeRun(
   const run = source.id
   const binding = directory(dir)
   transaction((db) => {
+    if (state.ref && state.ref !== previous?.state.ref) checkIntegrationOwner(db, path.dirname(dir), run, state.ref)
     if (previous) {
       // A rule can be revoked without advancing the Run revision. Check
       // authority inside the same transaction that claims the external action.
