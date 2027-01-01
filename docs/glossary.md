@@ -91,3 +91,10 @@ The [accepted lifecycle](rfcs/0002-conversations.md) uses the terms above throug
 | PTY session | A live pseudoterminal, its child process and screen state. A shell can start in a workspace without a Run or native Agent Session. The workspace owns the shell. Terminal access lets a Device control existing workspace shells. |
 | Native pane | An interactive native CLI in a PTY. Its reservation outlives the viewer and binds the child to its checkout, tool and any managed attempt. |
 | Attachment | A viewer's temporary connection to a PTY session. Releasing it leaves the child running. |
+
+## Proposed terms in [RFC 0005](rfcs/0005-fleet-mobile.md)
+
+| Word | Meaning |
+| --- | --- |
+| Fleet Mobile | The iOS and Android client that pairs directly with each Host and owns the local list of targets. |
+| Template | A reusable starting point for an editable message or Bot role. Applying one starts no work and grants no access. |
