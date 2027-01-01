@@ -1,3 +1,5 @@
+import { originId } from '../../store/db/workspaces/access.ts'
+import { navigationWorkspace } from '../workspaces/location.ts'
 import fs from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
@@ -50,7 +52,7 @@ export function reservePane(target: PaneTarget, env: NodeJS.ProcessEnv, handle: 
   if (!attempt) {
     const tools = discover(env)
     need(Object.hasOwn(tools, name), 'CLI unavailable: ' + name)
-    const pane = { binding: handle, ...checkout(dir), tool: name }
+    const pane = { binding: handle, ...checkout(dir), tool: name, origin: originId(navigationWorkspace(dir)) }
     return { owner: reserveIndependent(dir, name, pane), argv: [tools[name]] }
   }
   const runId = loadRun(dir, 'none').id
@@ -171,6 +173,7 @@ export async function openPane(target: PaneTarget, env: NodeJS.ProcessEnv, size:
     const { pane } = previous
     need(
       (!expected || expected === pane.binding.reservationId) &&
+        (pane.runId || pane.origin === originId(navigationWorkspace(cwd, expected ? pane.origin : undefined))) &&
         (attempt === pane.attempt || (!attempt && !!expected && forkName.test(name))) &&
         (!pane.session || pane.storage === sessionStorage(pane.tool, env)) &&
         (!pane.runId || loadRun(cwd, 'none').id === pane.runId) &&

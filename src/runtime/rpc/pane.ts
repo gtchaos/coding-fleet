@@ -55,6 +55,7 @@ export function connectTerminal(
     queued.push(line)
   }
   return {
+    admitted: stream.admitted.then(() => stream.ready),
     detach() {
       detached = true
       stream.detach()

@@ -66,11 +66,12 @@ export function footerLines(w: number, info: Footer) {
   } = info
   const quiet = mode === 'quiet' || mode === 'sidebar'
   if (mode === 'transcript') return ['Transcript · PgUp/PgDn scroll · F3 find · Esc back']
-  if (mode === 'chord') return [paint('A focus Command Center · J terminal · F Fleet · Esc cancel', 'strong'), '']
+  if (mode === 'chord')
+    return [paint('A focus Command Center · J terminal · W workspaces · F Fleet · Esc cancel', 'strong'), '']
   if (mode === 'shortcuts')
     return [
       '@agent open chat or CLI · @agent message assign work',
-      'Ctrl+X A focus Command Center · → back · ? actions',
+      'Ctrl+X A focus Command Center · W workspaces · ? actions',
       'Ctrl+X J worker terminal / chat · Ctrl+X F Fleet',
       '← focus Command Center · Alt+←/→ switch at empty prompt',
       '!command run locally · Ctrl+C interrupt',

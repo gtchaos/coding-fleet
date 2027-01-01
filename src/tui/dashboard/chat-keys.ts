@@ -20,12 +20,13 @@ interface Deps extends Pick<Host, 'draw' | 'refresh' | 'guard' | 'chatWidth'> {
   decisions: ReturnType<typeof decisionPrompts>
   status: ReturnType<typeof statusLine>
   team: ReturnType<typeof teamKeys>
+  workspace: () => void
 }
 
 /** Every key press, before the focused component sees it. */
 export function chatKeys(
   ui: DashboardState,
-  { side, panes, board, nav, run, chats, decisions, status, team, draw, refresh, guard, chatWidth }: Deps,
+  { side, panes, board, nav, run, chats, decisions, status, team, workspace, draw, refresh, guard, chatWidth }: Deps,
 ) {
   // Keys that mean the same whatever part of a chat has the focus. Everything else belongs to the editor.
   function chatKey(raw: string): boolean {
@@ -108,7 +109,10 @@ export function chatKeys(
         open.stop(talk.selectedValue)
         return true
       }
-      if (k === 'tab' || k === 'shift+tab') return true
+      if (k === 'tab' || k === 'shift+tab') {
+        open.cycle?.(k === 'tab' ? 1 : -1)
+        return true
+      }
       const picked =
         open.id !== 'history' && !talk.filtering && /^[1-9]$/.test(raw) ? open.items[Number(raw) - 1] : undefined
       if (picked) {
@@ -175,7 +179,9 @@ export function chatKeys(
       return true
     }
     ui.chord = false
-    if (next === 'a') {
+    if (next === 'w' && !side.focused && !panes.active && !ui.menu) {
+      workspace()
+    } else if (next === 'a') {
       if (side.focused) nav.leaveSidebar()
       else {
         ui.shortcutsOpen = false
@@ -236,7 +242,7 @@ export function chatKeys(
       refresh()
       return true
     }
-    if (ui.chat && !ui.reading && (ui.chord || key === 'ctrl+x' || /^\x18[ajf]$/i.test(raw))) {
+    if (ui.chat && !ui.reading && (ui.chord || key === 'ctrl+x' || /^\x18[ajfw]$/i.test(raw))) {
       const taken = chordKey(raw, key)
       draw()
       return taken

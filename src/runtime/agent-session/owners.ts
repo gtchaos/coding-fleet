@@ -11,6 +11,7 @@ export interface PaneIdentity {
   cwd: string
   directory: string
   tool: string
+  origin?: string
   runId?: string
   attempt?: string
   session?: string

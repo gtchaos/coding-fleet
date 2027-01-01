@@ -3,6 +3,7 @@
 import { events } from '../orchestration/notify.ts'
 export const notificationEvents = Object.keys(events)
 export { conversationClient } from './conversation.ts'
+export { navigationWorkspace } from '../workspaces/location.ts'
 export { rowDetail, runClient } from './run.ts'
 export { monitorRun } from '../orchestration/run-monitor.ts'
 export { savedRoute } from '../conversations/conversation.ts'
@@ -10,4 +11,4 @@ export { choose, chatReadOnly, leaderBlockReason } from '../orchestration/leader
 export { attachMode, sessionActions } from '../orchestration/attach.ts'
 export { canDiff } from '../orchestration/workers.ts'
 export { startsOnMessage } from '../orchestration/dispatch.ts'
-export { projectMembers, selectMembers, taskRoot } from '../orchestration/project.ts'
+export { projectMembers, memberSelection, selectMembers, taskRoot } from '../orchestration/project.ts'

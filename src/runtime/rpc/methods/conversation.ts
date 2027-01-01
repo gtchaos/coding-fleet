@@ -59,6 +59,12 @@ interface Hosted {
 }
 const hosts = new Map<string, Hosted>()
 
+export function awaitingPermission(id: string) {
+  const host = hosts.get(id)
+  const offer = host?.stream.permission
+  return !!offer && host?.answeredPermission !== offer.id
+}
+
 let cacheDirectory: string | undefined
 function compileCache(env: NodeJS.ProcessEnv) {
   if (npmBuild || env.NODE_COMPILE_CACHE !== undefined || env.NODE_DISABLE_COMPILE_CACHE) return

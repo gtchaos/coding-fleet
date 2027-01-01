@@ -60,7 +60,9 @@ To try an unreleased build from a checkout, run `npm ci --ignore-scripts`, `npm 
 | Press **←** at an empty prompt | Browse the team. Press **→** to return or **Enter** to open an agent. |
 | `@backend Test retries` | Send a task directly to an existing worker. Type `@leader` to return. |
 | `@claude` | Open Claude Code or [reconnect to its terminal](docs/guide.md#return-to-a-native-terminal). **Ctrl+X** then **F** returns to Fleet. |
-| `/resume` | Reopen a Conversation or Run. Managed tasks can keep running while Fleet is closed. |
+| `/workspace` | Switch workspaces or find a session by tool. Use Ctrl+X W with a draft. |
+| `/resume` | Reopen a Conversation or Run. Tab changes the search scope. |
+| `/activity` | See pending decisions and recent work across local workspaces. |
 | `/usage` | Check [reported limits and token history](docs/guide.md#usage) for this project or across local projects. |
 | `/notify` | Check where alerts go. [Set up desktop alerts, chat webhooks or Telegram](docs/guide.md#notifications). |
 
