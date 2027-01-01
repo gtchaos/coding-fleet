@@ -73,12 +73,13 @@ export function createProject(request: CatalogRequest, name: string) {
   })
 }
 
-export function findRoot(db: DatabaseSync, location: Location) {
+export function findRoot(db: DatabaseSync, location: Location, status?: 'current') {
   const { root } = location
   const git = location.kind === 'git' ? location : undefined
   return db
     .prepare(`SELECT id,workspace_id FROM workspace_roots WHERE kind=? AND path=? AND identity=?
-    AND git_path IS ? AND git_identity IS ? AND common_path IS ? AND common_identity IS ?`)
+    AND git_path IS ? AND git_identity IS ? AND common_path IS ? AND common_identity IS ?
+    ${status ? "AND status='current'" : ''}`)
     .get(
       location.kind,
       root.path,
@@ -106,7 +107,7 @@ export function overlap(left: string, right: string) {
   return a === b || a.startsWith(b + path.sep) || b.startsWith(a + path.sep) || a === path.sep || b === path.sep
 }
 
-function ensureSource(db: DatabaseSync, { location, main, sourceName, project }: Source) {
+export function ensureSource(db: DatabaseSync, { location, main, sourceName, project }: Source) {
   checkAvailable(db, location.root.path)
   const source = location.kind === 'git' ? location.commonDir : location.root
   const existing = db
