@@ -222,6 +222,56 @@ test('claude stream-json live session stays warm across two turns and streams pa
   assert.equal(fs.readFileSync(starts, 'utf8').trim().split('\n').length, 1)
 })
 
+test('Antigravity binds the exact CLI model and requires confirmation of the selected session mode', async (t) => {
+  const r = repo(t)
+  r.stub(
+    'agy',
+    `
+ let selected=false
+ const config=currentValue=>[
+  {id:'model',currentValue:'gemini-test',options:[{value:'gemini-test'}]},
+  {id:'mode',currentValue,options:['default','plan','accept-edits','auto'].map(value=>({value}))},
+ ]
+ require('readline').createInterface({input:process.stdin}).on('line',line=>{
+  const {id,method,params}=JSON.parse(line)
+  const reply=result=>console.log(JSON.stringify({jsonrpc:'2.0',id,result}))
+  if(method==='initialize')return reply({protocolVersion:1,agentCapabilities:{sessionCapabilities:{resume:{}}}})
+  if(method==='session/new'||method==='session/resume')return reply({sessionId:'demo',configOptions:config('other'),
+    models:{availableModels:[{modelId:'gemini-test-high'}]}})
+  if(method==='session/set_model'){
+    selected=params.modelId==='gemini-test-high'
+    return reply({})
+  }
+  if(method==='session/set_config_option'){
+   const ok=selected && params.configId==='mode' && process.env.EXPECT===params.value
+   return reply({configOptions:config(ok?params.value:'other')})
+  }
+ })`,
+  )
+  const previous = process.env.PATH
+  process.env.PATH = r.env.PATH
+  t.after(() => {
+    process.env.PATH = previous
+  })
+  const open = (deviceMode: 'plan' | 'ask' | 'auto' | 'edit', expected: string, old?: string) =>
+    openLiveSession(
+      { ...route({ tool: 'agy', model: 'gemini-test-high' }), deviceMode },
+      r.cwd,
+      { ...r.env, EXPECT: expected },
+      { token: 'test', auto: deviceMode === 'auto', old },
+    )
+  for (const [mode, expected] of [
+    ['ask', 'default'],
+    ['plan', 'plan'],
+    ['edit', 'accept-edits'],
+    ['auto', 'auto'],
+  ] as const) {
+    const session = await open(mode, expected, mode === 'edit' ? 'demo' : undefined)
+    session.close()
+  }
+  await assert.rejects(open('ask', 'auto'), /Unconfirmed ACP mode/)
+})
+
 test('live ACP sends image blocks only when the agent advertises image prompts', async (t) => {
   const r = repo(t),
     image = path.join(r.tmp, 'image.png')

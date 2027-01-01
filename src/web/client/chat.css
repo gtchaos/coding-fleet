@@ -102,6 +102,7 @@ header:has(.live) #search {
 }
 .chat-editor .recipient,
 .bot-form .recipient {
+  min-width: 0;
   display: flex;
   align-items: center;
   flex: 0 1 auto;
@@ -620,4 +621,42 @@ main:has(.bot-form) {
   margin-block: 10px;
   width: 100%;
   font-size: 16px;
+}
+.execution-mode:not([hidden]) {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  min-height: 44px;
+  gap: 3px;
+  padding: 0 10px;
+  border-radius: 24px;
+  background: var(--lavender);
+  color: var(--accent);
+  font-size: 14px;
+  white-space: nowrap;
+}
+.execution-mode[data-mode="auto"] {
+  background: var(--sand);
+  color: var(--amber);
+}
+.execution-mode svg {
+  transform: rotate(90deg);
+  width: 15px;
+}
+.bot-mode {
+  border-top: 1px solid var(--line);
+}
+.mode-note {
+  font-size: 13px;
+  color: var(--muted);
+  margin-inline: 10px;
+}
+@media (max-width: 390px) {
+  .chat-editor .execution-mode {
+    font-size: 13px;
+    padding-inline: 8px;
+  }
+  .chat-editor .execution-mode svg {
+    display: none;
+  }
 }

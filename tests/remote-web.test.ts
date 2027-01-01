@@ -1705,8 +1705,16 @@ test('Web opens a local draft, recovers a lost first receipt and reconnects to t
   const agent = { tool: 'claude', model: 'sonnet', images: true }
   const options = {
     agents: [
-      { tool: 'claude', models: ['sonnet'], images: true },
-      { tool: 'pi', provider: 'sample', models: ['chat'], images: false, requiredModel: true, textOnly: true },
+      { tool: 'claude', models: ['sonnet'], images: true, modes: ['ask', 'edit', 'auto'] },
+      {
+        tool: 'pi',
+        provider: 'sample',
+        models: ['chat'],
+        images: false,
+        requiredModel: true,
+        modes: ['text'],
+        locked: ['read', 'edit', 'auto'],
+      },
     ],
     bots: [],
   }
@@ -1724,11 +1732,16 @@ test('Web opens a local draft, recovers a lost first receipt and reconnects to t
       .click()
   selectModel('Pi')
   selectModel('sample')
-  assert.match(editor.text, /Pi · Text only · chat · sample/)
+  assert.match(editor.text, /Pi · chat · sample/)
   assert.ok(editor.querySelector('.add-options')!.hidden)
   editor.querySelector('.recipient')!.click()
   selectModel('Claude Code')
   selectModel('Sonnet')
+  const modeButton = editor.querySelector('.execution-mode')!
+  assert.equal(modeButton.text.trim(), 'Ask')
+  modeButton.click()
+  selectModel('Auto-edit')
+  assert.equal(modeButton.text.trim(), 'Auto-edit')
   assert.match(editor.text, /Claude · Sonnet/)
   text.value = 'check this'
   text.oninput!()
@@ -1739,10 +1752,17 @@ test('Web opens a local draft, recovers a lost first receipt and reconnects to t
   const sending = editor.querySelector('.primary')!.onclick!()
   const request = JSON.parse(first.requests.at(-1)!.body!)
   const staleDock = stale.element('#dock')
+  assert.equal(staleDock.querySelector('.execution-mode')!.text.trim(), 'Auto-edit')
   await staleDock.querySelector('.primary')!.onclick!()
   assert.match(staleDock.text, /another tab/)
   assert.ok(stale.requests.every((r) => !r.body))
-  assert.deepEqual(request, { agent: 'claude', model: 'sonnet', body: 'check this', requestId: request.requestId })
+  assert.deepEqual(request, {
+    agent: 'claude',
+    execution: 'edit',
+    model: 'sonnet',
+    body: 'check this',
+    requestId: request.requestId,
+  })
   await respond(first, '/conversations', new Response(null, { status: 503 }))
   const receipt = '/conversations/receipts/' + request.requestId
   await respond(first, receipt, null)
@@ -1843,9 +1863,16 @@ test('Mobile Bots create a scoped draft and keep photos out of storage across re
   await setImmediate()
   const content = element('#content')
   content.querySelector('.phone-title')!.querySelector('button')!.onclick!()
-  const agent = { tool: 'claude', images: true, models: ['sonnet'] }
+  const agent = { tool: 'claude', images: true, models: ['sonnet'], modes: ['ask', 'edit', 'auto'] }
   await respond('/descriptor', info)
-  const pi = { tool: 'pi', requiredModel: true, textOnly: true, models: ['chat'], images: false }
+  const pi = {
+    tool: 'pi',
+    requiredModel: true,
+    modes: ['text'],
+    locked: ['read', 'edit', 'auto'],
+    models: ['chat'],
+    images: false,
+  }
   await respond('/conversations/options', {
     agents: [agent, { ...pi, provider: 'alpha' }, { ...pi, provider: 'beta' }],
     blocked: [
@@ -1863,10 +1890,17 @@ test('Mobile Bots create a scoped draft and keep photos out of storage across re
   pick('Pi').click()
   assert.doesNotMatch(extras.text, /Default/)
   pick('beta').click()
-  assert.match(picker.text, /Pi · Text only · chat · beta/)
+  assert.match(picker.text, /Pi · chat · beta/)
+  const modeButton = form.querySelector('.execution-mode')!
+  assert.equal(modeButton.text.trim(), 'Text only')
+  modeButton.click()
+  assert.equal(pick('Auto (YOLO)').disabled, true)
+  pick('Text only').click()
   picker.click()
   pick('Claude Code').click()
   pick('Default').click()
+  modeButton.click()
+  pick('Auto (YOLO)').click()
   const name = form.querySelector('input')!
   const role = form.querySelector('textarea')!
   name.value = 'Lin'
@@ -1874,7 +1908,7 @@ test('Mobile Bots create a scoped draft and keep photos out of storage across re
   name.oninput!()
   const creating = click(form, 'Create')
   const bot = JSON.parse(requests.at(-1)!.body!)
-  assert.deepEqual(bot, { name: 'Lin', role: 'Review', id: bot.id, agent: 'claude' })
+  assert.deepEqual(bot, { name: 'Lin', role: 'Review', id: bot.id, agent: 'claude', execution: 'auto' })
   await respond('/conversations/bots', { id: bot.id })
   await creating
   await respond('/descriptor', info)

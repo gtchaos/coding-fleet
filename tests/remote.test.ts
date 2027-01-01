@@ -1075,7 +1075,9 @@ test('Server cutover separates status, renews the same Device and reattaches sur
   assert.equal((await call(limited, '/terminals')).status, 403)
   assert.deepEqual(await value(limited, '/conversations/agents'), ['claude'])
   const options = await value(limited, '/conversations/options')
-  assert.deepEqual(options.agents, [{ tool: 'claude', models: ['sonnet', 'opus', 'haiku'], images: true }])
+  assert.deepEqual(options.agents, [
+    { tool: 'claude', models: ['sonnet', 'opus', 'haiku'], images: true, modes: ['ask'], locked: ['edit', 'auto'] },
+  ])
   const bot = { id: randomUUID(), name: 'Lin', role: 'Check code.', agent: 'claude', model: 'sonnet' }
   const bots = '/conversations/bots'
   assert.equal((await call(status, bots, bot)).status, 403)
@@ -1132,7 +1134,7 @@ test('Server cutover separates status, renews the same Device and reattaches sur
     `const args = process.argv.slice(2)
     const flags = ['--no-tools','--no-extensions','--no-mcp','--no-skills','--no-prompt-templates','--no-themes','--no-context-files','--no-approve']
     if (args.includes('--help')) {
-      for (const flag of [...flags,'--list-models','--session-id']) console.log(flag+'  help')
+      for (const flag of [...flags,'--list-models','--session-id','--tools']) console.log(flag+'  help')
       process.exit(0)
     }
     if (!flags.every(flag=>args.includes(flag))) process.exit(1)
@@ -1169,7 +1171,7 @@ test('Server cutover separates status, renews the same Device and reattaches sur
     agent: 'pi',
     provider: 'beta',
     model: 'two',
-    textOnly: true,
+    execution: 'text',
   }
   assert.equal((await call(limited, bots, { ...piBot, provider: 'alpha' })).status, 400)
   assert.equal((await call(limited, bots, { ...piBot, agent: 'claude' })).status, 400)
@@ -1179,12 +1181,12 @@ test('Server cutover separates status, renews the same Device and reattaches sur
     agent: 'pi',
     provider: 'beta',
     model: 'two',
-    textOnly: true,
+    execution: 'text',
     bot: piBot.id,
     body: 'Hello',
   }
   assert.equal((await call(limited, '/conversations', { ...piStart, provider: 'alpha', model: 'one' })).status, 409)
-  assert.equal((await call(limited, '/conversations', { ...piStart, textOnly: false })).status, 409)
+  assert.equal((await call(limited, '/conversations', { ...piStart, execution: 'auto' })).status, 409)
   const piHome = await value(limited, '/conversations', piStart)
   const piPath = '/conversations/' + piHome.conversation
   for (const expected of ['First', 'Continued']) {

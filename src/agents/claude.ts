@@ -92,7 +92,13 @@ const openLive: OpenLive = async (agent, cwd, env, opts) => {
     ...(opts.workers
       ? workersArgs
       : agent.restricted
-        ? [...isolated, '--permission-mode', 'default', '--tools', 'Read,Grep,Glob,Bash,Edit,Write']
+        ? [
+            ...isolated,
+            '--permission-mode',
+            agent.deviceMode === 'edit' ? 'acceptEdits' : 'default',
+            '--tools',
+            'Read,Grep,Glob,Bash,Edit,Write',
+          ]
         : []),
     ...(agent.model ? ['--model', agent.model] : []),
     ...(agent.effort ? ['--effort', agent.effort] : []),

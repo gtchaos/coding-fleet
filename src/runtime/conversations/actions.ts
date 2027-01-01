@@ -1,3 +1,4 @@
+import { canSend } from './access.ts'
 import { requireWorkers } from '../../agents/live.ts'
 import { update } from '../../store/settings.ts'
 import { stateAccess } from '../../agents/doctor.ts'
@@ -159,7 +160,14 @@ export async function applyConversation(
       }
       const allowed = vendorList(a.vendors)
       need(!allowed.length || allowed.includes(agent.vendor), 'Agent outside authorized vendors')
-      const receipt = conversations(ws, localOwner, { route: binding.route, storage: binding.storage }).send(
+      const receipt = conversations(
+        ws,
+        localOwner,
+        { route: binding.route, storage: binding.storage },
+        {
+          check: (source, execution) => (canSend(source, agent, execution) ? 'allowed' : 'unavailable'),
+        },
+      ).send(
         {
           conversation: a.conversation,
           request: a.request,

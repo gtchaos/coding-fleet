@@ -6,7 +6,7 @@ import type { Route } from '../../types.ts'
 import { imageType } from '../../store/images.ts'
 import { deviceBots, saveDeviceBot } from '../../store/db/device-bots.ts'
 import { conversationMethods, validUploads, type Upload } from '../../shared/protocol/actions.ts'
-import { deviceCatalog, supportsImages } from './device-catalog.ts'
+import { deviceCatalog, supportsImages, type ChatMode } from './device-catalog.ts'
 import { need, text } from '../../governance/git.ts'
 import { conversations, type ConversationSummary } from '../../store/db/conversations.ts'
 import { requireCurrentGrant, permits, type GrantRef } from '../../devices/registry.ts'
@@ -29,7 +29,7 @@ export type DeviceAction =
       role: string
       agent: string
       provider?: string
-      textOnly?: boolean
+      execution?: ChatMode
       model?: string
     }
   | { op: 'history'; conversation: string; before?: string; limit?: number }
@@ -41,7 +41,7 @@ export type DeviceAction =
       body: string
       agent: string
       provider?: string
-      textOnly?: boolean
+      execution?: ChatMode
       model?: string
       attachments?: Upload[]
       bot?: string
@@ -61,12 +61,13 @@ function images(agent: Route, files?: Upload[]) {
     return { index: i + 1, bytes, mimeType }
   })
 }
-function publicAgent(route?: string) {
+function publicAgent(route?: string, permissions?: 'ask' | 'auto') {
   if (!route) return
   const agent = savedRoute(route)
   return {
     tool: agent.tool,
-    ...(agent.tool === 'pi' ? { provider: agent.provider, textOnly: !!agent.restricted } : {}),
+    ...(agent.tool === 'pi' ? { provider: agent.provider } : {}),
+    execution: agent.deviceMode ?? (agent.restricted ? (agent.tool === 'pi' ? 'text' : 'ask') : permissions),
     model: agent.model,
     images: supportsImages(agent),
   }
@@ -114,20 +115,29 @@ export async function deviceAction(
       name,
       role,
       home,
-      agent: publicAgent(route),
+      agent: publicAgent(
+        route,
+        source.policy?.mode === 'self' && source.policy.permissions === 'auto' ? 'auto' : 'ask',
+      ),
     }))
   }
   const mode = profile.workMode ?? 'self'
-  const auto = mode === 'self' && grant.policy?.permissions === 'auto' && profile.chatPermissions === 'auto'
+  const allowAuto = mode === 'self' && grant.policy?.permissions === 'auto' && profile.chatPermissions === 'auto'
   function catalog() {
     need(source && env, 'Device access denied')
-    return deviceCatalog(ws.root, env, source, { mode, auto, settings: profile }, signal)
+    return deviceCatalog(ws.root, env, source, { mode, auto: allowAuto, settings: profile }, signal)
   }
   if (a.op === 'createBot') {
     need(source && env, 'Device access denied')
     const agent = await catalog().select(a)
     return {
-      value: saveDeviceBot(source, { id: a.id, name: a.name, role: a.role, ...conversationBinding(agent, env) }),
+      value: saveDeviceBot(
+        source,
+        { id: a.id, name: a.name, role: a.role, ...conversationBinding(agent, env) },
+        (settings) =>
+          (settings.workMode ?? 'self') === mode &&
+          canSend(source, agent, { mode, auto: a.execution === 'auto', settings }),
+      ),
     }
   }
   if (a.op === 'agents') {
@@ -154,7 +164,7 @@ export async function deviceAction(
         send: eligible(item),
       }
       if (!a.inbox) return summary
-      return { ...summary, agent: publicAgent(item.route), preview: item.preview }
+      return { ...summary, agent: publicAgent(item.route, item.permissions), preview: item.preview }
     })
     return { value: a.inbox ? { chats, bots: bots() } : chats }
   }
@@ -197,7 +207,7 @@ export async function deviceAction(
             send: eligible(summary),
             title: summary.title,
             state: summary.state,
-            agent: publicAgent(summary.route),
+            agent: publicAgent(summary.route, summary.permissions),
             bot: bots().find((b) => b.home === conversation),
             unread: store.firstUnread(conversation),
             ...(active?.streaming ? { stream: active } : {}),
@@ -228,8 +238,8 @@ export async function deviceAction(
           'Start a compatible chat',
         )
         const key = requestKey(grant, a.requestId)
-        if (agent.tool === 'pi' && agent.restricted && !store.receipt(key, source))
-          need(await catalog().supportsRestrictedPi(agent.binary!), 'Text-only Pi unavailable')
+        if (agent.tool === 'pi' && (agent.restricted || agent.deviceMode) && !store.receipt(key, source))
+          need(await catalog().supportsRestrictedPi(agent.binary!), 'Pi tool controls unavailable')
         await checkLogin(agent, saved.workMode === 'workers', key)
         return applyConversation(
           ws,
@@ -250,6 +260,7 @@ export async function deviceAction(
   const agent = await catalog().select(a)
   need(source && env, 'Device access denied')
   await checkLogin(agent, mode === 'workers', requestKey(grant, a.requestId))
+  const auto = a.execution === 'auto'
   const binding = conversationBinding(agent, env)
   return applyConversation(
     ws,

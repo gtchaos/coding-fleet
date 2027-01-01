@@ -728,6 +728,8 @@ export function conversations(
           db.prepare('UPDATE conversations SET title=? WHERE id=?').run(opening.name, id)
         }
       } else recipient(db, id, true, remote)
+      // The Host policy may have changed during model discovery or login checks.
+      if (remote && authority?.check) need(permissionFor(db, id, remote) === 'allowed', 'Agent policy changed')
       const input = generateId('input')
       db.prepare(`INSERT INTO conversation_items(id,conversation_id,kind,body,caller,request_id,image_count,remote_source)
         VALUES(?,?,?,?,?,?,?,?)`).run(

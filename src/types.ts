@@ -19,6 +19,8 @@ export type Checks = Record<string, string[]>
 export type Tool = keyof typeof import('./agents/adapters.ts').adapters
 export interface Route {
   restricted?: true
+  // Native policy pinned to the Device conversation across resumes.
+  deviceMode?: 'ask' | 'read' | 'edit' | 'plan' | 'auto'
   tool: Tool | 'native'
   provider: string
   vendor: string

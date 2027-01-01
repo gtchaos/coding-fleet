@@ -30,7 +30,7 @@ export const methods = {
 export const conversationMethods = {
   list: { permission: 'read', fields: ['inbox'] },
   agents: { permission: 'create', fields: ['options'] },
-  createBot: { permission: 'create', fields: ['id', 'name', 'role', 'agent', 'provider', 'textOnly', 'model'] },
+  createBot: { permission: 'create', fields: ['id', 'name', 'role', 'agent', 'provider', 'execution', 'model'] },
   preview: { permission: 'read', fields: ['conversation'] },
   history: { permission: 'read', fields: ['conversation', 'before', 'limit'] },
   attachment: { permission: 'read', fields: ['conversation', 'item', 'marker'] },
@@ -38,7 +38,7 @@ export const conversationMethods = {
   send: { permission: 'chat', fields: ['conversation', 'requestId', 'body', 'attachments'] },
   create: {
     permission: 'create',
-    fields: ['requestId', 'body', 'agent', 'provider', 'textOnly', 'model', 'attachments', 'bot'],
+    fields: ['requestId', 'body', 'agent', 'provider', 'execution', 'model', 'attachments', 'bot'],
   },
   markRead: { permission: 'chat', fields: ['conversation', 'item'] },
   stop: { permission: 'stop', fields: ['conversation', 'attempt'] },

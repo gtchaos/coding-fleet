@@ -68,6 +68,7 @@ globalThis.fleetChats = (() => {
       fleetComposer.sheetTitle(t('Chat details', '对话详情'))
       add(extras, 'strong', bot?.name ?? topic.textContent)
       if (agent) add(extras, 'p', fleetComposer.modelName(agent))
+      if (agent?.execution) add(extras, 'p', fleetComposer.modeLabels[agent.execution])
       if (bot) add(extras, 'p', bot.role)
       if (!fresh) {
         const ids = add(extras, 'details', '')
@@ -88,8 +89,8 @@ globalThis.fleetChats = (() => {
           extras,
           'p',
           t(
-            'Start a new chat to choose another model. This conversation stays here.',
-            '新建对话可选择其他模型，当前对话会保留。',
+            'Start a new chat to change the model or execution mode. This conversation stays here.',
+            '新建对话可切换模型或执行模式，当前对话会保留。',
           ),
         )
         button(extras, t('New chat', '新建对话'), () => select('new'), 'primary')

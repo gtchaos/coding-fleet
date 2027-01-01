@@ -1,3 +1,4 @@
+import { readSettings, type Settings } from '../settings.ts'
 import { deviceBotsTable } from './schema/optional.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import { need, text } from '../../governance/git.ts'
@@ -39,7 +40,7 @@ export function deviceBots(source: RemoteSource): Profile[] {
   )
 }
 
-export function saveDeviceBot(source: RemoteSource, profile: Profile) {
+export function saveDeviceBot(source: RemoteSource, profile: Profile, permitted?: (settings: Settings) => boolean) {
   const { id, role, route, storage } = profile
   requestKey(source, id)
   const name = threadTitle(profile.name)
@@ -59,6 +60,7 @@ export function saveDeviceBot(source: RemoteSource, profile: Profile) {
         'Request changed',
       )
     } else {
+      if (permitted) need(permitted(readSettings(db)), 'Agent policy changed')
       const count = db.prepare('SELECT count(*) AS n FROM device_bots WHERE workspace=? AND device=?').get(...keys)
       need(Number(count?.n) < 100, 'Too many Bots')
       db.prepare('INSERT INTO device_bots(workspace,device,id,name,role,route,storage) VALUES(?,?,?,?,?,?,?)').run(

@@ -206,9 +206,20 @@ Following [Orca’s phone routing table](https://github.com/stablyai/orca/blob/0
 
 Sign in to the native agent on the Host first. Restricted Claude chats use isolated settings. If the phone reports a sign-in issue, check `claude --setting-sources '' auth status` on the Host. Complete sign-in locally with `claude --setting-sources '' auth login` if needed.
 
-For new Conversations and Bots, the model picker lists installed agents and marks those unavailable under the current pairing. Ordinary Self chats use restricted Claude or text-only Pi. Pi needs a provider and model from its native catalog. Fleet disables tools, extensions, MCP, skills, templates, themes, project configuration and context files for text-only Pi, including on resume. Older Pi versions without these controls are unavailable.
+### Select a session mode
 
-Codex and Antigravity (agy) require an explicit Self policy allowing automatic execution and matching Host settings. This grants full OS account access. Antigravity requires a model from `agy models`. Changing the selection never changes a Device grant.
+In a new Conversation or Bot, choose the agent, model and execution mode. Each Bot keeps its selection when its Home opens. Existing Conversations keep their mode on resume. Start a new Conversation to change it. Selecting a mode never changes the Host profile or the Device grant.
+
+| Agent | Ask or limited access | Auto-edit | Auto (YOLO) |
+| --- | --- | --- | --- |
+| Claude Code | Ask uses isolated settings and native permission requests. | Accept edits and keep other native requests interactive. | Bypass native permission prompts. |
+| Codex | Ask opens a read-only sandbox with approvals on request. | Workspace write permits edits and sandboxed commands. | Full access without sandbox prompts. |
+| Antigravity (agy) | Default or Plan with terminal sandboxing. | Accept edits in the native session. | Native Auto and Fleet automatic decisions. |
+| Pi | Text only disables tools. Read only allows read, grep, find and ls. | Add edit and write. | Also enable Bash. |
+
+For ordinary pairing only restricted Claude Ask and Pi text chat are available. The Host must authorize its Self agent policy for Codex, Antigravity and Pi file access. Auto-edit and Auto require both an Auto pairing ceiling and the current Host Auto setting. Workers keep their separate delegation policy. Approval on the phone needs a separate approval grant. Ask follows native requests and can allow routine operations without prompting.
+
+Pi uses a tool allowlist, with extensions, MCP and project configuration disabled in these Device sessions. Its file tools can access files outside the project under the Host account. Pi does not offer per-command approval here. Antigravity must confirm the selected mode before the first prompt.
 
 Look up the original receipt after a lost response. Check **Activity** for outstanding decisions. Items labeled **on host** require review in the host TUI.
 

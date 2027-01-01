@@ -12,12 +12,32 @@ export function supportsImages(agent: Route) {
   return agent.transport !== 'acp' && (agent.tool === 'claude' || agent.tool === 'codex')
 }
 
+export type ChatMode = NonNullable<Route['deviceMode']> | 'text'
+const supported: Partial<Record<Tool, ChatMode[]>> = {
+  claude: ['ask', 'edit', 'auto'],
+  codex: ['ask', 'edit', 'auto'],
+  agy: ['ask', 'plan', 'edit', 'auto'],
+  pi: ['text', 'read', 'edit', 'auto'],
+}
+
+function withMode(base: Route, mode: ChatMode, workers: boolean) {
+  const agent = { ...base }
+  if ((agent.tool === 'agy' || agent.tool === 'pi') && mode === 'auto') agent.deviceMode = mode
+  if (!workers && mode !== 'auto') {
+    if (agent.tool === 'claude' || agent.tool === 'pi') agent.restricted = true
+    if (mode === 'read' || mode === 'edit' || mode === 'plan' || (mode === 'ask' && !agent.restricted))
+      agent.deviceMode = mode
+  }
+  return agent
+}
+
 interface Choice {
   tool: string
   provider?: string
   models: string[]
   requiredModel?: boolean
-  textOnly?: boolean
+  modes: ChatMode[]
+  locked: ChatMode[]
   images: boolean
 }
 
@@ -28,7 +48,7 @@ export function deviceCatalog(
   execution: Execution,
   signal: AbortSignal,
 ) {
-  const restricted = execution.mode === 'self' && !execution.auto
+  const workers = execution.mode === 'workers'
   function read(binary: string, args: string[]) {
     return new Promise<string>((resolve) => {
       execFile(
@@ -52,19 +72,31 @@ export function deviceCatalog(
     return supportsTextOnly(await read(binary, ['--help']))
   }
 
-  function allowed(input: { tool: string; model?: string; provider?: string }) {
-    const agent = hostRoute(input, env)
-    if (restricted) agent.restricted = true
-    need(canSend(source, agent, execution), 'Select an agent that supports this Device policy')
-    return agent
+  function permissions(base: Route) {
+    const candidates: ChatMode[] = supported[base.tool as Tool] ?? []
+    function permitted(mode: ChatMode) {
+      if (workers && mode !== 'ask') return false
+      if ((mode === 'auto' || mode === 'edit') && !execution.auto) return false
+      return canSend(source, withMode(base, mode, workers), { ...execution, auto: mode === 'auto' })
+    }
+    const modes = candidates.filter(permitted)
+    const locked = candidates.filter((mode) => !modes.includes(mode))
+    return { modes, locked }
   }
 
   async function choices(tool: Tool, binary: string, details: boolean) {
     const rows: Choice[] = []
+    if (!supported[tool]) return { rows, reason: 'adapter' }
     if (tool === 'pi' || tool === 'agy') {
-      if (execution.mode !== 'self' || (tool === 'agy' && !execution.auto)) return { rows, reason: 'policy' }
-      if (tool === 'pi' && restricted && !(await supportsRestrictedPi(binary))) return { rows, reason: 'unsupported' }
-      const flags = tool === 'pi' && restricted ? textOnly : []
+      if (
+        workers ||
+        (tool === 'agy' &&
+          (source.policy?.mode !== 'self' ||
+            (source.policy.vendors.length && !source.policy.vendors.includes('google'))))
+      )
+        return { rows, reason: 'policy' }
+      if (tool === 'pi' && !(await supportsRestrictedPi(binary))) return { rows, reason: 'unsupported' }
+      const flags = tool === 'pi' ? textOnly : []
       const output = await read(binary, [...flags, ...adapters[tool].catalog!])
       const catalog = parseCatalog(tool, output)
       const groups = new Map<string, Set<string>>()
@@ -77,26 +109,30 @@ export function deviceCatalog(
       for (const [provider, group] of groups) {
         const models = [...group]
         try {
-          allowed({ tool, provider, model: models[0] })
+          const access = permissions(hostRoute({ tool, provider, model: models[0] }, env))
+          if (!access.modes.length) continue
+          rows.push({
+            tool,
+            ...access,
+            ...(tool === 'pi' ? { provider } : {}),
+            requiredModel: true,
+            models,
+            images: false,
+          })
         } catch {
-          continue
+          // Ignore provider IDs that the host cannot bind.
         }
-        rows.push({
-          tool,
-          ...(tool === 'pi' ? { provider, textOnly: restricted } : {}),
-          requiredModel: true,
-          models,
-          images: false,
-        })
       }
       return { rows, reason: groups.size ? 'policy' : 'models' }
     }
 
     try {
-      const agent = allowed({ tool })
+      const agent = hostRoute({ tool }, env)
+      const access = permissions(agent)
+      if (!access.modes.length) return { rows, reason: 'policy' }
       const hints = details ? adapters[tool].modelHints?.(binary, cwd) : undefined
       const models = (hints ?? []).filter((row) => row.provider === agent.provider).map((row) => row.model)
-      rows.push({ tool, models, images: supportsImages(agent) })
+      rows.push({ tool, ...access, models, images: supportsImages(agent) })
     } catch {
       return { rows, reason: 'policy' }
     }
@@ -112,12 +148,14 @@ export function deviceCatalog(
       return { agents, blocked }
     },
     supportsRestrictedPi,
-    async select(input: { agent: string; model?: string; provider?: string; textOnly?: boolean }) {
+    async select(input: { agent: string; model?: string; provider?: string; execution?: ChatMode }) {
       const { agent: tool, model, provider } = input
       need(typeof tool === 'string' && tool !== 'native', 'Invalid agent')
       need(tool === 'pi' ? typeof provider === 'string' : provider === undefined, 'Invalid provider')
-      need(input.textOnly === (tool === 'pi' ? restricted : undefined), 'Agent policy changed')
-      const agent = allowed({ tool, model, provider })
+      const base = hostRoute({ tool, model, provider }, env)
+      const mode = input.execution === undefined ? (tool === 'pi' ? 'text' : 'ask') : input.execution
+      need(permissions(base).modes.includes(mode), 'Select an agent that supports this Device policy')
+      const agent = withMode(base, mode, workers)
       if (model !== undefined) {
         const { rows } = await choices(tool as Tool, agent.binary!, true)
         need(
