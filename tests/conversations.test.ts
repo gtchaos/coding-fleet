@@ -1,3 +1,4 @@
+import { deviceRegistry, requireCurrentGrant } from '../src/devices/registry.ts'
 import { scope } from '../src/devices/scope.ts'
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
@@ -252,6 +253,8 @@ test('passive automation reports survive delivery failures without repeating a t
   assert.equal(card.from, 'report')
   assert.equal(card.body, '/work untrusted')
   assert.equal(card.reportedFrom, conversation)
+  const device = conversations(ws, 'owner', native, { remoteOnly: true })
+  assert.deepEqual(device.history(target, undefined, 1), [card])
   assert.equal(card.passive, true)
   assert.equal(recovered.firstUnread(target), card.id)
   assert.equal(recovered.claim(target), undefined)
@@ -630,6 +633,14 @@ test('only explicitly reading an incoming item advances the owner across restart
   assert.throws(() => stranger.firstUnread(conversation), /Unknown conversation/)
   assert.throws(() => stranger.markRead(conversation, second), /Unknown conversation/)
   assert.throws(() => chat.markRead(other, second), /Unknown incoming/)
+  const registry = deviceRegistry(ws)
+  const origin = 'https://example.test'
+  const target = { host: registry.initialize(), origin, page: origin, workspace: scope(ws, origin) }
+  const { grant } = registry.issue(target, ['chat'])
+  const authorize = () => requireCurrentGrant(grant)
+  registry.revoke(grant.id)
+  assert.throws(() => late.markRead(conversation, second, authorize), /Access revoked/)
+  assert.equal(chat.firstUnread(conversation), firstReply)
   late.markRead(conversation, firstReply)
   assert.equal(chat.firstUnread(conversation), second)
   chat.markRead(conversation, second)

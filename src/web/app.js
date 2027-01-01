@@ -245,7 +245,15 @@ async function connect(navigation = false) {
         }
         if (!record.startsWith('data: ')) continue
         const frame = JSON.parse(record.slice(6))
-        if (saved && frame.device !== saved.info.id) throw Error('Device changed')
+        if (
+          !saved ||
+          frame.device !== saved.info.id ||
+          !frame.target ||
+          !fleetTarget.matches(saved.info, frame.target)
+        ) {
+          active.abort()
+          return pair(true)
+        }
         data = frame
         fleetInbox.loadDrafts(data.device)
         syncHistory(data.snapshot.current)
@@ -905,7 +913,9 @@ function render({ position } = {}) {
   }
 
   fleetTeam.chatHeader(selected && current ? runs.find((r) => r.id === selected) : undefined, current)
-  project.textContent = tab === 3 ? 'Code' : workspace
+  const paired =
+    data.workspaceName && data.workspaceName !== workspace ? data.workspaceName + ' / ' + workspace : workspace
+  project.textContent = tab === 3 ? 'Code' : paired
   badge.hidden = !needs
   badge.textContent = String(needs)
   // Keep the active file, preview and shell intact while unrelated Runs change.
@@ -1011,6 +1021,7 @@ function render({ position } = {}) {
     const home = add(content, 'div', '', 'workbench')
     const connectionCard = add(home, 'section', '', 'device')
     add(connectionCard, 'strong', 'Connection')
+    add(connectionCard, 'p', 'Paired root · ' + paired)
     add(connectionCard, 'small', location.origin)
     add(connectionCard, 'p', '', 'connection-info')
     showConnection()

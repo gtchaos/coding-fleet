@@ -3,10 +3,11 @@ import { reviewMember } from './project.ts'
 import { isDeepStrictEqual } from 'node:util'
 import { commit, git, gitResult, need } from '../../governance/git.ts'
 import { checks, github } from '../../integrations/github.ts'
-import { devicePermissions } from '../../devices/scope.ts'
+import { requireCurrentGrant } from '../../devices/registry.ts'
+import { deviceGrant } from '../../devices/scope.ts'
 import { read, locked } from '../../store/store.ts'
-import { runDirectory } from '../../store/db/runs/run-store.ts'
-import { binding } from '../../store/db/runs/binding.ts'
+import { deviceRunDirectory } from '../../store/db/runs/run-store.ts'
+import { binding, writeGuard } from '../../store/db/runs/binding.ts'
 import { requireProject, workspace } from '../../store/workspace.ts'
 import type { Fields } from '../../types.ts'
 import { reviewAction } from './follow-pr.ts'
@@ -72,11 +73,14 @@ export function repository(root: string, head: string, base: string | undefined,
 export function remoteCode({ origin, device, revision, ws, input, action }: Fields) {
   const authorize = () => {
     need(!process.env.FLEET_ROLE && isDeepStrictEqual(workspace(ws.root), ws), 'Workspace changed')
-    const grants = devicePermissions(ws, origin, device, revision)
+    const grant = deviceGrant(ws, origin, device, revision)
+    need(grant, 'Access revoked')
+    const grants = grant.allow
     if (!ws.repository || input.member !== undefined) need(grants.includes('projects'), 'Project access required')
     need(grants.includes('code') && (action === 'repository' || grants.includes('publish')), 'Access revoked')
+    return grant
   }
-  authorize()
+  const deviceAccess = authorize()
   if (ws.repository) {
     requireProject(ws)
     need(input.member === undefined, 'Unexpected project member')
@@ -87,10 +91,10 @@ export function remoteCode({ origin, device, revision, ws, input, action }: Fiel
     authorize()
     return input.kind === 'file' ? result : { ...result, workspaceBranch }
   }
-  const dir = runDirectory(ws, input.runId, true)
+  const dir = deviceRunDirectory(ws, input.runId)
   function admission() {
     authorize()
-    need(runDirectory(ws, input.runId, true) === dir, 'Unknown Run')
+    need(deviceRunDirectory(ws, input.runId) === dir, 'Unknown Run')
   }
   const response = binding.run({ dir, id: input.runId }, () => {
     const s = read(dir)
@@ -196,24 +200,28 @@ export function remoteCode({ origin, device, revision, ws, input, action }: Fiel
       return { status: 'merged' }
     }
     need(action === 'publish', 'Unknown action')
-    const result = delivery(dir, 'allow', { base: target.base }, undefined, (grant, current) => {
-      admission()
-      need(
-        !current.follow &&
-          current.autoPublish !== 'merge' &&
-          current.gated === target.audit &&
-          (current.pr?.number ?? null) === target.number,
-        'Target changed',
-      )
-      need(
-        grant.audit === target.audit &&
-          grant.repo === target.repo &&
-          grant.branch === target.branch &&
-          grant.head === target.head &&
-          grant.base === target.base,
-        'Publication changed',
-      )
-    })
+    const result = writeGuard.run(
+      () => requireCurrentGrant(deviceAccess),
+      () =>
+        delivery(dir, 'allow', { base: target.base }, undefined, (grant, current) => {
+          admission()
+          need(
+            !current.follow &&
+              current.autoPublish !== 'merge' &&
+              current.gated === target.audit &&
+              (current.pr?.number ?? null) === target.number,
+            'Target changed',
+          )
+          need(
+            grant.audit === target.audit &&
+              grant.repo === target.repo &&
+              grant.branch === target.branch &&
+              grant.head === target.head &&
+              grant.base === target.base,
+            'Publication changed',
+          )
+        }),
+    )
     return { status: 'allowed' in result && result.allowed ? 'allowed' : 'unknown' }
   })
   if (action === 'repository') admission()

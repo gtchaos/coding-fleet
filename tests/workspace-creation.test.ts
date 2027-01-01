@@ -1,3 +1,4 @@
+import { once } from 'node:events'
 import { workspace } from '../src/store/workspace.ts'
 import { save, selectRuns, lookupLaunch } from '../src/store/store.ts'
 import { generateId } from '../src/store/db/generated-id.ts'
@@ -251,4 +252,198 @@ test('member repositories share Run names and launch keys without sharing access
   launch(other, 'second', 'second')
   assert.deepEqual(selectRuns(other).list, ['second'])
   assert.equal(catalog()!.roots.filter((row) => row.workspace_id === id).length, 2)
+})
+
+async function pairedGateway(t: test.TestContext, ws: ReturnType<typeof workspace>) {
+  const { createServer } = await import('node:net')
+  const { registry } = await import('../src/server/devices.ts')
+  const { gateway } = await import('../src/server/server.ts')
+  const probe = createServer().listen(0, '127.0.0.1')
+  await once(probe, 'listening')
+  const address = probe.address()
+  assert.ok(address && typeof address === 'object')
+  probe.close()
+  await once(probe, 'close')
+  const url = new URL('http://127.0.0.1:' + address.port)
+  const devices = registry(ws, url.origin)
+  const { server } = gateway(ws, url, devices)
+  server.listen(address.port, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => {
+    server.close()
+    server.closeAllConnections()
+  })
+  const token = await devices.exchange(devices.invite(['chat', 'stop', 'code', 'terminal']))
+  assert.ok(token)
+  const grant = devices.grant(devices.identify(token)!)!
+  const call = (path: string, body?: object) =>
+    fetch(url.origin + path, {
+      method: body ? 'POST' : 'GET',
+      headers: { origin: url.origin, authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(10000),
+    })
+  async function frame(path: string) {
+    const response = await call(path)
+    const reader = response.body!.getReader()
+    try {
+      return new TextDecoder().decode((await reader.read()).value)
+    } finally {
+      await reader.cancel()
+    }
+  }
+  return { call, frame, grant }
+}
+
+test('a Web pairing sees its own root across Main, sibling repositories, shared Notes and joint Run references', async (t) => {
+  const { request, preview, web, service, cwd, notes } = setup(t)
+  await createWorkspace(request('storefront'), preview.plan, owner)
+  const { post } = await import('../src/runtime/orchestration/protocol.ts')
+  const { conversations } = await import('../src/store/db/conversations.ts')
+  const { requestKey, sourceOf } = await import('../src/devices/source.ts')
+  const ws = workspace(web)
+  const { call, frame, grant } = await pairedGateway(t, ws)
+  const { terminal } = await import('../src/runtime/terminal/service.ts')
+  const shell = await terminal(cwd, { op: 'create', requestId: crypto.randomUUID() }, { SHELL: '/bin/sh' })
+  assert.equal(shell.status, 'ready')
+  const { terminalId, daemonEpoch } = shell
+  try {
+    assert.deepEqual(await (await call('/terminals')).json(), { status: 'list', items: [] })
+    const attach = await call('/terminals/' + terminalId + '/attach', { daemonEpoch })
+    assert.ok(!attach.ok)
+    const local = await terminal(cwd, { op: 'list' }, {})
+    assert.equal(local.status, 'list')
+    assert.equal(local.items[0].pid, shell.pid)
+  } finally {
+    await terminal(cwd, { op: 'stop', terminalId, daemonEpoch }, {})
+  }
+  function launch(root: string, name: string, joint = false) {
+    const at = workspace(root)
+    fs.mkdirSync(at.home, { recursive: true })
+    const id = generateId('run')
+    const state = emptyRun(at.root, name)
+    state.title = name
+    if (joint) {
+      // Persist a local multi-source task at the paired Git origin.
+      state.root = path.dirname(web)
+      state.project = {
+        parent: at.root,
+        identity: 'folder',
+        branch: 'fleet/' + id + '/project',
+        members: [web, service].map((dir) => ({
+          name: path.basename(dir),
+          base: 'base',
+          checkout: dir,
+          identity: dir,
+          source: dir,
+        })),
+      }
+    }
+    const message = post(state, 'leader', 'user', name + ' reply')
+    save(path.join(at.home, id), state)
+    return { id, message, at }
+  }
+  const visible = launch(web, 'visible')
+  const hidden = [launch(cwd, 'visible'), launch(service, 'api'), launch(notes, 'notes'), launch(web, 'joint', true)]
+  assert.deepEqual(selectRuns(ws).list, ['joint', 'visible'])
+  const store = conversations(ws, 'owner')
+  const requestId = crypto.randomUUID()
+  const receipt = store.send({ body: 'paired chat', request: requestKey(grant, requestId) }, sourceOf(grant))
+  const chat = '/conversations/' + receipt.conversation
+  const original = store.list()[0]
+  for (const { at, id } of hidden.slice(0, 3)) {
+    const sibling = conversations(at, 'owner').send({ request: id, body: 'private chat' })
+    const path = '/conversations/' + sibling.conversation
+    assert.equal((await call(path + '/history')).status, 404)
+    assert.equal((await call(path + '/stop', { attempt: 'attempt' })).status, 404)
+    assert.equal((await call(path + '/read', { item: sibling.input })).status, 404)
+    assert.match(await frame(path + '/events'), /event: unavailable/)
+  }
+  // Simulate retained references independently of admission at creation.
+  transaction((db) => {
+    db.prepare(`INSERT INTO automations(id,conversation_id,instruction,destination)
+        VALUES('rule',?,'run','current')`).run(receipt.conversation)
+    for (const { id, message } of hidden) {
+      db.prepare(
+        "INSERT INTO conversation_items(id,conversation_id,kind,run_id,body,caller,request_id) VALUES(?,?,'work',?,'','owner',?)",
+      ).run('card-' + id, receipt.conversation, id, 'link-' + id)
+      db.prepare(
+        "INSERT INTO conversation_items(id,conversation_id,kind,message_id,body) VALUES(?,?,'question',?,'')",
+      ).run('question-' + id, receipt.conversation, message.id)
+      db.prepare("INSERT INTO conversation_items(id,conversation_id,kind,body) VALUES(?,?,'result','')").run(
+        'result-' + id,
+        receipt.conversation,
+      )
+      db.prepare(
+        "INSERT INTO conversation_results(item_id,run_id,audit_id,body,passive) VALUES(?,?,'audit','private result',0)",
+      ).run('result-' + id, id)
+      db.prepare(`UPDATE runs SET metadata=json_set(metadata,'$.gated','audit',
+        '$.audits',json_array(json_object('id','audit','state','pass'))) WHERE id=?`).run(id)
+      db.prepare(`INSERT INTO conversation_attempts(id,conversation_id,input_id,controller_pid,phase,created_at)
+        VALUES(?,?,?,1,'settled',datetime('now'))`).run('turn-' + id, receipt.conversation, 'question-' + id)
+      db.prepare(`INSERT INTO conversation_items(id,conversation_id,kind,attempt_id,body)
+        VALUES(?,?,'reply',?,'private reply')`).run('reply-' + id, receipt.conversation, 'turn-' + id)
+      db.prepare("INSERT INTO conversation_items(id,conversation_id,kind,body) VALUES(?,?,'report','')").run(
+        'report-' + id,
+        receipt.conversation,
+      )
+      db.prepare("INSERT INTO automation_reports(source_id,automation_id,item_id) VALUES(?,'rule',?)").run(
+        'reply-' + id,
+        'report-' + id,
+      )
+    }
+  })
+  // Even locally, a valid audit cannot queue a prompt in a different root.
+  transaction((db) => {
+    db.prepare(`INSERT INTO conversation_attempts(id,conversation_id,input_id,controller_pid,phase,created_at)
+      VALUES('done',?,?,1,'settled',datetime('now'))`).run(receipt.conversation, receipt.input)
+    db.prepare("UPDATE conversation_items SET attempt_id='done' WHERE id=?").run(receipt.input)
+  })
+  assert.equal(store.claim(receipt.conversation), undefined)
+  const list = await (await call('/conversations')).json()
+  assert.deepEqual(
+    list.map((c: typeof original) => c.conversation),
+    [receipt.conversation],
+  )
+  assert.equal(list[0].unread, undefined)
+  assert.equal(list[0].updatedAt, original.updatedAt)
+  assert.deepEqual(await (await call('/conversations/receipts/' + requestId)).json(), receipt)
+  const history = await (await call(chat + '/history')).json()
+  assert.deepEqual(
+    history.items.map((item: { id: string }) => item.id),
+    [receipt.input],
+  )
+  assert.match(await frame(chat + '/events'), new RegExp(receipt.input))
+  const runs = await (await call('/runs')).json()
+  assert.deepEqual(
+    runs.map((run: { id: string }) => run.id),
+    [visible.id],
+  )
+  assert.equal((await call('/runs/' + visible.id)).status, 200)
+  assert.equal((await call('/history/' + visible.id + '/message/' + visible.message.id)).status, 200)
+  const snapshot = JSON.parse((await frame('/events/' + visible.id)).slice(6))
+  assert.equal(snapshot.workspaceName, 'Checkout')
+  assert.equal(snapshot.target.workspace, grant.workspace)
+  assert.equal(snapshot.snapshot.unavailable, 0)
+  assert.equal(snapshot.snapshot.current.id, visible.id)
+  for (const { id, message } of hidden) {
+    assert.equal((await call('/runs/' + id)).status, 404)
+    assert.equal((await call('/history/' + id + '/message/' + message.id)).status, 404)
+    assert.equal((await call('/actions/receipt', { runId: id, requestId })).status, 422)
+    assert.equal((await call('/actions/stop', { runId: id, name: 'leader', attempt: 'attempt' })).status, 422)
+    const events = await frame('/events/' + id)
+    assert.ok(!events.includes(id))
+    assert.ok(!JSON.stringify(snapshot).includes(id))
+    assert.equal((await call(chat + '/read', { item: 'result-' + id })).status, 409)
+  }
+  // Run deletion clears foreign keys but retains replies and report text.
+  transaction((db) => {
+    db.prepare('UPDATE conversation_items SET message_id=NULL,run_id=NULL WHERE conversation_id=?').run(
+      receipt.conversation,
+    )
+    db.prepare(
+      'DELETE FROM conversation_results WHERE item_id IN (SELECT id FROM conversation_items WHERE conversation_id=?)',
+    ).run(receipt.conversation)
+  })
+  assert.deepEqual((await (await call(chat + '/history')).json()).items, history.items)
 })

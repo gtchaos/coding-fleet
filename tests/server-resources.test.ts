@@ -3,6 +3,10 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
+import { beginCatalogEdit } from '../src/store/db/workspaces/catalog.ts'
+import { discoverWorkspace } from '../src/runtime/workspaces/discovery.ts'
+import { saveWorkspace } from '../src/runtime/workspaces/catalog.ts'
+import { databaseFile } from '../src/store/db/orchestration-connection.ts'
 import { testFolder } from './helpers.ts'
 import { workspace } from '../src/store/workspace.ts'
 import { deviceRegistry } from '../src/devices/registry.ts'
@@ -42,7 +46,7 @@ async function fixture(t: test.TestContext) {
   return { target, ws, repo, call }
 }
 test('HTTP shells share one workspace, isolate receipts and require the exact writer', async (t) => {
-  const { repo, target, call } = await fixture(t)
+  const { repo, target, call, ws } = await fixture(t)
   const a = repo.issue(target, ['terminal'])
   const b = repo.issue(target, ['terminal'])
   const read = repo.issue(target, ['read'])
@@ -81,6 +85,24 @@ test('HTTP shells share one workspace, isolate receipts and require the exact wr
     assert.equal((await (await call(a.token, url + '/input', input)).json()).status, 'accepted')
     assert.equal((await (await call(b.token, url + '/receipt', { ...lease, sequence: 0 })).json()).status, 'unknown')
     assert.equal((await (await call(a.token, url + '/detach', lease)).json()).status, 'detached')
+    assert.equal(fs.existsSync(databaseFile()), false)
+    saveWorkspace(
+      { id: 'local-save', generation: beginCatalogEdit() },
+      discoverWorkspace(ws.root, new Set()),
+      new Set(),
+    )
+    assert.equal(fs.existsSync(databaseFile()), true)
+    const list = await (await call(b.token, path)).json()
+    assert.deepEqual(
+      list.items.find((s: typeof one) => s.terminalId === one.terminalId),
+      {
+        ...epoch,
+        terminalId: one.terminalId,
+        pid: one.pid,
+        state: 'running',
+      },
+    )
+    assert.deepEqual(await create(requestId), one)
     const next = await (await call(b.token, url + '/attach', epoch)).json()
     assert.equal(next.status, 'attached')
     assert.equal((await call(a.token, url + '/input', { ...input, sequence: 1 })).status, 409)

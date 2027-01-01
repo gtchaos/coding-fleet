@@ -152,11 +152,13 @@ export function gateway(
       if (signal.aborted || streams.get(res) !== id) return
       const after = devices.grant(id)
       if (after?.revision !== revision || !permits(after, 'read')) return res.end('event: expired\ndata: {}\n\n')
-      const { current, agents: tools, noHead: missingHead, ...outline } = value as RunObservation
+      const { current, agents: tools, noHead: missingHead, workspaceName, ...outline } = value as RunObservation
       noHead ??= missingHead ?? false
       const { preview, ...detail } = current ?? {}
       const snapshot = {
         workspace: basename(ws.root),
+        workspaceName,
+        target: reference(after),
         folder: !ws.repository,
         noHead,
         previews: after.allow.includes('projects') ? previews : undefined,
@@ -393,7 +395,11 @@ export function gateway(
       const abort = new AbortController()
       res.once('close', () => abort.abort())
       void callRuntime(
-        { method: 'inspect', workspace: ws, args: { op: 'chatHistory', selected, mode, cursor } },
+        {
+          method: 'inspect',
+          workspace: ws,
+          args: { op: 'chatHistory', selected, mode, cursor, approval: { device, origin: origin.origin, revision } },
+        },
         undefined,
         abort.signal,
       )

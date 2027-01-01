@@ -1,3 +1,4 @@
+import { workspaceName } from '../../../../store/db/workspaces/access.ts'
 import { pollCommit } from '../../../../governance/git.ts'
 import { availableRunTools } from './agents.ts'
 import { remoteTargets } from '../../../orchestration/remote.ts'
@@ -210,6 +211,10 @@ export async function observe(
       unavailable++
     }
   }
+  // A team reference is not proof that its owner is visible. An archived
+  // or out-of-scope owner cannot group otherwise independent rooms.
+  const owners = new Set(runs.filter((run) => run.team === run.id).map((run) => run.id))
+  for (const run of runs) if (run.team && !owners.has(run.team)) run.team = undefined
   if (current) {
     const team = runs.find((r) => r.id === selected)?.team
     // Room history is a browser projection only. Never feed it into another agent's mailbox.
@@ -239,5 +244,12 @@ export async function observe(
       Object.assign(current, { peers })
     }
   }
-  return { runs: runs.sort((a, b) => b.updated.localeCompare(a.updated)), current, unavailable, agents, noHead }
+  return {
+    workspaceName: workspaceName(ws),
+    runs: runs.sort((a, b) => b.updated.localeCompare(a.updated)),
+    current,
+    unavailable,
+    agents,
+    noHead,
+  }
 }

@@ -1083,6 +1083,50 @@ test('follow-up rejects a replaced PR head and invalidated local evidence, and r
   assert.ok(!r.calls().some((a) => a.includes('--method')))
 })
 
+test('revoking a phone during a blocked publication grant leaves no permission or wake', async (t) => {
+  const r = fixture(t)
+  r.audit()
+  managed(r)
+  r.call('gate')
+  const { DatabaseSync } = await import('node:sqlite')
+  const { databaseFile } = await import('../src/store/db/orchestration-connection.ts')
+  const { registry } = await import('../src/server/devices.ts')
+  const ws = workspace(r.cwd)
+  const origin = 'https://phone.example'
+  const devices = registry(ws, origin)
+  await devices.exchange(devices.invite(['code', 'publish']))
+  const device = devices.list()[0].id
+  const dir = r.runDir()
+  const request = { device, origin, ws, input: { runId: runId(dir), kind: 'summary' } }
+  const mod = new URL('../src/runtime/orchestration/remote-code.ts', import.meta.url).href
+  const script = `import {remoteCode} from ${JSON.stringify(mod)}
+    const req = JSON.parse(process.argv[1])
+    const {target} = remoteCode({...req, action:'repository'})
+    remoteCode({...req, action:'publish', input:{runId:req.input.runId, target}})`
+  const writer = new DatabaseSync(databaseFile())
+  writer.exec('BEGIN IMMEDIATE')
+  const pending = promisify(execFile)(
+    process.execPath,
+    ['--input-type=module', '-e', script, JSON.stringify(request)],
+    { env: r.env, cwd: r.cwd },
+  )
+  const denied = assert.rejects(pending, /Access revoked/)
+  try {
+    await until(() => fs.existsSync(path.join(dir, 'writing')), 'publication writer', Boolean, 8000)
+    devices.revoke(device)
+  } finally {
+    writer.exec('ROLLBACK')
+    writer.close()
+  }
+  await denied
+  const state = r.history()
+  assert.equal(state.publication, undefined)
+  assert.equal(
+    state.mail.some((item: { type: string }) => item.type === 'publication_allowed'),
+    false,
+  )
+})
+
 test('phone merge rechecks publication grant, commit, independent review and CI on the bound PR', async (t) => {
   const r = fixture(t)
   r.audit()

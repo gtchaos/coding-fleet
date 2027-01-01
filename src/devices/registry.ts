@@ -44,6 +44,13 @@ const digest = /^[0-9a-f]{64}$/
 export function sameTarget(a: Target, b: Target) {
   return a.host === b.host && a.workspace === b.workspace && a.origin === b.origin && a.page === b.page
 }
+// After waiting for SQLite, recheck a previously verified grant without
+// running Git under the database write lock. Rotation invalidates the request.
+export function requireCurrentGrant(ref: GrantRef) {
+  const [current] = deviceRegistry().list({ id: ref.id })
+  need(current && sameTarget(current, ref) && current.revision === ref.revision, 'Access revoked')
+}
+
 export function permits(grant: Pick<Grant, 'allow'>, access: Access) {
   return grant.allow.includes(access) || (access === 'read' && grant.allow.includes('chat'))
 }
