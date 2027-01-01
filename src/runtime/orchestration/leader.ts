@@ -764,7 +764,7 @@ export function leaderPrompt(s: Run, batch: Message[], rules: string, briefed = 
             s.name +
             ', base ' +
             s.base +
-            ' and a dedicated branch. Choose small, standard or complex. Complex requires a design and audit --design before dispatch.'
+            '. Omit branch for a dedicated integration branch unless the user specified one. Choose small, standard or complex. Complex requires a design and audit --design before dispatch.'
         : '',
       'Run dispatch TASK for ready CLI work. Forward fleet brief TASK or fleet brief review for native work and verify receipts. Wait for finish TASK, then audit and gate. An audit or verification reports back like a worker: end the turn after its receipt.',
       'Run Fleet commands separately. Never poll, self-approve, merge, or bypass Fleet via Git or gh.',

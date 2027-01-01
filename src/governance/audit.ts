@@ -21,6 +21,7 @@ import {
   git,
   gitResult,
   planRef,
+  requireDirectBranch,
   commit,
   ancestor,
   inside,
@@ -405,6 +406,7 @@ export function requireDetached(s: Run) {
 export function gate(dir: string, expectedAudit?: string) {
   const s = read(dir)
   requirePlan(s)
+  requireDirectBranch(s.root, s.ref)
   const head = commit(s.root, s.ref),
     a = s.audits.at(-1)
   need(expectedAudit === undefined || expectedAudit === a?.id, 'Audit changed')

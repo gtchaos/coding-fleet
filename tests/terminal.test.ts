@@ -156,7 +156,7 @@ for (const tool of ['codex', 'claude', 'agy', 'gemini', 'pi', 'opencode']) {
 test('read-only CLI lists fleets, requires explicit selection and escapes terminal controls', (t) => {
   const r = repo(t)
   r.init()
-  r.init({ name: 'second', tasks: [task('docs')] })
+  r.init({ name: 'second', branch: undefined, tasks: [task('docs')] })
   assert.deepEqual(
     r
       .call('list')
@@ -923,7 +923,7 @@ test('--resume prefers an exact custom name over a generated short ID', {
 }, async (t) => {
   const r = repo(t)
   r.init({ name: 'run-233d95c3', tasks: [task('generated')] })
-  r.init({ name: '233d95c3', tasks: [task('custom')] })
+  r.init({ name: '233d95c3', branch: undefined, tasks: [task('custom')] })
   for (const [name, worker] of [
     ['233d95c3', 'custom'],
     ['run-233d95c3', 'generated'],
