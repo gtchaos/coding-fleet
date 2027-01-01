@@ -146,7 +146,7 @@ header:has(.live) #search {
   color: var(--amber);
 }
 .chat-editor textarea {
-  min-height: 42px;
+  min-height: 44px;
 }
 .chat-controls .stop {
   margin-top: 10px;
@@ -263,27 +263,77 @@ nav .bots-tab {
   max-width: 660px;
   padding: 10px 14px 16px;
 }
-#quick label,
-:where(#quick) button {
-  border-radius: 30px;
+.search-field,
+:where(#quick) > button {
+  border-radius: 24px;
   background: var(--soft);
   color: var(--muted);
 }
-#quick label {
-  display: flex;
-  align-items: center;
+.search-field {
+  position: relative;
   flex: 1;
   min-width: 0;
-  gap: 7px;
-  padding: 0 12px;
+  height: 44px;
 }
-#lookup {
+.search-field > svg {
+  position: absolute;
+  left: 13px;
+  top: 12px;
+  pointer-events: none;
+}
+.search-field:focus-within {
+  color: var(--accent);
+}
+:root:not([data-touch]) .search-field:has(input:focus-visible) {
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.search-field :is(input, .model-search) {
+  appearance: none;
+  outline: none;
+  box-shadow: none;
+  background: transparent;
+  border: 0;
   width: 100%;
-  min-width: 0;
+  height: 44px;
   font-size: 16px;
+  line-height: 22px;
+  margin: 0;
+  padding: 0 42px 0 40px;
   color: var(--ink);
 }
-:where(#quick) button:where(:not([hidden])) {
+.search-field :is(input, .model-search):placeholder-shown {
+  padding-right: 14px;
+}
+.search-field .clear-search {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: 44px;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  padding: 0;
+  display: grid;
+  place-items: center;
+}
+.clear-search svg {
+  width: 18px;
+  height: 18px;
+  padding: 3px;
+  border-radius: 50%;
+  background: var(--muted);
+  color: var(--soft);
+  stroke-width: 3;
+}
+.search-field input:placeholder-shown + .clear-search {
+  display: none;
+}
+html[data-keyboard] #quick:not([hidden]) ~ nav {
+  display: none;
+}
+html[data-keyboard] #quick:not([hidden]) {
+  padding-block: 8px;
+}
+:where(#quick) > button:where(:not([hidden])) {
   flex: none;
   display: grid;
   place-items: center;
@@ -451,7 +501,7 @@ nav .bots-tab {
   inset: auto 0 0;
   margin-inline: auto;
   max-width: 660px;
-  padding: 16px 20px calc(16px + env(safe-area-inset-bottom));
+  padding: 16px 20px calc(16px + var(--safe-bottom));
   background: var(--surface);
   border-radius: 28px 28px 0 0;
   display: flex;
@@ -483,14 +533,18 @@ main:has(.bot-form) {
   display: flex;
   flex-direction: column;
   padding: calc(12px + env(safe-area-inset-top)) 0 0;
+  overflow: hidden;
 }
 #content:has(.bot-form) {
+  display: flex;
+  flex-direction: column;
   margin-top: auto;
+  min-height: 0;
 }
 .bot-form,
 #dock:has(.draft-heading) {
   position: relative;
-  padding: 12px 16px calc(16px + env(safe-area-inset-bottom));
+  padding: 12px 16px calc(16px + var(--safe-bottom));
   background: var(--surface);
   border-radius: 28px 28px 0 0;
   box-shadow: 0 -4px 28px #1010180a;
@@ -505,12 +559,40 @@ main:has(.bot-form) {
   margin: 0 auto 14px;
   border-radius: 6px;
 }
+.bot-form {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding-inline: 0;
+}
+.bot-form::before {
+  flex: none;
+  margin-bottom: 8px;
+}
+.bot-body {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 16px;
+  scroll-padding-block: 10px;
+}
+.sheet-actions {
+  display: grid;
+  grid-template-columns: 1fr minmax(0, 2fr) 1fr;
+  flex: none;
+  padding: 0 10px 10px;
+}
 .sheet-title {
   text-align: center;
   display: grid;
-  font-size: 18px;
+  line-height: 1.35;
+  font-size: 17px;
+  min-width: 0;
 }
 .sheet-title :where(small) {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 14px;
 }
 .sheet-actions .action,
@@ -522,8 +604,22 @@ main:has(.bot-form) {
   font-size: 16px;
 }
 .sheet-actions .plain {
+  order: -1;
+  justify-self: start;
   color: var(--ink);
   font-weight: 400;
+}
+.sheet-actions .primary {
+  justify-self: end;
+}
+.sheet-actions .primary:disabled {
+  color: var(--muted);
+}
+.bot-form .attention {
+  margin: 8px 16px 0;
+}
+.bot-form .attention:empty {
+  display: none;
 }
 .shuffle {
   display: block;
@@ -558,10 +654,17 @@ main:has(.bot-form) {
   background: var(--soft);
   padding: 0 16px;
 }
+.bot-fields :is(input, textarea):focus {
+  border-color: var(--line);
+  box-shadow: inset 0 -1px var(--accent);
+}
 .bot-fields input,
 .bot-fields textarea {
   width: 100%;
   display: block;
+  appearance: none;
+  margin: 0;
+  border-radius: 0;
   background: transparent;
   font: inherit;
   font-size: 16px;
@@ -575,11 +678,30 @@ main:has(.bot-form) {
   min-height: 104px;
   resize: none;
 }
+html[data-keyboard] .bot-form {
+  padding-block: 8px;
+}
+html[data-keyboard] .bot-form::before,
+html[data-keyboard] .shuffle,
+html[data-keyboard] .sheet-title :where(small) {
+  display: none;
+}
+html[data-keyboard] .sheet-actions {
+  padding-bottom: 4px;
+}
 .bot-model[hidden] {
   display: none;
 }
 .bot-model > span {
   flex: none;
+}
+.bot-model .action:not([hidden]) {
+  flex: 1;
+  justify-content: flex-end;
+  font-weight: 500;
+}
+.bot-model .action:active {
+  background: var(--line);
 }
 .bot-model {
   padding: 5px 0;
@@ -616,8 +738,21 @@ main:has(.bot-form) {
 #dock:has(.draft-heading) .chat-editor {
   background: var(--soft);
 }
+html[data-keyboard] #dock:has(.draft-heading) {
+  padding-block: 8px;
+}
+html[data-keyboard] #dock:has(.draft-heading)::before {
+  display: none;
+}
 .draft-heading + .chat-editor textarea {
-  min-height: clamp(72px, calc(var(--remote-height, 100dvh) - 230px), 180px);
+  min-height: clamp(44px, calc(var(--remote-height, 100dvh) - 210px), 180px);
+  max-height: clamp(44px, calc(var(--remote-height, 100dvh) - 210px), 32dvh);
+}
+html[data-keyboard] .bot-fields textarea {
+  min-height: 78px;
+}
+html[data-keyboard] .bot-model {
+  padding-block: 1px;
 }
 .chat-editor .composer-bar .add-options,
 .chat-editor .composer-bar .recipient {
@@ -627,6 +762,12 @@ main:has(.bot-form) {
 }
 .chat-editor .composer-bar .recipient {
   padding: 0 10px;
+}
+.catalog-progress {
+  margin: 0;
+  padding: 28px 12px;
+  text-align: center;
+  color: var(--muted);
 }
 .chat-editor .composer-bar {
   gap: 8px;
@@ -647,6 +788,21 @@ main:has(.bot-form) {
   font-size: 42px;
   margin: 0 auto 12px;
 }
+html[data-keyboard] main:has(.chat-welcome) {
+  padding-block: 8px;
+}
+html[data-keyboard] .chat-welcome {
+  margin-block: 4px;
+}
+html[data-keyboard] .chat-welcome .bot-face {
+  width: 40px;
+  height: 40px;
+  font-size: 26px;
+  margin-bottom: 6px;
+}
+html[data-keyboard] .chat-welcome strong {
+  font-size: 18px;
+}
 .role-note {
   font-size: 13px;
   color: var(--muted);
@@ -654,6 +810,8 @@ main:has(.bot-form) {
   margin: 6px 0;
 }
 .role-note summary {
+  min-height: 44px;
+  line-height: 44px;
   cursor: pointer;
 }
 .role-note :where(div) {
@@ -677,16 +835,53 @@ main:has(.bot-form) {
 
 #extras:has(.chat-sheet-title) {
   max-width: 100%;
+  padding-top: 0;
   padding-inline: 16px;
   border-radius: 28px 28px 0 0;
-}
-#extras:has(.chat-sheet-title) h2 {
-  font-size: 18px;
-  margin: 0 4px 6px;
 }
 #extras:has(.chat-sheet-title) .plain {
   padding-inline: 6px;
   font-weight: 500;
+}
+#extras .sheet-close {
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  margin-right: -6px;
+  border-radius: 50%;
+  color: var(--muted);
+}
+#extras .sheet-back {
+  display: grid;
+  place-items: center;
+  height: 44px;
+  width: 44px;
+  margin-left: -10px;
+  border-radius: 50%;
+}
+.sheet-back svg {
+  height: 22px;
+  width: 22px;
+}
+.sheet-close svg {
+  width: 28px;
+  height: 28px;
+  padding: 5px;
+  border-radius: 50%;
+  background: var(--soft);
+  stroke-width: 2.2;
+}
+#extras .chat-sheet-title {
+  padding: 10px 0 4px;
+  gap: 6px;
+  font-size: 18px;
+  margin: 0 4px 6px;
+  outline: none;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surface);
 }
 .agent-choices .tool-row {
   gap: 12px;
@@ -712,10 +907,22 @@ main:has(.bot-form) {
   margin-left: auto;
   color: var(--accent);
 }
-.model-search {
-  margin-block: 10px;
-  width: 100%;
-  font-size: 16px;
+#extras[open]:has(.model-search) {
+  display: flex;
+  flex-direction: column;
+  height: 80dvh;
+}
+#extras .search-field {
+  flex: none;
+  margin: 4px 0 10px;
+}
+#extras .search-field + .agent-choices {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+#extras .chat-detail-actions .action {
+  border-radius: 22px;
+  font-size: 15px;
 }
 .execution-mode:not([hidden]) {
   display: inline-flex;
@@ -723,6 +930,8 @@ main:has(.bot-form) {
   flex: none;
   min-height: 44px;
   gap: 3px;
+  min-width: 44px;
+  justify-content: center;
   padding: 0 10px;
   border-radius: 24px;
   background: var(--lavender);

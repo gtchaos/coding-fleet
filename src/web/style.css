@@ -1,5 +1,6 @@
 :root {
   color-scheme: light dark;
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
   --bg: light-dark(#f9f8f7, #111317);
   --surface: light-dark(#fff, #191b21);
   --ink: light-dark(#17181d, #f1f1f3);
@@ -18,12 +19,14 @@
 }
 html {
   overflow: hidden;
+  background: var(--bg);
+  -webkit-text-size-adjust: 100%;
 }
 body {
-  position: relative;
+  position: fixed;
+  inset: 0;
   display: flex;
   flex-direction: column;
-  height: 100dvh;
   overflow: hidden;
   margin: 0;
   background: var(--bg);
@@ -36,6 +39,20 @@ body {
     sans-serif;
   overflow-wrap: anywhere;
 }
+html[data-keyboard] {
+  --safe-bottom: 0px;
+}
+html[data-keyboard] body {
+  top: var(--remote-top);
+  bottom: auto;
+  height: var(--remote-height);
+}
+:where(input, textarea, select) {
+  caret-color: var(--accent);
+}
+:where(button, summary, input, textarea, select) {
+  -webkit-tap-highlight-color: transparent;
+}
 button,
 input {
   font: inherit;
@@ -46,16 +63,32 @@ input {
   padding: 0;
 }
 button {
+  appearance: none;
   touch-action: manipulation;
   cursor: pointer;
   transition: background 120ms;
 }
-button:where(:active) {
+button:where(:active:enabled) {
   background: var(--soft);
+  filter: brightness(0.9);
+}
+button:where(:disabled) {
+  cursor: default;
 }
 :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
+}
+:root[data-touch] :is(button, summary, a):focus-visible {
+  outline: none;
+}
+:is(input:not([type="checkbox"], [type="radio"]), textarea):focus {
+  outline: none;
+  border-color: var(--accent);
+}
+:is(input, textarea)::placeholder {
+  color: var(--muted);
+  opacity: 1;
 }
 svg {
   width: 20px;
@@ -239,7 +272,7 @@ nav {
   flex: none;
   width: 100%;
   border-top: 1px solid var(--line);
-  padding: 6px 0 calc(6px + env(safe-area-inset-bottom));
+  padding: 6px 0 calc(6px + var(--safe-bottom));
 }
 nav:not([hidden]) {
   display: flex;
@@ -530,6 +563,12 @@ form {
   max-width: 360px;
   margin: 9vh auto;
 }
+html[data-keyboard] form {
+  margin: 0 auto;
+}
+html[data-keyboard] form :is(img, #pair-hint, details) {
+  display: none;
+}
 form summary,
 .host-settings summary {
   color: var(--accent);
@@ -545,6 +584,10 @@ body:has(form:not([hidden])) header {
 }
 form h1 {
   margin: 20px 0 10px;
+}
+:where(html[data-keyboard]) form h1 {
+  font-size: 20px;
+  margin: 0;
 }
 form label {
   display: block;
@@ -655,15 +698,17 @@ aside .action {
 }
 dialog {
   width: min(100%, 500px);
-  bottom: 0;
+  max-width: 100%;
+  bottom: var(--keyboard-bottom, 0px);
   top: auto;
   margin: 0 auto;
   border: none;
   border-radius: 22px 22px 0 0;
   color: var(--ink);
   background: var(--surface);
-  padding: 22px 20px calc(24px + env(safe-area-inset-bottom));
-  max-height: 85dvh;
+  padding: 22px 20px calc(24px + var(--safe-bottom));
+  max-height: min(85dvh, calc(var(--remote-height, 100dvh) - 12px));
+  overscroll-behavior: contain;
 }
 dialog::backdrop {
   background: #11131766;
@@ -693,7 +738,7 @@ dialog textarea {
 }
 #notice {
   position: absolute;
-  bottom: calc(92px + env(safe-area-inset-bottom));
+  bottom: calc(92px + var(--safe-bottom));
   left: 50%;
   transform: translateX(-50%);
   border-radius: 12px;
@@ -748,12 +793,7 @@ dialog textarea {
   max-width: 660px;
   margin: 0 auto;
   background: var(--bg);
-  padding: 8px 14px calc(10px + env(safe-area-inset-bottom));
-}
-body:has(#dock:not([hidden])) {
-  position: fixed;
-  inset: var(--remote-top, 0px) 0 auto;
-  height: var(--remote-height, 100dvh);
+  padding: 8px 14px calc(10px + var(--safe-bottom));
 }
 body:has(#dock:not([hidden])) #notice {
   bottom: calc(var(--dock-height, 158px) + 8px);
@@ -783,7 +823,7 @@ body:has(#dock:not([hidden])) #notice {
   background: var(--surface);
   box-shadow: 0 3px 16px #1310290d;
 }
-.composer:focus-within {
+.composer:has(textarea:focus, input:focus) {
   border-color: var(--accent);
 }
 .composer textarea,
@@ -1349,7 +1389,7 @@ section.device .action {
   height: 100dvh;
   max-height: 100%;
   max-width: 100%;
-  padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
+  padding: env(safe-area-inset-top) 0 var(--safe-bottom);
   border-radius: 0;
 }
 #preview[open] {

@@ -21,7 +21,7 @@ import type { LiveStreamState, PermissionAnswer } from '../agent-session/live-st
 export type DeviceAction =
   | { op: 'preview'; conversation: string }
   | { op: 'list'; inbox?: boolean }
-  | { op: 'agents'; options?: boolean }
+  | { op: 'agents'; options?: boolean | 'tools'; tool?: string }
   | {
       op: 'createBot'
       id: string
@@ -140,7 +140,9 @@ export async function deviceAction(
     }
   }
   if (a.op === 'agents') {
-    const { agents, blocked } = await catalog().list(!!a.options)
+    if (a.options === 'tools') return { value: catalog().tools() }
+    const { agents, blocked } = await catalog().list(!!a.options, a.tool)
+    if (a.tool) return { value: { agents, blocked } }
     if (!a.options) return { value: [...new Set(agents.map((row) => row.tool))] }
     return { value: { agents, blocked, bots: bots() } }
   }
@@ -214,7 +216,8 @@ export async function deviceAction(
         }
       }
       case 'markRead':
-        return { value: store.markRead(conversation, a.item, () => requireCurrentGrant(grant)) }
+        store.markRead(conversation, a.item, () => requireCurrentGrant(grant))
+        return { value: true }
       case 'stop':
         if (!store.visibleTurn(conversation, a.attempt)) return { value: false }
         return { value: control.stop(conversation, a.attempt) }

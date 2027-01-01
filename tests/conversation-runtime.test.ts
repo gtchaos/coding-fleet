@@ -2090,7 +2090,12 @@ test('Device model selection follows the explicit Self policy and cannot upgrade
   for (const flag of ['--tools','--list-models','--session-id','--no-tools','--no-extensions','--no-mcp','--no-skills','--no-prompt-templates','--no-themes','--no-context-files','--no-approve']) console.log(flag+'  help')
   } else console.log('provider model context\\nopenai first 10\\nother second 20')`,
   )
-  r.stub('agy', "console.log('gemini-test\\tGemini Test')")
+  const probe = path.join(r.tmp, 'agy-queried')
+  r.stub(
+    'agy',
+    `require('node:fs').writeFileSync(${JSON.stringify(probe)}, 'yes')
+  console.log('gemini-test\\tGemini Test')`,
+  )
   const catalog = deviceCatalog(
     ws.root,
     r.env,
@@ -2098,7 +2103,15 @@ test('Device model selection follows the explicit Self policy and cannot upgrade
     { mode: 'self', settings: { chatPermissions: 'auto' } },
     new AbortController().signal,
   )
+  assert.ok(catalog.tools().find((entry) => entry.tool === 'agy')?.installed)
+  const codexOnly = await catalog.list(true, 'codex')
+  assert.deepEqual(
+    codexOnly.agents.map((agent) => agent.tool),
+    ['codex'],
+  )
+  assert.equal(fs.existsSync(probe), false)
   const { agents, blocked } = await catalog.list(true)
+  assert.equal(fs.existsSync(probe), true)
   assert.deepEqual(
     agents.map((row) => [row.tool, row.models]),
     [

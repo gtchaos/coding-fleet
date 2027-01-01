@@ -1183,6 +1183,15 @@ test('Server cutover separates status, renews the same Device and reattaches sur
     console.log(JSON.stringify({type:'message_end',message:{role:'assistant',provider:args[args.indexOf('--provider')+1],
       model:args[args.indexOf('--model')+1],stopReason:'stop',content:[{type:'text',text:old?'Continued':'First'}]}}))`,
   )
+  assert.equal((await call(status, '/conversations/tools')).status, 403)
+  assert.equal((await call(status, '/conversations/options/claude')).status, 403)
+  assert.equal((await call(limited, '/conversations/options/unknown')).status, 400)
+  assert.deepEqual(
+    await value(limited, '/conversations/tools'),
+    ['codex', 'claude', 'pi', 'agy'].map((tool) => ({ tool, installed: true })),
+  )
+  const single = await value(limited, '/conversations/options/claude')
+  assert.deepEqual(single, { agents: options.agents, blocked: [] })
   const catalog = await value(limited, '/conversations/options')
   assert.deepEqual(catalog.blocked, [])
   assert.deepEqual(await value(limited, '/conversations/agents'), ['codex', 'claude', 'agy', 'pi'])
@@ -1252,6 +1261,10 @@ test('Server cutover separates status, renews the same Device and reattaches sur
   const b = await value(token, '/terminals', { requestId: randomUUID() })
   assert.notEqual(a.pid, b.pid)
   const first = '/conversations/' + receipt.conversation
+  const unread = (await value(limited, path)).unread
+  assert.ok(unread)
+  assert.equal(await value(limited, first + '/read', { item: unread }), true)
+  assert.equal((await value(limited, path)).unread, undefined)
   const sibling =
     '/conversations/' +
     (await value(limited, '/conversations', { requestId: randomUUID(), agent: 'claude', body: 'hold the turn' }))

@@ -30,7 +30,7 @@ globalThis.fleetChats = (() => {
       scrim.scrollTop = offset
       scrim.onclick = () => history.back()
       const loading = add(content, 'div', '', 'sheet-loading')
-      add(loading, 'span', t('Loading models…', '加载模型中…')).setAttribute('role', 'status')
+      add(loading, 'span', t('Opening…', '正在打开…')).setAttribute('role', 'status')
       button(loading, t('Cancel', '取消'), () => history.back(), 'plain')
     }
   }
@@ -89,8 +89,12 @@ globalThis.fleetChats = (() => {
     function details() {
       fleetComposer.sheetTitle(t('Chat details', '对话详情'))
       add(extras, 'strong', bot?.name ?? topic.textContent)
-      if (agent) add(extras, 'p', fleetComposer.modelName(agent))
-      if (agent?.execution) add(extras, 'p', fleetComposer.modeLabels[agent.execution])
+      if (agent) {
+        const mode = fleetComposer.modeLabels[agent.execution]
+        add(extras, 'p', [fleetComposer.modelName(agent), mode].filter(Boolean).join(' · '))
+      }
+      const actions = document.createElement('div')
+      actions.className = 'actions chat-detail-actions'
       if (bot) add(extras, 'p', bot.role)
       if (!fresh) {
         const ids = add(extras, 'details', '')
@@ -101,7 +105,7 @@ globalThis.fleetChats = (() => {
           (item) => ['agent', 'report', 'result'].includes(item.from) || (item.from === 'leader' && item.question),
         )
         if (unread && seen && allow.includes('chat'))
-          button(extras, t('Mark read', '标为已读'), () => {
+          button(actions, t('Mark read', '标为已读'), () => {
             extras.close()
             command('read', { item: seen.id })
           })
@@ -115,8 +119,9 @@ globalThis.fleetChats = (() => {
             '更换模型或模式需新建对话，原对话会保留。',
           ),
         )
-        button(extras, t('New chat', '新建对话'), () => select('new'), 'primary')
+        button(actions, t('New chat', '新建对话'), () => select('new'), 'primary')
       }
+      if (actions.children.length) extras.append(actions)
       extras.showModal()
     }
     function menu() {
@@ -128,8 +133,7 @@ globalThis.fleetChats = (() => {
       icon(roster, 'more')
     }
     if (fresh) {
-      // Let the user type while the native tools enumerate their models.
-      // Pending receipts and Bot homes must resolve their original route first.
+      // Pending receipts and Bot homes resolve their original route without a model lookup.
       const pending = JSON.parse(localStorage.getItem(draftKey) || '{}').requestId
       if (id.startsWith('bot-')) {
         // A Bot already has a pinned model. Opening it needs no CLI discovery.
@@ -145,19 +149,11 @@ globalThis.fleetChats = (() => {
         fleetComposer.open({ ...editor, bot, agent, details })
         return
       }
-      let populate
-      if (allow.includes('create') && !pending) {
-        if (id === 'create-bot') {
-          topic.textContent = 'Bots'
-          populate = fleetComposer.createBot(info, active, select)
-        } else populate = fleetComposer.open({ ...editor, loading: true })
+      if (pending) {
+        fleetComposer.open(editor)
+        return
       }
-      const { agents, blocked = [] } = allow.includes('create')
-        ? await fleetResource(prefix + '/options', undefined, signal)
-        : { agents: [] }
-      if (!active()) return
-      if (populate) return populate(agents, blocked)
-      if (!agents.length && !pending) {
+      if (!allow.includes('create')) {
         content.replaceChildren()
         welcome(
           content,
@@ -166,7 +162,10 @@ globalThis.fleetChats = (() => {
         )
         return
       }
-      fleetComposer.open({ ...editor, agents, blocked })
+      if (id === 'create-bot') {
+        topic.textContent = 'Bots'
+        fleetComposer.createBot(info, active, select)
+      } else fleetComposer.open(editor)
       return
     }
     menu()

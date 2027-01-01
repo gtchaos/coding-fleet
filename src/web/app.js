@@ -336,6 +336,7 @@ const icons = {
   bots: 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M9 11v2m6-2v2',
   refine: 'M3 6h18M6 12h12M10 18h4',
   plus: 'M5 12h14M12 5v14',
+  close: 'M6 6l12 12M18 6 6 18',
   photo:
     'M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM3 17l6-6 4 4 3-3 5 5M16 7a1.5 1.5 0 1 0 0 3 1.5 1.5 0 1 0 0-3',
   more: 'M4 11a1 1 0 1 0 0 2 1 1 0 1 0 0-2 M12 11a1 1 0 1 0 0 2 1 1 0 1 0 0-2 M20 11a1 1 0 1 0 0 2 1 1 0 1 0 0-2',
@@ -409,9 +410,42 @@ function openTool(page, runId = '') {
 }
 const quick = document.querySelector('#quick')
 const lookup = document.querySelector('#lookup')
+function searchField(box, input) {
+  input.type = 'text'
+  input.setAttribute('role', 'searchbox')
+  input.enterKeyHint = 'search'
+  input.autocomplete = 'off'
+  input.autocapitalize = 'none'
+  input.spellcheck = false
+  icon(box, 'search')
+  function reset() {
+    input.value = ''
+    input.oninput?.()
+  }
+  const clear = button(
+    box,
+    '',
+    () => {
+      reset()
+      input.focus({ preventScroll: true })
+    },
+    'clear-search',
+  )
+  clear.setAttribute('aria-label', fleetLabel('Clear search', '清空搜索'))
+  clear.onpointerdown = (event) => event.preventDefault()
+  icon(clear, 'close')
+  input.onkeydown = (event) => {
+    if (event.isComposing) return
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      reset()
+    }
+    if (event.key === 'Enter' || event.key === 'Escape') input.blur()
+  }
+}
+searchField(document.querySelector('#quick .search-field'), lookup)
 const startChat = document.querySelector('#start')
 const narrow = document.querySelector('#narrow')
-icon(document.querySelector('#quick label'), 'search')
 icon(narrow, 'refine')
 icon(startChat, 'plus')
 const pages = [0, 1, 2, 7, 8]
@@ -1443,10 +1477,33 @@ function syncDock(current) {
 new ResizeObserver(() => {
   document.documentElement.style.setProperty('--dock-height', dock.offsetHeight + 'px')
 }).observe(dock)
+// A tap may inherit focus-visible when a dialog opens from a text field.
+document.addEventListener(
+  'pointerdown',
+  (event) => {
+    document.documentElement.toggleAttribute('data-touch', event.pointerType === 'touch')
+  },
+  true,
+)
+document.addEventListener(
+  'keydown',
+  (event) => {
+    if (event.key === 'Tab' || event.key.startsWith('Arrow')) document.documentElement.removeAttribute('data-touch')
+  },
+  true,
+)
 // Safari can pan the visual viewport independently of resizing it.
 const viewport = window.visualViewport
 function fitKeyboard() {
-  const style = document.documentElement.style
+  const root = document.documentElement
+  const style = root.style
+  // A collapsed browser toolbar also changes the viewport. Only compact
+  // the controls when a keyboard-sized part of the screen is obscured.
+  const obscured = window.innerHeight - viewport.height
+  const keyboard = viewport.scale === 1 && obscured > 120
+  root.toggleAttribute('data-keyboard', keyboard)
+  if (keyboard) style.setProperty('--keyboard-bottom', Math.max(0, obscured - viewport.offsetTop) + 'px')
+  else style.removeProperty('--keyboard-bottom')
   if (viewport.scale === 1) {
     style.setProperty('--remote-top', viewport.offsetTop + 'px')
     style.setProperty('--remote-height', viewport.height + 'px')
@@ -1456,6 +1513,8 @@ function fitKeyboard() {
   }
 }
 if (viewport) {
+  window.addEventListener('resize', fitKeyboard)
+  window.addEventListener('pageshow', fitKeyboard)
   viewport.addEventListener('resize', fitKeyboard)
   viewport.addEventListener('scroll', fitKeyboard)
   fitKeyboard()

@@ -14,10 +14,10 @@ export function supportsImages(agent: Route) {
 
 export type ChatMode = NonNullable<Route['deviceMode']> | 'text'
 const supported: Partial<Record<Tool, ChatMode[]>> = {
-  claude: ['ask', 'edit', 'auto'],
   codex: ['ask', 'edit', 'auto'],
-  agy: ['ask', 'plan', 'edit', 'auto'],
+  claude: ['ask', 'edit', 'auto'],
   pi: ['text', 'read', 'edit', 'auto'],
+  agy: ['ask', 'plan', 'edit', 'auto'],
 }
 
 interface Choice {
@@ -143,8 +143,15 @@ export function deviceCatalog(
   }
 
   return {
-    async list(details: boolean) {
-      const found = Object.entries(discover(env))
+    tools() {
+      // Never start a CLI to draw the picker. Availability, models and
+      // execution modes are resolved together when a tool is selected.
+      const installed = discover(env)
+      return Object.keys(supported).map((tool) => ({ tool, installed: Object.hasOwn(installed, tool) }))
+    },
+    async list(details: boolean, selected?: string) {
+      need(selected === undefined || Object.hasOwn(supported, selected), 'Invalid agent')
+      const found = Object.entries(discover(env)).filter(([tool]) => selected === undefined || tool === selected)
       const results = await Promise.all(found.map(([tool, binary]) => choices(tool as Tool, binary, details)))
       const agents = results.flatMap(({ rows }) => rows)
       const blocked = results.flatMap(({ rows, reason }, i) => (rows.length ? [] : [{ tool: found[i][0], reason }]))

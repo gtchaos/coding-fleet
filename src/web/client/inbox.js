@@ -104,6 +104,11 @@ globalThis.fleetIndex = (() => {
               tile.onclick = () => select(bot.home ?? 'bot-' + bot.id)
             }
           }
+          if (query) {
+            for (const item of results) row(parent, item, byHome.get(item.conversation))
+            if (!available.length && !results.length) add(parent, 'p', t('No matches', '没有匹配的结果'), 'index-empty')
+            return
+          }
           for (const [states, title] of [
             [['uncertain', 'paused', 'mismatch'], t('Needs attention', '需要处理')],
             [['running', 'queued'], t('In progress', '工作中')],
@@ -114,13 +119,11 @@ globalThis.fleetIndex = (() => {
               for (const item of items) row(parent, item, byHome.get(item.conversation))
             }
           }
-          if (!query) {
-            add(parent, 'h2', t('Computer', '电脑'))
-            const host = add(parent, 'button', '', 'host-row')
-            add(host, 'span', workspace)
-            add(host, 'small', t('Connection details', '连接详情'))
-            host.onclick = () => openTool(5)
-          }
+          add(parent, 'h2', t('Computer', '电脑'))
+          const host = add(parent, 'button', '', 'host-row')
+          add(host, 'span', workspace)
+          add(host, 'small', t('Connection details', '连接详情'))
+          host.onclick = () => openTool(5)
         } else if (activity) {
           for (const item of results) row(parent, item, byHome.get(item.conversation))
         } else {

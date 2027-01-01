@@ -29,7 +29,7 @@ export const methods = {
 // cannot carry a second target, a catalog edit or a native policy override.
 export const conversationMethods = {
   list: { permission: 'read', fields: ['inbox'] },
-  agents: { permission: 'create', fields: ['options'] },
+  agents: { permission: 'create', fields: ['options', 'tool'] },
   createBot: { permission: 'create', fields: ['id', 'name', 'role', 'agent', 'provider', 'execution', 'model'] },
   preview: { permission: 'read', fields: ['conversation'] },
   history: { permission: 'read', fields: ['conversation', 'before', 'limit'] },

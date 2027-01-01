@@ -116,15 +116,20 @@ function remotePage(
   const styles = new Map<string, string>()
   const observers = new Map<Element, () => void>()
   const viewport = Object.assign(new EventTarget(), { height: 844, offsetTop: 0, scale: 1 })
+  const attributes = new Set<string>()
   const document = Object.assign(new EventTarget(), {
     hidden: false,
-    documentElement: { style: { setProperty: styles.set.bind(styles), removeProperty: styles.delete.bind(styles) } },
+    documentElement: {
+      style: { setProperty: styles.set.bind(styles), removeProperty: styles.delete.bind(styles) },
+      toggleAttribute: (name: string, on: boolean) => (on ? attributes.add(name) : attributes.delete(name)),
+      removeAttribute: (name: string) => attributes.delete(name),
+    },
     querySelector: element,
     createElement: (tag: string) => new Element(tag),
     createTextNode: (textContent: string) => Object.assign(new Element(), { textContent }),
     createElementNS: () => new Element(),
   })
-  const window = Object.assign(new EventTarget(), { visualViewport: viewport })
+  const window = Object.assign(new EventTarget(), { visualViewport: viewport, innerHeight: 844 })
   const navigator = { onLine: true }
   const requests: {
     url: string
@@ -388,6 +393,7 @@ function remotePage(
     stream,
     location,
     viewport,
+    attributes,
     window,
     storage,
     styles,
@@ -396,16 +402,26 @@ function remotePage(
 }
 
 test('Remote follows keyboard panning and keeps only a bottom-pinned conversation at the latest reply', (t) => {
-  const { element, viewport, styles, observers } = remotePage(t)
+  const { client, element, viewport, attributes, styles, observers } = remotePage(t)
+  client.document.dispatchEvent(Object.assign(new Event('pointerdown'), { pointerType: 'touch' }))
+  assert.ok(attributes.has('data-touch'))
+  client.document.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Tab' }))
+  assert.ok(!attributes.has('data-touch'))
+  viewport.height = 760
+  viewport.dispatchEvent(new Event('resize'))
+  assert.ok(!attributes.has('data-keyboard'))
   const main = element('main')
   element('#dock').hidden = false
   main.scrollTop = main.scrollHeight - main.clientHeight
   viewport.height = 472
   viewport.dispatchEvent(new Event('resize'))
+  assert.ok(attributes.has('data-keyboard'))
+  assert.equal(styles.get('--keyboard-bottom'), '372px')
   viewport.offsetTop = 188
   viewport.dispatchEvent(new Event('scroll'))
   assert.equal(styles.get('--remote-height'), '472px')
   assert.equal(styles.get('--remote-top'), '188px')
+  assert.equal(styles.get('--keyboard-bottom'), '184px')
   main.clientHeight = 200
   observers.get(main)!()
   assert.equal(main.scrollTop, main.scrollHeight)
@@ -418,6 +434,14 @@ test('Remote follows keyboard panning and keeps only a bottom-pinned conversatio
   viewport.dispatchEvent(new Event('resize'))
   assert.ok(!styles.has('--remote-height'))
   assert.ok(!styles.has('--remote-top'))
+  assert.ok(!attributes.has('data-keyboard'))
+  assert.ok(!styles.has('--keyboard-bottom'))
+  viewport.scale = 1
+  viewport.height = 844
+  viewport.offsetTop = 0
+  viewport.dispatchEvent(new Event('resize'))
+  assert.ok(!attributes.has('data-keyboard'))
+  assert.equal(styles.get('--remote-height'), '844px')
 })
 
 test('Web shows the paired root and clears a stream from a different target on the same origin', async (t) => {
@@ -1680,6 +1704,32 @@ test('Code hides non-reviewable chats, redundant selectors and empty local patch
   assert.equal(JSON.parse(refreshed.body!).runId, 'another')
 })
 
+test('Mobile search filters completed chats, shows empty results and clears without leaving the tab', async (t) => {
+  const page = remotePage(t, '', new Map(), ['conversations'])
+  const { element, requests } = page
+  page.stream(0)('Test', undefined, ['chat', 'create'])
+  await setImmediate()
+  element('nav').querySelector('.feed-tab')!.click()
+  const inbox = requests.findLast((r) => r.url === '/conversations/inbox')!
+  inbox.reply(
+    Response.json({
+      bots: [],
+      chats: [{ conversation: 'c', state: 'idle', title: 'Find report', agent: { tool: 'claude' } }],
+    }),
+  )
+  await setImmediate()
+  const field = element('#lookup')
+  field.value = 'report'
+  field.oninput!()
+  assert.match(element('#content').text, /Find report/)
+  field.value = 'unknown'
+  field.oninput!()
+  assert.match(element('#content').text, /No matches/)
+  element('#quick .search-field').querySelector('.clear-search')!.click()
+  assert.equal(field.value, '')
+  assert.match(element('#content').text, /Connection details/)
+})
+
 test('Web opens a local draft, recovers a lost first receipt and reconnects to the exact Conversation', async (t) => {
   const storage = new Map<string, string>()
   const info = {
@@ -1690,6 +1740,7 @@ test('Web opens a local draft, recovers a lost first receipt and reconnects to t
     page: 'https://dev.example.ts.net',
     id: 'phone',
     allow: ['chat', 'create', 'stop', 'approval'],
+    uploads: { count: 6, bytes: 8388608 },
     features: ['conversations'],
   }
   const fresh = () => remotePage(t, '', storage, info.features)
@@ -1725,8 +1776,14 @@ test('Web opens a local draft, recovers a lost first receipt and reconnects to t
   typing.value = 'typing while loading'
   typing.oninput!()
   assert.ok(first.element('#dock').querySelector('.primary')!.disabled)
-  await respond(first, '/conversations/options', options)
+  const plus = first.element('#dock').querySelector('.add-options')!
+  assert.ok(first.requests.every((request) => !request.url.includes('/options')))
+  assert.ok(!plus.disabled && !plus.hidden)
   const editor = first.element('#dock')
+  plus.click()
+  const upload = editor.querySelector('input')!
+  Object.assign(upload, { files: [new File(['test'], 'test.png', { type: 'image/png' })] })
+  upload.onchange!()
   assert.equal(editor.querySelector('textarea'), typing)
   assert.equal(typing.value, 'typing while loading')
   assert.equal(first.element('#content').querySelector('.sheet-context')!.attributes.get('aria-hidden'), 'true')
@@ -1737,17 +1794,39 @@ test('Web opens a local draft, recovers a lost first receipt and reconnects to t
       .element('#extras')
       .find((el) => el.tag === 'button' && el.text.includes(label))!
       .click()
+  await respond(
+    first,
+    '/conversations/tools',
+    ['claude', 'pi', 'agy'].map((tool) => ({ tool, installed: true })),
+  )
+  assert.ok(first.requests.every((request) => !request.url.includes('/options')))
+  selectModel('Antigravity')
+  const slow = first.requests.at(-1)!
+  assert.equal(slow.url, '/conversations/options/agy')
+  await first.element('#extras').querySelector('.sheet-back')!.click()
   selectModel('Pi')
+  await respond(first, '/conversations/options/pi', { agents: [options.agents[1]] })
   selectModel('sample')
   assert.match(editor.querySelector('.recipient')!.attributes.get('aria-label')!, /Pi · chat · sample/)
   assert.ok(editor.querySelector('.add-options')!.hidden)
-  editor.querySelector('.recipient')!.click()
+  assert.match(editor.text, /Remove photos/)
+  assert.ok(editor.querySelector('.primary')!.disabled)
+  click(editor, '×')
+  assert.doesNotMatch(editor.text, /Remove photos/)
+  assert.ok(!editor.querySelector('.primary')!.disabled)
+  await editor.querySelector('.recipient')!.click()
   selectModel('Claude Code')
+  await respond(first, '/conversations/options/claude', { agents: [options.agents[0]] })
   selectModel('Sonnet')
   const modeButton = editor.querySelector('.execution-mode')!
   assert.equal(modeButton.text.trim(), 'Ask')
-  modeButton.click()
+  await modeButton.click()
   selectModel('Auto-edit')
+  slow.reply(Response.json({ agents: [{ tool: 'agy', requiredModel: true, models: ['gemini'], modes: ['ask'] }] }))
+  await setImmediate()
+  assert.ok(!first.element('#extras').open)
+  assert.equal(typing.value, 'typing while loading')
+  assert.equal(first.requests.filter((r) => r.url === '/conversations/tools').length, 1)
   assert.equal(modeButton.text.trim(), 'Auto-edit')
   assert.equal(editor.querySelector('.recipient')!.text.trim(), 'Sonnet')
   text.value = 'check this'
@@ -1755,7 +1834,21 @@ test('Web opens a local draft, recovers a lost first receipt and reconnects to t
   assert.ok(first.requests.every((r) => !r.body))
   const stale = fresh()
   await respond(stale, '/descriptor', info)
-  await respond(stale, '/conversations/options', options)
+  assert.ok(stale.requests.every((r) => !r.url.includes('/options')))
+  const changedPolicy = remotePage(t, '', new Map(storage), info.features)
+  await respond(changedPolicy, '/descriptor', info)
+  const restored = changedPolicy.element('#dock')
+  restored.querySelector('.execution-mode')!.click()
+  await respond(changedPolicy, '/conversations/options/claude', {
+    agents: [{ ...options.agents[0], modes: ['ask'], locked: ['edit'] }],
+  })
+  assert.ok(restored.querySelector('.primary')!.disabled)
+  assert.equal(restored.querySelector('textarea')!.value, 'check this')
+  assert.match(changedPolicy.element('#extras').text, /Select an available mode/)
+  assert.equal(
+    changedPolicy.element('#extras').find((el) => el.attributes.has('aria-current')),
+    undefined,
+  )
   const sending = editor.querySelector('.primary')!.onclick!()
   const request = JSON.parse(first.requests.at(-1)!.body!)
   const staleDock = stale.element('#dock')
@@ -1777,7 +1870,6 @@ test('Web opens a local draft, recovers a lost first receipt and reconnects to t
   assert.match(editor.text, /unknown/)
   const second = fresh()
   await respond(second, '/descriptor', info)
-  await respond(second, '/conversations/options', options)
   await respond(second, receipt, { conversation: 'saved', input: 'i1' })
   await respond(second, '/descriptor', info)
   const history = { send: true, agent, items: [{ id: 'i1', from: 'user', body: 'check this', images: [3] }] }
@@ -1893,14 +1985,7 @@ test('Mobile Bots create a scoped draft and keep photos out of storage across re
   assert.ok(!element('#extras').open)
   assert.equal(content.querySelector('.bot-form')!.querySelector('input')!.value, 'Draft')
   content.querySelector('.bot-form')!.querySelector('input')!.value = ''
-  await respond('/conversations/options', {
-    agents: [agent, { ...pi, provider: 'alpha' }, { ...pi, provider: 'beta' }],
-    blocked: [
-      { tool: 'codex', reason: 'policy' },
-      { tool: 'agy', reason: 'policy' },
-    ],
-    bots: [],
-  })
+  assert.ok(requests.every((r) => !r.url.includes('/options')))
   const form = content.querySelector('.bot-form')!
   const extras = element('#extras')
   const pick = (label: string) => extras.find((el) => el.tag === 'button' && el.text.includes(label))!
@@ -1912,20 +1997,37 @@ test('Mobile Bots create a scoped draft and keep photos out of storage across re
   assert.match(form.querySelector('textarea')!.value, /Review changes/)
   const picker = form.querySelector('.recipient')!
   picker.click()
-  assert.ok(pick('Codex').disabled && pick('Antigravity').disabled)
+  await respond('/conversations/tools', [
+    { tool: 'claude', installed: true },
+    { tool: 'pi', installed: true },
+    { tool: 'codex', installed: false },
+    { tool: 'agy', installed: true },
+  ])
+  assert.ok(pick('Codex').disabled)
+  pick('Antigravity').click()
+  await respond('/conversations/options/agy', { agents: [], blocked: [{ tool: 'agy', reason: 'policy' }] })
+  assert.match(extras.text, /Unavailable with this pairing/)
+  await extras.querySelector('.sheet-back')!.click()
   pick('Pi').click()
+  await respond('/conversations/options/pi', {
+    agents: [
+      { ...pi, provider: 'alpha' },
+      { ...pi, provider: 'beta' },
+    ],
+  })
   assert.doesNotMatch(extras.text, /Default/)
   pick('beta').click()
   assert.match(picker.attributes.get('aria-label')!, /Pi · chat · beta/)
   const modeButton = form.querySelector('.execution-mode')!
   assert.equal(modeButton.text.trim(), 'Text only')
-  modeButton.click()
+  await modeButton.click()
   assert.equal(pick('Auto (YOLO)').disabled, true)
   pick('Text only').click()
-  picker.click()
+  await picker.click()
   pick('Claude Code').click()
+  await respond('/conversations/options/claude', { agents: [agent] })
   pick('Default').click()
-  modeButton.click()
+  await modeButton.click()
   pick('Auto (YOLO)').click()
   assert.equal(modeButton.text.trim(), 'YOLO')
   assert.match(modeButton.attributes.get('aria-label')!, /Auto \(YOLO\)/)

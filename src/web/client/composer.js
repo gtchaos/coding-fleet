@@ -42,73 +42,123 @@ globalThis.fleetComposer = (() => {
       ? t('Start read-only. Codex can request more access.', '从只读沙箱开始，Codex 可申请更多权限。')
       : t('Review requests raised by the agent.', '按 Agent 的规则请求批准。')
   }
-  function sheetTitle(title) {
+  function sheetTitle(title, back) {
+    // Keep the keyboard closed when dismissing a picker opened from a field.
+    if (document.activeElement?.matches('input, textarea')) document.activeElement.blur()
     extras.replaceChildren()
-    const h = add(extras, 'h2', title, 'chat-sheet-title')
+    extras.scrollTop = 0
+    const h = add(extras, 'h2', '', 'chat-sheet-title')
+    if (back) {
+      const previous = button(h, '', back, 'plain sheet-back')
+      previous.setAttribute('aria-label', t('All agents', '全部 Agent'))
+      icon(previous, 'arrow')
+    }
+    add(h, 'span', title)
     h.id = 'extras-title'
-    button(h, t('Close', '关闭'), () => extras.close(), 'plain')
+    h.tabIndex = -1
+    h.autofocus = true
+    const close = button(h, '', () => extras.close(), 'plain sheet-close')
+    close.setAttribute('aria-label', t('Close', '关闭'))
+    icon(close, 'close')
   }
-  function modelControl(parent, agents, initial, change, details, blocked = []) {
-    let choices, tools, grouped, editable, selected, execution
-    let loading = !agents
-    const defaultMode = (choice) => choice?.modes?.find((mode) => mode !== 'auto')
-    function populate(rows, unavailable) {
-      blocked = unavailable
-      choices = rows.flatMap((agent) => {
-        const models = agent.requiredModel ? agent.models : [undefined, ...agent.models]
-        return models.map((model) => ({ ...agent, model }))
-      })
-      tools = [...new Set(rows.map((a) => a.tool))]
-      grouped = tools.length > 1 || blocked.length > 0
-      editable = grouped || choices.length > 0
-      selected = initial?.tool
-        ? choices.find((c) => c.tool === initial.tool && c.provider === initial.provider && c.model === initial.model)
-        : choices[0]
-      if (!editable && !loading) selected = initial
-      loading = false
-      execution = initial?.execution ?? defaultMode(selected)
-      if (editable && execution && !selected?.modes?.includes(execution)) execution = undefined
-      draw()
-    }
+  function modelControl(parent, initial, change, active, details) {
+    const editable = !details
+    let selected = initial?.tool ? initial : undefined
+    let execution = selected?.execution
     const choose = t('Choose model', '选择模型')
-    function agentName(tool) {
-      return tool === 'agy' ? 'Antigravity (agy)' : toolName(tool)
+    const cache = new Map()
+    const matches = (choice) =>
+      selected?.tool === choice.tool && selected.provider === choice.provider && selected.model === choice.model
+
+    // Keep requests local to this editor. A late response may fill its
+    // cache, but cannot replace a different sheet or select a model.
+    async function load(path, retry) {
+      const pending = add(extras, 'p', t('Loading…', '加载中…'), 'catalog-progress')
+      pending.setAttribute('role', 'status')
+      const current = () => active() && extras.open && extras.querySelector('.catalog-progress') === pending
+      try {
+        let entry = cache.get(path)
+        if (!entry || entry.expires <= Date.now()) {
+          entry = { request: fleetResource('/conversations/' + path), expires: Date.now() + 60000 }
+          cache.set(path, entry)
+        }
+        const result = await entry.request
+        if (result.agents?.length === 0) cache.delete(path)
+        if (!current()) return
+        pending.remove()
+        return result
+      } catch {
+        cache.delete(path)
+        if (!current()) return
+        pending.textContent = t('Could not reach the host.', '暂时无法连接电脑。')
+        button(extras, t('Retry', '重试'), retry, 'plain')
+      }
     }
-    function agentList() {
+    function clearChoice() {
+      selected = execution = undefined
+      draw()
+      change()
+    }
+    async function agentList() {
       sheetTitle(t('Choose agent', '选择 Agent'))
+      if (!extras.open) extras.showModal()
+      const tools = await load('tools', agentList)
+      if (!tools) return
+      if (selected && !tools.some((item) => item.tool === selected.tool && item.installed)) {
+        clearChoice()
+        add(extras, 'p', t('Select another agent.', '原 Agent 已不可用，请重新选择。'), 'mode-note')
+      }
       const list = add(extras, 'div', '', 'recipient-list agent-choices')
-      for (const tool of tools) {
+      for (const { tool, installed } of tools) {
         const row = button(list, '', () => modelList(tool), 'tool-row')
         avatar(row, tool)
         const label = add(row, 'div', '')
-        add(label, 'strong', agentName(tool))
-        if (choices.some((a) => a.tool === tool && a.modes?.length === 1 && a.modes[0] === 'text'))
-          add(label, 'small', t('Text only · Tools off', '纯文本 · 工具已关闭'))
+        add(label, 'strong', tool === 'agy' ? 'Antigravity (agy)' : toolName(tool))
+        if (!installed) {
+          row.disabled = true
+          add(label, 'small', t('Not installed on Mac', 'Mac 上未安装'))
+          continue
+        }
         if (selected?.tool === tool) row.setAttribute('aria-current', 'true')
         icon(add(row, 'span', '', 'chevron'), 'next')
       }
-      for (const { tool, reason } of blocked) {
-        const row = button(list, '', undefined, 'tool-row')
-        row.disabled = true
-        avatar(row, tool)
-        const label = add(row, 'div', '')
-        add(label, 'strong', agentName(tool))
-        const hint =
-          reason === 'adapter'
-            ? t('No supported execution modes', '暂不支持手机执行模式')
-            : reason === 'models'
-              ? t('No models found', '未找到可用模型')
-              : reason === 'unsupported'
-                ? t('Update the CLI on your Mac', '请在 Mac 上更新 CLI')
-                : t('Unavailable with this pairing', '当前配对权限不支持')
-        add(label, 'small', hint)
-      }
     }
-    function modelList(tool) {
-      sheetTitle(toolName(tool) + ' · ' + choose)
-      if (grouped) button(extras, t('‹ All agents', '‹ 全部 Agent'), agentList, 'plain')
-      const items = choices.filter((c) => c.tool === tool)
+    async function modelList(tool, modesOnly = false) {
+      sheetTitle(toolName(tool) + ' · ' + choose, agentList)
+      if (!extras.open) extras.showModal()
+      const retry = () => modelList(tool, modesOnly)
+      const result = await load('options/' + tool, retry)
+      if (!result) return
+      const items = result.agents.flatMap((agent) => {
+        const models = agent.requiredModel ? agent.models : [undefined, ...agent.models]
+        return models.map((model) => ({ ...agent, model }))
+      })
+      const current = items.find(matches)
+      if (selected?.tool === tool) {
+        if (!current) {
+          clearChoice()
+          if (items.length) add(extras, 'p', t('Select another model.', '原模型已不可用，请重新选择。'), 'mode-note')
+        } else if (execution && !current.modes.includes(execution)) {
+          selected = current
+          execution = undefined
+          draw()
+          change()
+          return modeSheet(current)
+        }
+      }
+      if (!items.length) {
+        const hints = {
+          unsupported: t('Update the CLI on your Mac', '请在 Mac 上更新 CLI'),
+          policy: t('Unavailable with this pairing', '当前配对权限不支持'),
+        }
+        const reason = result.blocked?.[0]?.reason
+        add(extras, 'p', hints[reason] ?? t('No models found', '未找到可用模型'), 'catalog-progress')
+        if (reason !== 'policy') button(extras, t('Retry', '重试'), retry, 'plain')
+        return
+      }
+      if (modesOnly && current) return modeSheet(current)
       function show(query) {
+        list.scrollTop = 0
         list.replaceChildren()
         for (const choice of items) {
           if (!modelName(choice).toLowerCase().includes(query)) continue
@@ -117,7 +167,8 @@ globalThis.fleetComposer = (() => {
             '',
             () => {
               extras.close()
-              if (selected !== choice) execution = defaultMode(choice)
+              if (!matches(choice) || !choice.modes.includes(execution))
+                execution = choice.modes.find((mode) => mode !== 'auto')
               selected = choice
               draw()
               change()
@@ -136,7 +187,7 @@ globalThis.fleetComposer = (() => {
                 .join(' · '),
             )
           } else add(row, 'strong', modelLabel(choice) || t('Default', '默认'))
-          if (selected === choice) {
+          if (matches(choice)) {
             row.setAttribute('aria-current', 'true')
             icon(add(row, 'span', '', 'chevron'), 'review')
           }
@@ -144,8 +195,9 @@ globalThis.fleetComposer = (() => {
         if (!list.children.length) add(list, 'p', t('No matches', '没有匹配的模型'))
       }
       if (items.length > 10) {
-        const filter = add(extras, 'input', '', 'model-search')
-        filter.type = 'search'
+        const box = add(extras, 'div', '', 'search-field')
+        const filter = add(box, 'input', '', 'model-search')
+        searchField(box, filter)
         filter.placeholder = t('Search models or providers', '搜索模型或提供商')
         filter.setAttribute('aria-label', filter.placeholder)
         filter.oninput = () => show(filter.value.trim().toLowerCase())
@@ -153,24 +205,13 @@ globalThis.fleetComposer = (() => {
       const list = add(extras, 'div', '', 'recipient-list agent-choices')
       show('')
     }
-    const buttonEl = button(
-      parent,
-      '',
-      () => {
-        if (!editable) return details?.()
-        if (grouped) agentList()
-        else modelList(tools[0])
-        extras.showModal()
-      },
-      'recipient',
-    )
-    function modeSheet() {
-      if (!editable) return details?.()
-      if (!selected) return
+    const buttonEl = button(parent, '', details ?? agentList, 'recipient')
+    function modeSheet(choice) {
       sheetTitle(t('Execution mode', '执行模式'))
+      if (!execution) add(extras, 'p', t('Select an available mode.', '请重新选择可用的执行模式。'), 'mode-note')
       const list = add(extras, 'div', '', 'recipient-list agent-choices')
-      const modes = selected.modes
-      for (const mode of [...modes, ...(selected.locked ?? [])]) {
+      const modes = choice.modes
+      for (const mode of [...modes, ...(choice.locked ?? [])]) {
         const allowed = modes.includes(mode)
         const row = button(
           list,
@@ -178,6 +219,7 @@ globalThis.fleetComposer = (() => {
           () => {
             if (!allowed) return
             extras.close()
+            selected = choice
             execution = mode
             draw()
             change()
@@ -205,11 +247,15 @@ globalThis.fleetComposer = (() => {
         t('The first message sets the mode for this conversation.', '发送首条消息后，模式固定。'),
         'mode-note',
       )
-      extras.showModal()
+      if (!extras.open) extras.showModal()
     }
-    const modeButton = button(parent, '', modeSheet, 'execution-mode')
+    function pickMode() {
+      if (!selected) return
+      return modelList(selected.tool, true)
+    }
+    const modeButton = button(parent, '', details ?? pickMode, 'execution-mode')
     function draw() {
-      modeButton.hidden = editable ? !selected?.modes?.length : !execution
+      modeButton.hidden = editable ? !selected : !execution
       modeButton.replaceChildren()
       const mode = modeLabels[execution] ?? t('Mode', '选模式')
       modeButton.setAttribute('aria-label', t('Execution mode', '执行模式') + ' · ' + mode)
@@ -217,35 +263,20 @@ globalThis.fleetComposer = (() => {
       add(modeButton, 'span', execution === 'auto' ? 'YOLO' : mode)
       if (editable) icon(modeButton, 'next')
       buttonEl.replaceChildren()
-      buttonEl.disabled = !editable && !details
-      if (!editable && !selected) {
-        buttonEl.textContent = t('No available agent', '暂无可用 Agent')
-        return
-      }
       const name = selected ? modelName(selected) : choose
       const label = editable ? choose : t('Chat details', '对话详情')
       buttonEl.setAttribute('aria-label', selected ? label + ' · ' + name : label)
       if (selected) brand(buttonEl, selected.tool)
       const compact = selected && (modelLabel(selected) || agentLabel(selected.tool))
       add(buttonEl, 'span', compact || choose)
-      if (editable || details) icon(buttonEl, 'next')
+      icon(buttonEl, 'next')
     }
-    if (loading) {
-      add(buttonEl, 'span', t('Loading models…', '加载模型中…'))
-      modeButton.hidden = buttonEl.disabled = true
-    } else populate(agents, blocked)
+    draw()
     return {
-      populate,
-      get loading() {
-        return loading
-      },
-      get editable() {
-        return editable
-      },
       button: buttonEl,
       modeButton,
       get ready() {
-        return !!selected && (!editable || !selected.modes || !!execution)
+        return !!selected && (!editable || !!execution)
       },
       get value() {
         return selected && { ...selected, execution }
@@ -266,10 +297,10 @@ globalThis.fleetComposer = (() => {
       previous = current()
       return true
     }
-    const title = add(box, 'div', '', 'sheet-title')
+    const actions = add(box, 'div', '', 'sheet-actions')
+    const title = add(actions, 'div', '', 'sheet-title')
     add(title, 'strong', t('New Bot', '新建 Bot'))
     add(title, 'small', info.workspaceName)
-    const actions = add(box, 'div', '', 'sheet-actions')
     button(
       actions,
       t('Cancel', '取消'),
@@ -279,7 +310,8 @@ globalThis.fleetComposer = (() => {
       },
       'plain',
     )
-    const shuffle = add(box, 'button', '', 'shuffle')
+    const body = add(box, 'div', '', 'bot-body')
+    const shuffle = add(body, 'button', '', 'shuffle')
     shuffle.setAttribute('aria-label', t('Change avatar', '更换头像'))
     function showFace() {
       shuffle.replaceChildren()
@@ -292,27 +324,34 @@ globalThis.fleetComposer = (() => {
       showFace()
     }
     showFace()
-    const fields = add(box, 'div', '', 'bot-fields')
+    const fields = add(body, 'div', '', 'bot-fields')
     const name = add(fields, 'input', '')
     name.placeholder = t('Name your Bot', '为你的 Bot 命名')
     name.setAttribute('aria-label', name.placeholder)
     name.maxLength = 40
+    name.autocomplete = 'off'
+    name.enterKeyHint = 'next'
     const role = add(fields, 'textarea', '')
     role.placeholder = t('Who are they and what should they do?', '它是谁，负责做什么')
     role.setAttribute('aria-label', role.placeholder)
     role.maxLength = 800
+    name.onkeydown = (event) => {
+      if (event.key !== 'Enter' || event.isComposing) return
+      event.preventDefault()
+      role.focus()
+    }
     name.value = draft.name ?? ''
     role.value = draft.role ?? ''
     const modelRow = add(fields, 'div', '', 'bot-model')
     add(modelRow, 'span', t('Model', '模型'))
-    const pick = modelControl(modelRow, undefined, draft, update)
+    const pick = modelControl(modelRow, draft, update, active)
     const modeRow = add(fields, 'div', '', 'bot-model bot-mode')
     add(modeRow, 'span', t('Mode', '执行模式'))
     pick.modeButton.remove()
     modeRow.append(pick.modeButton)
     modeRow.hidden = pick.modeButton.hidden
     const templates = button(
-      box,
+      body,
       t('Use a template', '使用模板'),
       () => {
         sheetTitle(t('Choose a role', '选择角色'))
@@ -359,7 +398,7 @@ globalThis.fleetComposer = (() => {
     icon(templates, 'file')
     icon(add(templates, 'span', '', 'chevron'), 'next')
     add(
-      box,
+      body,
       'p',
       t(
         'The role is shared in the first message and visible in chat history.',
@@ -367,6 +406,7 @@ globalThis.fleetComposer = (() => {
       ),
     )
     const note = add(box, 'p', '', 'attention')
+    note.setAttribute('role', 'status')
     const save = button(
       actions,
       t('Create', '创建'),
@@ -407,21 +447,15 @@ globalThis.fleetComposer = (() => {
     function update() {
       draft.name = name.value
       draft.role = role.value
-      if (pick.value) {
-        const { tool, provider, execution, model } = pick.value
-        Object.assign(draft, { tool, provider, execution, model })
-      }
+      const { tool, provider, execution, model } = pick.value ?? {}
+      Object.assign(draft, { tool, provider, execution, model })
       storeForm(draft)
       sync()
     }
     name.oninput = role.oninput = update
     sync()
-    return (agents, blocked) => {
-      pick.populate(agents, blocked)
-      sync()
-    }
   }
-  function open({ info, draftKey, agents = [], blocked, agent, bot, active, details, select, id, loading }) {
+  function open({ info, draftKey, agent, bot, active, details, select, id }) {
     const fresh = id === 'new' || id.startsWith('bot-')
     let previous = localStorage.getItem(draftKey)
     const draft = JSON.parse(previous || '{}')
@@ -437,7 +471,7 @@ globalThis.fleetComposer = (() => {
     const wrapper = add(dock, 'div', '', 'composer chat-editor')
     const tray = fleetTeam.fileTray(wrapper, draft, draftKey, () => changed(true), { limits: info.uploads, active })
     const input = add(wrapper, 'textarea', '')
-    input.setAttribute('aria-label', 'Message')
+    input.setAttribute('aria-label', t('Message', '消息'))
     input.placeholder = bot
       ? t('Message ', '发消息给 ') + bot.name
       : fresh
@@ -449,14 +483,19 @@ globalThis.fleetComposer = (() => {
     const bar = add(wrapper, 'div', '', 'composer-bar')
     const plus = button(bar, '', () => tray.pick(true), 'add-options')
     icon(plus, 'plus')
-    plus.setAttribute('aria-label', 'Add photos')
+    plus.setAttribute('aria-label', t('Add photos', '添加图片'))
     const picker = modelControl(
       bar,
-      loading ? undefined : agents,
-      agent ?? { tool: draft.agent, provider: draft.provider, execution: draft.execution, model: draft.model },
+      agent ?? {
+        tool: draft.agent,
+        provider: draft.provider,
+        execution: draft.execution,
+        model: draft.model,
+        images: draft.images,
+      },
       () => changed(false),
+      active,
       details,
-      blocked,
     )
     const submit = button(bar, '', send, 'primary')
     const note = add(wrapper, 'small', '', 'feedback')
@@ -465,15 +504,16 @@ globalThis.fleetComposer = (() => {
     function sync() {
       const chosen = picker.value
       input.readOnly = !!draft.requestId
-      picker.modeButton.disabled = picker.button.disabled =
-        input.readOnly || picker.loading || (!chosen && !picker.editable)
-      plus.hidden = !info.uploads || !chosen?.images
+      picker.modeButton.disabled = picker.button.disabled = input.readOnly
+      plus.hidden = !info.uploads || chosen?.images === false
       plus.disabled = input.readOnly
       submit.replaceChildren()
       if (input.readOnly) {
         submit.textContent = t('Check delivery', '查询结果')
         submit.setAttribute('aria-label', 'Check delivery')
       } else sendIcon(submit)
+      if (!input.readOnly && draft.hasFiles && plus.hidden && !note.textContent)
+        note.textContent = t('Remove photos or choose a model that supports them.', '请移除图片或选择支持图片的模型。')
       const missing = draft.hasFiles && (!localFiles.get(draft)?.length || plus.hidden)
       submit.disabled = !input.readOnly && (!picker.ready || missing || (!input.value.trim() && !draft.hasFiles))
       input.style.height = 'auto'
@@ -511,8 +551,9 @@ globalThis.fleetComposer = (() => {
       )
         draft.deliveryId = crypto.randomUUID()
       draft.body = input.value
-      if (fresh && tool) {
+      if (fresh) {
         draft.agent = tool
+        draft.images = picker.value?.images
         draft.provider = provider
         draft.execution = execution
         draft.model = model
@@ -620,11 +661,6 @@ globalThis.fleetComposer = (() => {
       select(receipt.conversation, true)
     }
     if (draft.requestId) void send()
-    if (loading)
-      return (agents, blocked) => {
-        picker.populate(agents, blocked)
-        sync()
-      }
   }
   return { open, createBot, sheetTitle, modelName, modeLabels }
 })()
