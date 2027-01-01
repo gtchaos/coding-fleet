@@ -961,6 +961,7 @@ test('Server cutover separates status, renews the same Device and reattaches sur
    if(m.type==='control_request')return send({type:'control_response',response:{subtype:'success'}})
    send({type:'system',subtype:'init',session_id})
    if(line.includes('hold the turn'))return send({type:'stream_event',session_id,event:{type:'content_block_delta',delta:{type:'text_delta',text:'working'}}})
+   if(line.includes('Mode probe')) return send({type:'result',session_id,result:args[args.indexOf('--permission-mode')+1]})
    if(line.includes('You are Lin.')){
     const correct=args[args.indexOf('--model')+1]==='sonnet' && line.includes('image/jpeg')
     return send({type:'result',session_id,result:correct?'Bot received image':'Incorrect Bot target'})
@@ -1024,7 +1025,10 @@ test('Server cutover separates status, renews the same Device and reattaches sur
   assert.deepEqual((await value(status, '/descriptor')).allow, [])
   for (const path of ['/events', '/conversations', '/terminals', '/runs', '/actions/pushKey'])
     assert.equal((await call(status, path, path.startsWith('/actions') ? {} : undefined)).status, 403, path)
-  const limited = await (await exchange(pair('--allow', 'read,chat,create,decision,stop'))).text()
+  const invitation = pair('--allow', 'read,chat,create,decision,stop')
+  assert.match(invitation, /Full OS account access/)
+  assert.match(invitation, /YOLO/)
+  const limited = await (await exchange(invitation)).text()
   const descriptor = await value(limited, '/descriptor')
   assert.deepEqual(descriptor.allow, ['read', 'chat', 'create', 'decision', 'stop'])
   assert.equal(descriptor.policy, undefined)
@@ -1076,7 +1080,7 @@ test('Server cutover separates status, renews the same Device and reattaches sur
   assert.deepEqual(await value(limited, '/conversations/agents'), ['claude'])
   const options = await value(limited, '/conversations/options')
   assert.deepEqual(options.agents, [
-    { tool: 'claude', models: ['sonnet', 'opus', 'haiku'], images: true, modes: ['ask'], locked: ['edit', 'auto'] },
+    { tool: 'claude', models: ['sonnet', 'opus', 'haiku'], images: true, modes: ['ask', 'edit', 'auto'], locked: [] },
   ])
   const bot = { id: randomUUID(), name: 'Lin', role: 'Check code.', agent: 'claude', model: 'sonnet' }
   const bots = '/conversations/bots'
@@ -1127,8 +1131,37 @@ test('Server cutover separates status, renews the same Device and reattaches sur
     assert.ok(i < 100, JSON.stringify(history))
     await new Promise((resolve) => setTimeout(resolve, 50))
   }
+  const autoBot = { ...bot, id: randomUUID(), name: 'Automatic', execution: 'auto' }
+  await value(limited, bots, autoBot)
+  const profiles = await value(limited, '/conversations/options')
+  assert.equal(profiles.bots.find((b: { id: string }) => b.id === autoBot.id).agent.execution, 'auto')
+  for (const [execution, expected] of [
+    ['auto', 'bypassPermissions'],
+    ['edit', 'acceptEdits'],
+    [undefined, 'default'],
+  ]) {
+    const probe = {
+      agent: 'claude',
+      model: 'sonnet',
+      body: 'Mode probe',
+      requestId: randomUUID(),
+      execution,
+      bot: execution === 'auto' ? autoBot.id : undefined,
+    }
+    const receipt = await value(limited, '/conversations', probe)
+    const path = '/conversations/' + receipt.conversation
+    for (let i = 0; ; i++) {
+      const history = await value(limited, path + '/history')
+      assert.equal(history.agent.execution, execution ?? 'ask')
+      if (history.items.at(-1).body === expected) break
+      assert.ok(i < 100, JSON.stringify(history))
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+  }
+  const unchanged = await (await exchange(pair('--allow', 'chat,create', '--agent-policy'))).text()
+  assert.equal((await value(unchanged, '/descriptor')).policy.permissions, 'ask')
   r.stub('codex', '')
-  r.stub('agy', "require('fs').writeFileSync('unexpected-agy', 'invoked')")
+  r.stub('agy', "console.log('gemini-test')")
   r.stub(
     'pi',
     `const args = process.argv.slice(2)
@@ -1151,19 +1184,17 @@ test('Server cutover separates status, renews the same Device and reattaches sur
       model:args[args.indexOf('--model')+1],stopReason:'stop',content:[{type:'text',text:old?'Continued':'First'}]}}))`,
   )
   const catalog = await value(limited, '/conversations/options')
-  assert.deepEqual(catalog.blocked, [
-    { tool: 'codex', reason: 'policy' },
-    { tool: 'agy', reason: 'policy' },
-  ])
-  assert.deepEqual(await value(limited, '/conversations/agents'), ['claude', 'pi'])
+  assert.deepEqual(catalog.blocked, [])
+  assert.deepEqual(await value(limited, '/conversations/agents'), ['codex', 'claude', 'agy', 'pi'])
   assert.deepEqual(
-    catalog.agents.slice(1).map((a: { provider: string; models: string[] }) => [a.provider, a.models]),
+    catalog.agents
+      .filter((a: { tool: string }) => a.tool === 'pi')
+      .map((a: { provider: string; models: string[] }) => [a.provider, a.models]),
     [
       ['alpha', ['one']],
       ['beta', ['two']],
     ],
   )
-  assert.ok(!fs.existsSync(r.cwd + '/unexpected-agy'))
   const piBot = {
     id: randomUUID(),
     name: 'Pi bot',

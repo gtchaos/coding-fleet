@@ -3,9 +3,15 @@
 globalThis.fleetComposer = (() => {
   const photos = new Map()
   const t = fleetLabel
+  function agentLabel(tool) {
+    return tool === 'claude' ? 'Claude' : tool === 'agy' ? 'agy' : toolName(tool)
+  }
+  function modelLabel({ tool, model }) {
+    return model && tool === 'claude' ? model[0].toUpperCase() + model.slice(1) : model
+  }
   function modelName({ tool, provider, model }) {
-    const name = tool === 'claude' ? 'Claude' : toolName(tool)
-    const label = model && tool === 'claude' ? model[0].toUpperCase() + model.slice(1) : model
+    const name = agentLabel(tool)
+    const label = modelLabel({ tool, model })
     return [name, label || t('Default', '默认'), provider].filter(Boolean).join(' · ')
   }
   const modeLabels = {
@@ -20,46 +26,50 @@ globalThis.fleetComposer = (() => {
     if (mode === 'read')
       return t(
         'Read and search files accessible to Pi, including outside the project.',
-        '可读取和搜索 Pi 有权访问的文件，包括项目外的文件。',
+        '可查看和搜索文件，包括项目外的文件。',
       )
     if (mode === 'edit' && tool === 'pi')
       return t('Read and write files, including outside the project. No Bash.', '可读写项目内外的文件，不开放 Bash。')
     if (mode === 'text') return t('Chat without tools or project files.', '仅聊天，关闭工具和项目上下文。')
-    if (mode === 'plan') return t('Use Antigravity planning mode.', '使用 Antigravity 的计划模式。')
+    if (mode === 'plan') return t('Use Antigravity planning mode.', '使用 Antigravity 计划模式。')
     if (mode === 'auto')
-      return t('May edit files and run commands without asking.', '可以直接修改文件、执行命令，无需逐次确认。')
+      return t('May edit files and run commands without asking.', '可直接修改文件、执行命令，无需逐次确认。')
     if (mode === 'edit')
       return tool === 'codex'
         ? t('Write files and run commands inside the workspace sandbox.', '允许在工作区沙箱内修改文件和运行命令。')
-        : t(
-            'Accept edits. Other requests follow the agent’s approval rules.',
-            '自动接受文件编辑，其他操作按 Agent 的规则询问。',
-          )
+        : t('Accept edits. Other requests follow the agent’s approval rules.', '自动允许编辑，其他操作按需询问。')
     return tool === 'codex'
       ? t('Start read-only. Codex can request more access.', '从只读沙箱开始，Codex 可申请更多权限。')
-      : t('Review requests raised by the agent.', '按 Agent 的原生规则询问，需要时再批准。')
+      : t('Review requests raised by the agent.', '按 Agent 的规则请求批准。')
   }
   function sheetTitle(title) {
     extras.replaceChildren()
-    const h = add(extras, 'h2', title)
+    const h = add(extras, 'h2', title, 'chat-sheet-title')
     h.id = 'extras-title'
-    button(h, t('Close', '完成'), () => extras.close(), 'plain')
+    button(h, t('Close', '关闭'), () => extras.close(), 'plain')
   }
   function modelControl(parent, agents, initial, change, details, blocked = []) {
-    const choices = agents.flatMap((agent) => {
-      const models = agent.requiredModel ? agent.models : [undefined, ...agent.models]
-      return models.map((model) => ({ ...agent, model }))
-    })
-    const tools = [...new Set(agents.map((a) => a.tool))]
-    const grouped = tools.length > 1 || blocked.length > 0
-    const editable = grouped || choices.length > 0
-    let selected = initial?.tool
-      ? choices.find((c) => c.tool === initial.tool && c.provider === initial.provider && c.model === initial.model)
-      : choices[0]
-    if (!editable) selected = initial
+    let choices, tools, grouped, editable, selected, execution
+    let loading = !agents
     const defaultMode = (choice) => choice?.modes?.find((mode) => mode !== 'auto')
-    let execution = initial?.execution ?? defaultMode(selected)
-    if (editable && execution && !selected?.modes?.includes(execution)) execution = undefined
+    function populate(rows, unavailable) {
+      blocked = unavailable
+      choices = rows.flatMap((agent) => {
+        const models = agent.requiredModel ? agent.models : [undefined, ...agent.models]
+        return models.map((model) => ({ ...agent, model }))
+      })
+      tools = [...new Set(rows.map((a) => a.tool))]
+      grouped = tools.length > 1 || blocked.length > 0
+      editable = grouped || choices.length > 0
+      selected = initial?.tool
+        ? choices.find((c) => c.tool === initial.tool && c.provider === initial.provider && c.model === initial.model)
+        : choices[0]
+      if (!editable && !loading) selected = initial
+      loading = false
+      execution = initial?.execution ?? defaultMode(selected)
+      if (editable && execution && !selected?.modes?.includes(execution)) execution = undefined
+      draw()
+    }
     const choose = t('Choose model', '选择模型')
     function agentName(tool) {
       return tool === 'agy' ? 'Antigravity (agy)' : toolName(tool)
@@ -72,7 +82,7 @@ globalThis.fleetComposer = (() => {
         avatar(row, tool)
         const label = add(row, 'div', '')
         add(label, 'strong', agentName(tool))
-        if (agents.some((a) => a.tool === tool && a.modes?.length === 1 && a.modes[0] === 'text'))
+        if (choices.some((a) => a.tool === tool && a.modes?.length === 1 && a.modes[0] === 'text'))
           add(label, 'small', t('Text only · Tools off', '纯文本 · 工具已关闭'))
         if (selected?.tool === tool) row.setAttribute('aria-current', 'true')
         icon(add(row, 'span', '', 'chevron'), 'next')
@@ -125,7 +135,7 @@ globalThis.fleetComposer = (() => {
                 .filter(Boolean)
                 .join(' · '),
             )
-          } else add(row, 'strong', modelName(choice))
+          } else add(row, 'strong', modelLabel(choice) || t('Default', '默认'))
           if (selected === choice) {
             row.setAttribute('aria-current', 'true')
             icon(add(row, 'span', '', 'chevron'), 'review')
@@ -182,9 +192,7 @@ globalThis.fleetComposer = (() => {
           'small',
           allowed
             ? explanation(mode, selected.tool)
-            : mode === 'read'
-              ? t('Requires a pairing with the host agent policy.', '需要配对时授权使用 Mac 的 Agent 策略。')
-              : t('Requires Auto on the Mac and in this pairing.', '需要 Mac 及当前配对都允许自动执行。'),
+            : t('Restricted by the paired policy.', '当前配对策略未开放此模式。'),
         )
         if (execution === mode) {
           row.setAttribute('aria-current', 'true')
@@ -194,7 +202,7 @@ globalThis.fleetComposer = (() => {
       add(
         extras,
         'p',
-        t('The first message sets the mode for this conversation.', '首条消息发送后，当前对话沿用所选模式。'),
+        t('The first message sets the mode for this conversation.', '发送首条消息后，模式固定。'),
         'mode-note',
       )
       extras.showModal()
@@ -203,18 +211,37 @@ globalThis.fleetComposer = (() => {
     function draw() {
       modeButton.hidden = editable ? !selected?.modes?.length : !execution
       modeButton.replaceChildren()
-      modeButton.setAttribute('aria-label', t('Execution mode', '执行模式'))
+      const mode = modeLabels[execution] ?? t('Mode', '选模式')
+      modeButton.setAttribute('aria-label', t('Execution mode', '执行模式') + ' · ' + mode)
       modeButton.dataset.mode = execution ?? ''
-      add(modeButton, 'span', modeLabels[execution] ?? t('Mode', '选模式'))
+      add(modeButton, 'span', execution === 'auto' ? 'YOLO' : mode)
       if (editable) icon(modeButton, 'next')
       buttonEl.replaceChildren()
-      buttonEl.setAttribute('aria-label', editable ? 'Choose model' : 'Chat details')
+      buttonEl.disabled = !editable && !details
+      if (!editable && !selected) {
+        buttonEl.textContent = t('No available agent', '暂无可用 Agent')
+        return
+      }
+      const name = selected ? modelName(selected) : choose
+      const label = editable ? choose : t('Chat details', '对话详情')
+      buttonEl.setAttribute('aria-label', selected ? label + ' · ' + name : label)
       if (selected) brand(buttonEl, selected.tool)
-      add(buttonEl, 'span', selected ? modelName(selected) : choose)
+      const compact = selected && (modelLabel(selected) || agentLabel(selected.tool))
+      add(buttonEl, 'span', compact || choose)
       if (editable || details) icon(buttonEl, 'next')
     }
-    draw()
+    if (loading) {
+      add(buttonEl, 'span', t('Loading models…', '加载模型中…'))
+      modeButton.hidden = buttonEl.disabled = true
+    } else populate(agents, blocked)
     return {
+      populate,
+      get loading() {
+        return loading
+      },
+      get editable() {
+        return editable
+      },
       button: buttonEl,
       modeButton,
       get ready() {
@@ -225,7 +252,7 @@ globalThis.fleetComposer = (() => {
       },
     }
   }
-  function createBot(info, agents, active, select, blocked) {
+  function createBot(info, active, select) {
     const box = add(content, 'div', '', 'bot-form')
     const current = () => JSON.stringify(fleetTarget.recall('bot-form'))
     let previous = current()
@@ -278,7 +305,7 @@ globalThis.fleetComposer = (() => {
     role.value = draft.role ?? ''
     const modelRow = add(fields, 'div', '', 'bot-model')
     add(modelRow, 'span', t('Model', '模型'))
-    const pick = modelControl(modelRow, agents, draft, update, undefined, blocked)
+    const pick = modelControl(modelRow, undefined, draft, update)
     const modeRow = add(fields, 'div', '', 'bot-model bot-mode')
     add(modeRow, 'span', t('Mode', '执行模式'))
     pick.modeButton.remove()
@@ -325,16 +352,18 @@ globalThis.fleetComposer = (() => {
             'tool-row',
           )
         }
+        extras.showModal()
       },
       'bot-template',
     )
     icon(templates, 'file')
+    icon(add(templates, 'span', '', 'chevron'), 'next')
     add(
       box,
       'p',
       t(
         'The role is shared in the first message and visible in chat history.',
-        '角色说明将随首条消息发送，并在对话历史中可见。',
+        '角色说明会随首条消息发送，保留在对话中。',
       ),
     )
     const note = add(box, 'p', '', 'attention')
@@ -376,21 +405,23 @@ globalThis.fleetComposer = (() => {
       save.disabled = !name.value.trim() || !role.value.trim() || !pick.ready
     }
     function update() {
-      Object.assign(draft, {
-        name: name.value,
-        role: role.value,
-        tool: pick.value?.tool,
-        provider: pick.value?.provider,
-        execution: pick.value?.execution,
-        model: pick.value?.model,
-      })
+      draft.name = name.value
+      draft.role = role.value
+      if (pick.value) {
+        const { tool, provider, execution, model } = pick.value
+        Object.assign(draft, { tool, provider, execution, model })
+      }
       storeForm(draft)
       sync()
     }
     name.oninput = role.oninput = update
     sync()
+    return (agents, blocked) => {
+      pick.populate(agents, blocked)
+      sync()
+    }
   }
-  function open({ info, draftKey, agents = [], blocked, agent, bot, active, details, select, id }) {
+  function open({ info, draftKey, agents = [], blocked, agent, bot, active, details, select, id, loading }) {
     const fresh = id === 'new' || id.startsWith('bot-')
     let previous = localStorage.getItem(draftKey)
     const draft = JSON.parse(previous || '{}')
@@ -421,7 +452,7 @@ globalThis.fleetComposer = (() => {
     plus.setAttribute('aria-label', 'Add photos')
     const picker = modelControl(
       bar,
-      agents,
+      loading ? undefined : agents,
       agent ?? { tool: draft.agent, provider: draft.provider, execution: draft.execution, model: draft.model },
       () => changed(false),
       details,
@@ -434,7 +465,8 @@ globalThis.fleetComposer = (() => {
     function sync() {
       const chosen = picker.value
       input.readOnly = !!draft.requestId
-      picker.modeButton.disabled = picker.button.disabled = input.readOnly
+      picker.modeButton.disabled = picker.button.disabled =
+        input.readOnly || picker.loading || (!chosen && !picker.editable)
       plus.hidden = !info.uploads || !chosen?.images
       plus.disabled = input.readOnly
       submit.replaceChildren()
@@ -588,6 +620,11 @@ globalThis.fleetComposer = (() => {
       select(receipt.conversation, true)
     }
     if (draft.requestId) void send()
+    if (loading)
+      return (agents, blocked) => {
+        picker.populate(agents, blocked)
+        sync()
+      }
   }
   return { open, createBot, sheetTitle, modelName, modeLabels }
 })()

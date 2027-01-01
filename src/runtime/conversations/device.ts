@@ -122,10 +122,9 @@ export async function deviceAction(
     }))
   }
   const mode = profile.workMode ?? 'self'
-  const allowAuto = mode === 'self' && grant.policy?.permissions === 'auto' && profile.chatPermissions === 'auto'
   function catalog() {
     need(source && env, 'Device access denied')
-    return deviceCatalog(ws.root, env, source, { mode, auto: allowAuto, settings: profile }, signal)
+    return deviceCatalog(ws.root, env, source, { mode, settings: profile }, signal)
   }
   if (a.op === 'createBot') {
     need(source && env, 'Device access denied')
@@ -270,7 +269,7 @@ export async function deviceAction(
       request: requestKey(grant, a.requestId),
       body: a.body,
       images: images(agent, a.attachments),
-      options: { bot: a.bot, workMode: mode, permissions: auto ? 'auto' : 'ask', defaultPermissions: auto },
+      options: { bot: a.bot, workMode: mode, permissions: auto ? 'auto' : 'ask' },
     },
     signal,
     source,

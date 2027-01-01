@@ -1721,8 +1721,15 @@ test('Web opens a local draft, recovers a lost first receipt and reconnects to t
   await respond(first, '/conversations/inbox', { bots: [], chats: [] })
   first.element('#start').onclick!()
   await respond(first, '/descriptor', info)
+  const typing = first.element('#dock').querySelector('textarea')!
+  typing.value = 'typing while loading'
+  typing.oninput!()
+  assert.ok(first.element('#dock').querySelector('.primary')!.disabled)
   await respond(first, '/conversations/options', options)
   const editor = first.element('#dock')
+  assert.equal(editor.querySelector('textarea'), typing)
+  assert.equal(typing.value, 'typing while loading')
+  assert.equal(first.element('#content').querySelector('.sheet-context')!.attributes.get('aria-hidden'), 'true')
   const text = editor.querySelector('textarea')!
   editor.querySelector('.recipient')!.onclick!()
   const selectModel = (label: string) =>
@@ -1732,7 +1739,7 @@ test('Web opens a local draft, recovers a lost first receipt and reconnects to t
       .click()
   selectModel('Pi')
   selectModel('sample')
-  assert.match(editor.text, /Pi · chat · sample/)
+  assert.match(editor.querySelector('.recipient')!.attributes.get('aria-label')!, /Pi · chat · sample/)
   assert.ok(editor.querySelector('.add-options')!.hidden)
   editor.querySelector('.recipient')!.click()
   selectModel('Claude Code')
@@ -1742,7 +1749,7 @@ test('Web opens a local draft, recovers a lost first receipt and reconnects to t
   modeButton.click()
   selectModel('Auto-edit')
   assert.equal(modeButton.text.trim(), 'Auto-edit')
-  assert.match(editor.text, /Claude · Sonnet/)
+  assert.equal(editor.querySelector('.recipient')!.text.trim(), 'Sonnet')
   text.value = 'check this'
   text.oninput!()
   assert.ok(first.requests.every((r) => !r.body))
@@ -1858,6 +1865,7 @@ test('Mobile Bots create a scoped draft and keep photos out of storage across re
   await setImmediate()
   await respond('/conversations/inbox', { bots: [], chats: [] })
   element('nav').querySelector('.bots-tab')!.onclick!()
+  assert.equal(requests.filter((r) => r.url === '/events').length, 1)
   const inbox = requests.findLast((r) => r.url === '/conversations/inbox')!
   inbox.reply(Response.json({ bots: [], chats: [] }))
   await setImmediate()
@@ -1873,6 +1881,18 @@ test('Mobile Bots create a scoped draft and keep photos out of storage across re
     models: ['chat'],
     images: false,
   }
+  const draft = content.querySelector('.bot-form')!
+  draft.querySelector('input')!.value = 'Draft'
+  draft.querySelector('input')!.oninput!()
+  assert.ok(draft.querySelector('.primary')!.disabled)
+  draft.querySelector('.bot-template')!.click()
+  page.network(false)
+  page.network(true)
+  await respond('/descriptor', info)
+  assert.equal(content.querySelectorAll('.bot-form').length, 1)
+  assert.ok(!element('#extras').open)
+  assert.equal(content.querySelector('.bot-form')!.querySelector('input')!.value, 'Draft')
+  content.querySelector('.bot-form')!.querySelector('input')!.value = ''
   await respond('/conversations/options', {
     agents: [agent, { ...pi, provider: 'alpha' }, { ...pi, provider: 'beta' }],
     blocked: [
@@ -1884,13 +1904,19 @@ test('Mobile Bots create a scoped draft and keep photos out of storage across re
   const form = content.querySelector('.bot-form')!
   const extras = element('#extras')
   const pick = (label: string) => extras.find((el) => el.tag === 'button' && el.text.includes(label))!
+  form.querySelector('.bot-template')!.click()
+  assert.ok(extras.open)
+  pick('Code reviewer').click()
+  assert.ok(!extras.open)
+  assert.equal(form.querySelector('input')!.value, 'Code reviewer')
+  assert.match(form.querySelector('textarea')!.value, /Review changes/)
   const picker = form.querySelector('.recipient')!
   picker.click()
   assert.ok(pick('Codex').disabled && pick('Antigravity').disabled)
   pick('Pi').click()
   assert.doesNotMatch(extras.text, /Default/)
   pick('beta').click()
-  assert.match(picker.text, /Pi · chat · beta/)
+  assert.match(picker.attributes.get('aria-label')!, /Pi · chat · beta/)
   const modeButton = form.querySelector('.execution-mode')!
   assert.equal(modeButton.text.trim(), 'Text only')
   modeButton.click()
@@ -1901,6 +1927,8 @@ test('Mobile Bots create a scoped draft and keep photos out of storage across re
   pick('Default').click()
   modeButton.click()
   pick('Auto (YOLO)').click()
+  assert.equal(modeButton.text.trim(), 'YOLO')
+  assert.match(modeButton.attributes.get('aria-label')!, /Auto \(YOLO\)/)
   const name = form.querySelector('input')!
   const role = form.querySelector('textarea')!
   name.value = 'Lin'
@@ -1912,7 +1940,7 @@ test('Mobile Bots create a scoped draft and keep photos out of storage across re
   await respond('/conversations/bots', { id: bot.id })
   await creating
   await respond('/descriptor', info)
-  await respond('/conversations/options', { agents: [agent], bots: [{ ...bot, agent }] })
+  await respond('/conversations/inbox', { chats: [], bots: [{ ...bot, agent }] })
   const dock = element('#dock')
   const send = dock.querySelector('.primary')!
   assert.ok(send.disabled)

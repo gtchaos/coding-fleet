@@ -20,17 +20,6 @@ const supported: Partial<Record<Tool, ChatMode[]>> = {
   pi: ['text', 'read', 'edit', 'auto'],
 }
 
-function withMode(base: Route, mode: ChatMode, workers: boolean) {
-  const agent = { ...base }
-  if ((agent.tool === 'agy' || agent.tool === 'pi') && mode === 'auto') agent.deviceMode = mode
-  if (!workers && mode !== 'auto') {
-    if (agent.tool === 'claude' || agent.tool === 'pi') agent.restricted = true
-    if (mode === 'read' || mode === 'edit' || mode === 'plan' || (mode === 'ask' && !agent.restricted))
-      agent.deviceMode = mode
-  }
-  return agent
-}
-
 interface Choice {
   tool: string
   provider?: string
@@ -45,7 +34,7 @@ export function deviceCatalog(
   cwd: string,
   env: NodeJS.ProcessEnv,
   source: RemoteSource,
-  execution: Execution,
+  execution: Pick<Execution, 'mode' | 'settings'>,
   signal: AbortSignal,
 ) {
   const workers = execution.mode === 'workers'
@@ -58,7 +47,9 @@ export function deviceCatalog(
           cwd,
           env: { ...env, NO_COLOR: '1' },
           encoding: 'utf8',
-          timeout: 4000,
+          // Antigravity can refresh its model list over the network. Leave
+          // room for that lookup inside the browser's 12 second deadline.
+          timeout: args[0] === 'models' ? 8500 : 4000,
           killSignal: 'SIGKILL',
           maxBuffer: 512 * 1024,
           signal,
@@ -72,12 +63,23 @@ export function deviceCatalog(
     return supportsTextOnly(await read(binary, ['--help']))
   }
 
+  function withMode(base: Route, mode: ChatMode) {
+    const agent = { ...base }
+    // Preserve existing Claude and Codex Bot bindings under explicit Host policies.
+    if (mode === 'auto' && (!source.policy || agent.tool === 'agy' || agent.tool === 'pi')) agent.deviceMode = mode
+    if (!workers && mode !== 'auto') {
+      if (agent.tool === 'claude' || agent.tool === 'pi') agent.restricted = true
+      if (mode === 'read' || mode === 'edit' || mode === 'plan' || (mode === 'ask' && !agent.restricted))
+        agent.deviceMode = mode
+    }
+    return agent
+  }
+
   function permissions(base: Route) {
     const candidates: ChatMode[] = supported[base.tool as Tool] ?? []
     function permitted(mode: ChatMode) {
       if (workers && mode !== 'ask') return false
-      if ((mode === 'auto' || mode === 'edit') && !execution.auto) return false
-      return canSend(source, withMode(base, mode, workers), { ...execution, auto: mode === 'auto' })
+      return canSend(source, withMode(base, mode), { ...execution, auto: mode === 'auto' })
     }
     const modes = candidates.filter(permitted)
     const locked = candidates.filter((mode) => !modes.includes(mode))
@@ -91,7 +93,8 @@ export function deviceCatalog(
       if (
         workers ||
         (tool === 'agy' &&
-          (source.policy?.mode !== 'self' ||
+          source.policy &&
+          (source.policy.mode !== 'self' ||
             (source.policy.vendors.length && !source.policy.vendors.includes('google'))))
       )
         return { rows, reason: 'policy' }
@@ -155,7 +158,7 @@ export function deviceCatalog(
       const base = hostRoute({ tool, model, provider }, env)
       const mode = input.execution === undefined ? (tool === 'pi' ? 'text' : 'ask') : input.execution
       need(permissions(base).modes.includes(mode), 'Select an agent that supports this Device policy')
-      const agent = withMode(base, mode, workers)
+      const agent = withMode(base, mode)
       if (model !== undefined) {
         const { rows } = await choices(tool as Tool, agent.binary!, true)
         need(

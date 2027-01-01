@@ -530,17 +530,30 @@ form {
   max-width: 360px;
   margin: 9vh auto;
 }
+form summary,
+.host-settings summary {
+  color: var(--accent);
+  cursor: pointer;
+  line-height: 44px;
+}
+form #pair-command {
+  display: block;
+  padding: 12px;
+}
+body:has(form:not([hidden])) header {
+  display: none;
+}
 form h1 {
   margin: 20px 0 10px;
 }
 form label {
   display: block;
   font-weight: 600;
-  margin: 28px 0 8px;
+  margin: 14px 0 8px;
 }
 form input,
 form button {
-  border-radius: 8px;
+  border-radius: 16px;
   width: 100%;
   padding: 12px 14px;
 }
@@ -551,6 +564,7 @@ form input {
   background: var(--surface);
 }
 form button {
+  border-radius: 24px;
   margin-top: 14px;
   background: #6254ce;
   color: white;

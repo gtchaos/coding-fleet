@@ -2095,7 +2095,7 @@ test('Device model selection follows the explicit Self policy and cannot upgrade
     ws.root,
     r.env,
     source,
-    { mode: 'self', auto: true, settings: { chatPermissions: 'auto' } },
+    { mode: 'self', settings: { chatPermissions: 'auto' } },
     new AbortController().signal,
   )
   const { agents, blocked } = await catalog.list(true)
@@ -2146,7 +2146,7 @@ test('Device model selection follows the explicit Self policy and cannot upgrade
     ws.root,
     r.env,
     { ...source, policy: { ...policy, permissions: 'ask' } },
-    { mode: 'self', auto: false, settings: { chatPermissions: 'ask' } },
+    { mode: 'self', settings: { chatPermissions: 'ask' } },
     new AbortController().signal,
   )
   assert.deepEqual(
@@ -2172,6 +2172,12 @@ test('the host rechecks the pinned scope and device at claim without starting a 
   const ordinary = sourceOf(repo.issue(target, ['chat', 'create']).grant)
   assert.equal(canSend(ordinary, agent, { mode: 'self', auto: true, settings: { chatPermissions: 'auto' } }), false)
   assert.equal(canSend(ordinary, agent, { mode: 'self', auto: false, settings: {} }), false)
+  const phoneAgent = { ...agent, deviceMode: 'auto' as const }
+  const execution = { mode: 'self' as const, auto: true, settings: { chatPermissions: 'ask' as const } }
+  assert.equal(canSend(ordinary, phoneAgent, execution), true)
+  assert.equal(canSend(sourceOf(repo.issue(target, ['chat']).grant), phoneAgent, execution), false)
+  assert.equal(canSend(ordinary, phoneAgent, { ...execution, mode: 'workers' }), false)
+  assert.equal(canSend(ordinary, phoneAgent, { ...execution, auto: false }), false)
   let source = sourceOf(authorizeDevice(ws, grant, 'chat'))
   const store = conversations(ws, 'owner', conversationBinding(agent))
   const send = (conversation?: string) =>
@@ -2249,7 +2255,7 @@ test('Device RPC persists the first reply without a viewer, shares one approval 
   const provision = { ...first, workspace: 'sibling', members: ['web'] }
   await assert.rejects(call(all.grant, provision), /Unexpected Device action field/)
   assert.equal(await call(all.grant, { op: 'receipt', requestId }), null)
-  await assert.rejects(call(all.grant, { ...first, agent: 'codex' }), /compatible|supports/)
+  await assert.rejects(call(all.grant, { ...first, agent: 'codex', execution: 'text' }), /compatible|supports/)
   const receipt = (await call(all.grant, first)) as { conversation: string; input: string }
   const { conversation } = receipt
   const next = repo.renew(all.grant, all.token)

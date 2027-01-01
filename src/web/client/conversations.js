@@ -14,7 +14,25 @@ globalThis.fleetChats = (() => {
       history.pushState(fleetTarget.state(state), '')
     }
     localStorage.setItem(state.scope, id)
+    // Keep only the current index behind a new sheet. Never carry a thread
+    // or its controls into a new conversation or a restored session.
+    const title = tab !== 6 && content.querySelector('.phone-title')
+    const list = content.querySelector('.conversation-list')
+    const offset = main.scrollTop
     go(6)
+    if (title && list && (id === 'new' || id === 'create-bot')) {
+      content.replaceChildren()
+      const scrim = add(content, 'div', '', 'sheet-context')
+      scrim.setAttribute('aria-hidden', 'true')
+      const index = add(scrim, 'div', '')
+      index.inert = true
+      index.append(title, list)
+      scrim.scrollTop = offset
+      scrim.onclick = () => history.back()
+      const loading = add(content, 'div', '', 'sheet-loading')
+      add(loading, 'span', t('Loading models…', '加载模型中…')).setAttribute('role', 'status')
+      button(loading, t('Cancel', '取消'), () => history.back(), 'plain')
+    }
   }
   function restore(info) {
     const id = localStorage.getItem(key(info, 'last'))
@@ -55,7 +73,11 @@ globalThis.fleetChats = (() => {
     back.hidden = false
     project.textContent = info.workspaceName
     hideDock()
-    content.replaceChildren()
+    const sheet = id === 'new' || id === 'create-bot'
+    const backdrop = sheet && content.querySelector('.sheet-context')
+    extras.close()
+    if (backdrop) content.replaceChildren(backdrop)
+    else content.replaceChildren()
     failures = 0
     status('Live')
     const fresh = id === 'new' || id.startsWith('bot-') || id === 'create-bot'
@@ -90,7 +112,7 @@ globalThis.fleetChats = (() => {
           'p',
           t(
             'Start a new chat to change the model or execution mode. This conversation stays here.',
-            '新建对话可切换模型或执行模式，当前对话会保留。',
+            '更换模型或模式需新建对话，原对话会保留。',
           ),
         )
         button(extras, t('New chat', '新建对话'), () => select('new'), 'primary')
@@ -106,43 +128,45 @@ globalThis.fleetChats = (() => {
       icon(roster, 'more')
     }
     if (fresh) {
-      const {
-        agents,
-        bots,
-        blocked = [],
-      } = allow.includes('create')
-        ? await fleetResource(prefix + '/options', undefined, signal)
-        : { agents: [], bots: [] }
-      if (!active()) return
+      // Let the user type while the native tools enumerate their models.
+      // Pending receipts and Bot homes must resolve their original route first.
+      const pending = JSON.parse(localStorage.getItem(draftKey) || '{}').requestId
       if (id.startsWith('bot-')) {
+        // A Bot already has a pinned model. Opening it needs no CLI discovery.
+        const { bots } = await fleetResource(prefix + '/inbox', undefined, signal)
+        if (!active()) return
         bot = bots.find((b) => 'bot-' + b.id === id)
         if (!bot) return go(0)
-        if (bot.home) {
-          const pending = JSON.parse(localStorage.getItem(draftKey) || '{}')
-          if (!pending.requestId) return select(bot.home, true)
-        }
+        if (bot.home && !pending) return select(bot.home, true)
         agent = bot.agent
         topic.textContent = bot.name
         menu()
-      }
-      if (!agents.length && (bot || !blocked.length) && !JSON.parse(localStorage.getItem(draftKey) || '{}').requestId) {
-        welcome(content, 'No available agent', 'Check agent setup and chat permissions on your Mac.')
+        welcome(content, bot.name, bot.role, bot.id)
+        fleetComposer.open({ ...editor, bot, agent, details })
         return
       }
-      if (id === 'create-bot') {
-        topic.textContent = 'Bots'
-        fleetComposer.createBot(info, agents, active, select, blocked)
+      let populate
+      if (allow.includes('create') && !pending) {
+        if (id === 'create-bot') {
+          topic.textContent = 'Bots'
+          populate = fleetComposer.createBot(info, active, select)
+        } else populate = fleetComposer.open({ ...editor, loading: true })
+      }
+      const { agents, blocked = [] } = allow.includes('create')
+        ? await fleetResource(prefix + '/options', undefined, signal)
+        : { agents: [] }
+      if (!active()) return
+      if (populate) return populate(agents, blocked)
+      if (!agents.length && !pending) {
+        content.replaceChildren()
+        welcome(
+          content,
+          t('No available agent', '暂无可用 Agent'),
+          t('Check agent setup on your Mac.', '请检查 Mac 上的 Agent 设置。'),
+        )
         return
       }
-      if (bot) welcome(content, bot.name, bot.role, bot.id)
-      fleetComposer.open({
-        ...editor,
-        bot,
-        agent,
-        agents: bot ? [] : agents,
-        blocked: bot ? [] : blocked,
-        details: bot ? details : undefined,
-      })
+      fleetComposer.open({ ...editor, agents, blocked })
       return
     }
     menu()
@@ -175,7 +199,7 @@ globalThis.fleetChats = (() => {
       live.replaceChildren()
       const author = bot?.name ?? toolName(agent?.tool) ?? 'Agent'
       if (stream?.streaming) {
-        const { block } = messageRow(author, undefined, false, agent?.tool, live)
+        const { block } = messageRow(author, undefined, false, agent?.tool, live, bot?.id)
         const progress = stream.tools?.at(-1) || stream.progress || t('Replying…', '正在回复…')
         add(block, 'small', progress, 'progress')
         if (stream.text) globalThis.renderMarkdown(add(block, 'div', '', 'markdown'), stream.text)
@@ -202,7 +226,7 @@ globalThis.fleetChats = (() => {
       if (next !== offered) {
         offered = next
         controls.replaceChildren()
-        if (stream?.needsApproval) add(controls, 'p', 'Approval needed on Host')
+        if (stream?.needsApproval) add(controls, 'p', t('Approval needed on Host', '等待电脑端批准'))
         if (attempt && prompt && allow.includes('approval')) {
           add(controls, 'p', prompt.title)
           const actions = add(controls, 'div', '', 'actions')
@@ -212,7 +236,7 @@ globalThis.fleetChats = (() => {
             )
         }
         if (attempt && stream.streaming && allow.includes('stop'))
-          button(controls, 'Stop reply', () => command('stop', { attempt }), 'stop')
+          button(controls, t('Stop reply', '停止回复'), () => command('stop', { attempt }), 'stop')
       }
       if (pinned) main.scrollTop = main.scrollHeight
     }
@@ -237,7 +261,14 @@ globalThis.fleetChats = (() => {
           : item.from === 'agent'
             ? (bot?.name ?? toolName(agent?.tool) ?? 'Agent')
             : item.from
-        const { block } = messageRow(label, item.createdAt, mine, agent?.tool, timeline)
+        const { block } = messageRow(
+          label,
+          item.createdAt,
+          mine,
+          agent?.tool,
+          timeline,
+          item.from === 'agent' ? bot?.id : undefined,
+        )
         if (mine) {
           const role = bot && item === items[0] && !more ? 'You are ' + bot.name + '. ' + bot.role + '\n\n' : ''
           if (role && item.body?.startsWith(role)) {

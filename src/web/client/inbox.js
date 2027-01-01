@@ -11,7 +11,8 @@ globalThis.fleetIndex = (() => {
   function group(parent, name) {
     const block = add(parent, 'details', '', 'chat-group')
     block.open = true
-    const title = add(block, 'summary', name)
+    const title = add(block, 'summary', '')
+    add(title, 'span', name)
     icon(title, 'next')
     return block
   }
@@ -24,7 +25,7 @@ globalThis.fleetIndex = (() => {
     const workspace = info.workspaceName ?? data.workspaceName ?? data.workspace
     const pending = localStorage.getItem(fleetChats.key(info, 'draft', 'new'))
     const queryLabel = botPage
-      ? t('Search bots', '搜索 bots')
+      ? t('Search bots', '搜索 Bots')
       : activity
         ? t('Search activity', '搜索活动')
         : t('Search chats', '搜索对话')
@@ -50,7 +51,12 @@ globalThis.fleetIndex = (() => {
       function row(container, item, bot) {
         const control = add(container, 'button', '', 'chat-row')
         control.onclick = () => select(item?.conversation ?? 'bot-' + bot.id)
-        if (bot) face(control, bot.id)
+        if (container.className === 'chat-group') {
+          const dot = add(control, 'span', '', 'chat-dot')
+          if (item?.unread) dot.dataset.unread = 'true'
+          const mark = add(control, 'span', '', 'chat-brand')
+          brand(mark, item.agent?.tool)
+        } else if (bot) face(control, bot.id)
         else avatar(control, item.agent?.tool)
         const copy = add(control, 'span', '', 'chat-copy')
         add(copy, 'strong', bot?.name ?? item.title)

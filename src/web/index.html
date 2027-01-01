@@ -39,7 +39,8 @@
       <form hidden>
         <img src="/icon.svg" alt="" width="56" height="56">
         <h1>Pair this device</h1>
-        <p>Run <code id="pair-command">fleet pair</code> on your computer. Enter the code within five minutes.</p>
+        <p id="pair-hint"></p>
+        <details><summary id="pair-help"></summary><code id="pair-command">fleet pair</code></details>
         <label for="code">Pairing code</label>
         <input id="code" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="16" required>
         <button type="submit">Connect to Fleet</button>

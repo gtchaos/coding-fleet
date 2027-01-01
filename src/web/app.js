@@ -6,6 +6,15 @@ const project = document.querySelector('#project')
 const statusLabel = document.querySelector('#status')
 const code = document.querySelector('#code')
 const error = document.querySelector('#error')
+document.documentElement.lang = fleetLabel('en', 'zh-Hans')
+form.querySelector('#pair-hint').textContent = fleetLabel(
+  'Enter the code from your computer within five minutes.',
+  '输入电脑上显示的配对码，五分钟内有效。',
+)
+form.querySelector('#pair-help').textContent = fleetLabel('Run on your computer to get a code', '如何获取配对码')
+form.querySelector('label').textContent = fleetLabel('Pairing code', '配对码')
+form.querySelector('button[type=submit]').textContent = fleetLabel('Connect to Fleet', '连接 Fleet')
+form.querySelector('.cancel').textContent = fleetLabel('Cancel', '取消')
 if (location.protocol === 'https:')
   document.querySelector('#pair-command').textContent += ' --origin ' + location.origin
 // Keep stream and mutations on one credential for this page lifetime.
@@ -27,17 +36,32 @@ function showConnection() {
   const line = content.querySelector('.connection-info')
   if (!line) return
   const details = [statusLabel.textContent]
-  if (connection.frame) details.push('Last update ' + connection.frame.toLocaleTimeString())
-  if (connection.latency !== undefined) details.push('First snapshot ' + connection.latency + ' ms')
-  if (connection.issue) details.push('Last interruption: ' + connection.issue)
+  if (connection.frame) details.push(fleetLabel('Last update ', '更新于 ') + connection.frame.toLocaleTimeString())
+  if (connection.latency !== undefined)
+    details.push(fleetLabel('First snapshot ', '首次加载 ') + connection.latency + ' ms')
+  if (connection.issue) details.push(fleetLabel('Last interruption: ', '上次中断 · ') + connection.issue)
   line.textContent = details.join(' · ')
 }
 function status(text) {
-  statusLabel.textContent = text
+  statusLabel.textContent = fleetLabel(
+    text,
+    {
+      Live: '已连接',
+      Connecting: '连接中',
+      Offline: '离线',
+      Paused: '已暂停',
+      Unavailable: '暂不可用',
+      Reconnecting: '重新连接中',
+      'Not paired': '未配对',
+      'Rate limited': '请稍后再试',
+    }[text] ?? text,
+  )
   statusLabel.classList.toggle('live', text === 'Live')
   if (['Offline', 'Rate limited', 'Unavailable', 'Reconnecting'].includes(text))
     connection.issue =
-      (text === 'Reconnecting' ? 'Stream interrupted' : text) + ' at ' + new Date().toLocaleTimeString()
+      (text === 'Reconnecting' ? fleetLabel('Stream interrupted', '连接中断') : statusLabel.textContent) +
+      fleetLabel(' at ', ' ') +
+      new Date().toLocaleTimeString()
   showConnection()
 }
 const lifecycle = fleetConnection.lifecycle(globalThis, connect)
@@ -48,10 +72,13 @@ function resume() {
   lifecycle.resume(!data)
 }
 function forgetPairing(card) {
-  button(card, 'Forget on this browser', () => {
+  button(card, fleetLabel('Forget on this browser', '从此浏览器移除'), () => {
     if (
       !window.confirm(
-        'Remove this pairing and its drafts from this browser? Host access and running work will continue.',
+        fleetLabel(
+          'Remove this pairing and its drafts from this browser? Host access and running work will continue.',
+          '移除本浏览器的配对和草稿？电脑端授权仍然有效，正在运行的任务会继续。',
+        ),
       )
     )
       return
@@ -81,7 +108,9 @@ function pair(renew = false) {
     if (credential === fleetTarget.load()?.token) fleetTarget.forget()
     credential = null
   }
-  form.querySelector('h1').textContent = renew ? 'Update pairing' : 'Pair this device'
+  form.querySelector('h1').textContent = renew
+    ? fleetLabel('Update pairing', '更新配对')
+    : fleetLabel('Pair this device', '配对这台设备')
   form.querySelector('.cancel').hidden = !renew
   code.value = error.textContent = ''
   history.replaceState(null, '')
@@ -118,10 +147,16 @@ form.onsubmit = async (event) => {
         const pending = code.value
         pair()
         code.value = pending
-        error.textContent = 'Previous access expired. Tap Connect to Fleet to pair again.'
+        error.textContent = fleetLabel(
+          'Previous access expired. Tap Connect to Fleet to pair again.',
+          '授权已过期，请点「连接 Fleet」重新配对。',
+        )
         return
       }
-      error.textContent = 'Invalid or expired code. Request a new code for this address.'
+      error.textContent = fleetLabel(
+        'Invalid or expired code. Request a new code for this address.',
+        '配对码无效或已过期，请在电脑上重新获取。',
+      )
       return
     }
     if (!res.ok) throw Error()
@@ -133,7 +168,10 @@ form.onsubmit = async (event) => {
     form.hidden = true
     connect(true)
   } catch {
-    error.textContent = 'Pairing unavailable. Check your connection and reload to sign in again.'
+    error.textContent = fleetLabel(
+      'Pairing unavailable. Check your connection and reload to sign in again.',
+      '配对失败，请检查网络后重新加载。',
+    )
   }
 }
 // A callback from an old stream must never replace the newly selected Run.
@@ -168,7 +206,7 @@ async function connect(navigation = false) {
       add(card, 'small', info.origin)
       add(card, 'small', info.host + ' · ' + info.features.join(', '))
       add(card, 'p', info.allow.join(' · ') || 'Connected · status only')
-      button(card, 'Update pairing', () => pair(true))
+      button(card, fleetLabel('Update pairing', '更新配对'), () => pair(true))
       forgetPairing(card)
       if (info.allow.includes('terminal')) fleetWorkbench.terminalView(add(content, 'div', '', 'workbench'))
     } catch (error) {
@@ -263,6 +301,7 @@ async function connect(navigation = false) {
           refresh()
           connection.frame = new Date()
           connection.latency = Math.max(0, connection.frame.getTime() - started)
+          connection.stream = active
         }
         live = true
         failures = 0
@@ -382,7 +421,7 @@ const headings = [
   fleetLabel('More', '更多'),
   'Code',
   'Terminal',
-  'Host',
+  fleetLabel('Host', '电脑'),
   '',
   fleetLabel('Updates', '动态'),
   'Bots',
@@ -416,6 +455,18 @@ function go(index, id = '') {
   extras.close()
   sheet.close()
   notice.hidden = true
+  // The mobile tabs and Host all read the same workspace stream. Opening
+  // a fresh socket on every tap can exhaust the per-device stream limit.
+  const shared = (page) => pages.includes(page) || page === 5
+  const keepStream =
+    saved?.features?.includes('conversations') &&
+    !selected &&
+    !id &&
+    shared(tab) &&
+    shared(index) &&
+    connection.stream === lifecycle.current &&
+    lifecycle.current &&
+    !lifecycle.current.signal.aborted
   const restoring = selected && !id && tab === index
   if (id && !selected) listOffset = main.scrollTop
   hiddenOffset = undefined
@@ -444,7 +495,7 @@ function go(index, id = '') {
     render()
   } else add(content, 'p', 'Loading…')
   if (restoring) main.scrollTop = listOffset
-  connect(true)
+  if (!keepStream) connect(true)
 }
 const clock = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' })
 function stamp(value) {
@@ -890,9 +941,10 @@ function conversation(run, current) {
     replyStatus.setAttribute('role', 'status')
   }
 }
-function messageRow(label, at, mine = false, tool, parent = content) {
+function messageRow(label, at, mine = false, tool, parent = content, botId) {
   const row = add(parent, 'article', '', mine ? 'mine' : 'reply')
-  if (!mine) avatar(row, tool)
+  if (!mine && botId) fleetIndex.face(row, botId)
+  else if (!mine) avatar(row, tool)
   const block = add(row, 'div', '')
   const meta = add(block, 'small', label)
   if (at) add(meta, 'time', stamp(at))
@@ -1037,8 +1089,10 @@ function render({ position } = {}) {
       add(info, 'small', hint)
       icon(add(row, 'span', '', 'chevron'), 'next')
     }
-    if (canReview) tool(3, 'Code', 'code', 'Files, changes and commits')
-    if (data.allow.includes('terminal')) tool(4, 'Terminal', 'terminal', 'Open a shell on this host')
+    if (canReview)
+      tool(3, fleetLabel('Code', '代码'), 'code', fleetLabel('Files, changes and commits', '文件、改动与提交'))
+    if (data.allow.includes('terminal'))
+      tool(4, fleetLabel('Terminal', '终端'), 'terminal', fleetLabel('Open a shell on this host', '在电脑上打开终端'))
     tool(
       5,
       fleetLabel('Host', '电脑'),
@@ -1062,10 +1116,10 @@ function render({ position } = {}) {
     else add(content, 'p', 'No compatible agent available. Check the CLI setup on the host.')
   }
   if (tab === 5) {
-    const home = add(content, 'div', '', 'workbench')
+    const home = add(content, 'div', '', 'workbench host-settings')
     const connectionCard = add(home, 'section', '', 'device')
-    add(connectionCard, 'strong', 'Connection')
-    add(connectionCard, 'p', 'Paired root · ' + paired)
+    add(connectionCard, 'strong', fleetLabel('Connection', '连接'))
+    add(connectionCard, 'p', fleetLabel('Paired root · ', '工作区 · ') + paired)
     add(connectionCard, 'small', location.origin)
     add(connectionCard, 'p', '', 'connection-info')
     showConnection()
@@ -1074,13 +1128,42 @@ function render({ position } = {}) {
     fleetWorkbench.previews(home)
     if (data.allow.includes('agents')) fleetWorkbench.agentCard(home)
     const card = add(home, 'section', '', 'device')
-    icon(add(card, 'strong', data.allow.length ? 'Observe · ' + data.allow.join(' · ') : 'Read-only access'), 'eye')
-    add(card, 'p', 'Use a new code from your host to replace access for this browser.')
+    icon(add(card, 'strong', fleetLabel('Device access', '设备权限')), 'eye')
+    const grants = {
+      read: '查看',
+      chat: '聊天',
+      create: '新建对话',
+      decision: '决策',
+      stop: '停止',
+      approval: '批准操作',
+      terminal: '终端',
+      code: '代码',
+      maintain: '维护',
+      agents: 'Agent',
+      projects: '项目',
+      publish: '发布',
+    }
+    add(
+      card,
+      'p',
+      data.allow.map((key) => fleetLabel(key, grants[key] ?? key)).join(' · ') ||
+        fleetLabel('Read-only access', '只读'),
+    )
+    if (data.allow.includes('create') && !target?.policy)
+      add(
+        card,
+        'p',
+        fleetLabel(
+          'Auto (YOLO) can edit files and run commands without asking.',
+          '自动（YOLO）可直接修改文件、执行命令，无需逐次确认。',
+        ),
+      )
     void fleetInbox.pushControl(card)
-    button(card, 'Update pairing', () => pair(true))
+    button(card, fleetLabel('Update pairing', '更新配对'), () => pair(true))
     forgetPairing(card)
-    add(card, 'p', 'To disconnect this browser, run this command on the host.')
-    add(card, 'code', 'fleet pair revoke ' + fleetTarget.load().info.id)
+    const revoke = add(card, 'details', '')
+    add(revoke, 'summary', fleetLabel('Revoke access from your computer', '如何在电脑上撤销授权'))
+    add(revoke, 'code', 'fleet pair revoke ' + fleetTarget.load().info.id)
     return
   }
   const query = filter.value.trim().toLowerCase()

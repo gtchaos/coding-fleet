@@ -65,7 +65,7 @@ fleet pair --qr --allow chat,create,decision
 
 **Full OS account access.** `fleet pair --qr --allow-all` grants every [capability](#grant-control-to-a-trusted-browser) and the workspace Agent policy. This includes shell access, tool approvals, Host maintenance, publication and merge. Check the displayed account, target and policy before sharing the code. The Host's Ask or Auto setting and delivery checks still apply.
 
-Use `--allow read,chat,create,decision,stop` for the previous limited set. With a custom list, add `--agent-policy` only alongside `chat,create`. Use `--allow-all` on its own. Existing grants keep their original permissions, including on renewal.
+**Only give `chat,create` to a trusted device.** In Self mode the device can choose Auto (YOLO) and act as the Host account. This also applies to existing pairings with these grants. Add `--agent-policy` to enforce the displayed Host policy instead. Use `--allow-all` on its own.
 
 Keep the Server terminal open. Issue each code privately with `fleet pair`. Pass `--renew DEVICE_ID` to rotate a valid credential without changing its permissions. Redeem the code in the original paired browser before expiry. A new pairing replaces the old grant and leaves workspace shells running.
 
@@ -190,7 +190,7 @@ fleet pair --qr --allow-all
 | Grant | On the phone | Boundary |
 | --- | --- | --- |
 | read | Read Conversations and Runs. | Includes past and future history. |
-| create | Start a Conversation or save a Bot profile for this Device. | Requires chat. Choose only a model offered by an eligible adapter. The phone cannot set a command, publication policy or workspace. |
+| create | Start a Conversation or save a Bot profile for this Device. | Requires chat. Allows full OS account access via Auto unless restricted by an explicit policy. Choose only a model offered by an eligible adapter. The phone cannot set a command, publication policy or workspace. |
 | chat | Type in the bottom composer. Tap Message beside another eligible participant to switch recipients. Check the @name before sending. | Direct Run messages and new managed Runs require an explicit Workers policy with automatic execution enabled. Queue text for an idle or running Leader or a running Worker. Sending may trigger commands, edits, network activity or paid model use under the Run's existing policy. |
 | decision | Tap Answer on an ordinary question and submit an option or a short answer. | The first valid response wins. This cannot authorize tools or governance approvals. |
 | approval | Read the command and requester, then choose **Deny** or **Allow once**. | Only a pending native tool request for this Conversation or Run and attempt. This grant gives full OS account access. No session-wide permission, publication or policy changes. |
@@ -217,7 +217,7 @@ In a new Conversation or Bot, choose the agent, model and execution mode. Each B
 | Antigravity (agy) | Default or Plan with terminal sandboxing. | Accept edits in the native session. | Native Auto and Fleet automatic decisions. |
 | Pi | Text only disables tools. Read only allows read, grep, find and ls. | Add edit and write. | Also enable Bash. |
 
-For ordinary pairing only restricted Claude Ask and Pi text chat are available. The Host must authorize its Self agent policy for Codex, Antigravity and Pi file access. Auto-edit and Auto require both an Auto pairing ceiling and the current Host Auto setting. Workers keep their separate delegation policy. Approval on the phone needs a separate approval grant. Ask follows native requests and can allow routine operations without prompting.
+With `chat,create` in Self mode, the phone can choose any mode offered by its agent. The default is Ask, or Text only for Pi. Auto lets the agent edit files and run commands without further confirmation. Pairings with an explicit Agent policy still require both an Auto ceiling and the current Host Auto setting for Auto-edit and Auto. Workers keep their separate delegation policy. Approval on the phone needs a separate approval grant. Ask follows native requests and can allow routine operations without prompting.
 
 Pi uses a tool allowlist, with extensions, MCP and project configuration disabled in these Device sessions. Its file tools can access files outside the project under the Host account. Pi does not offer per-command approval here. Antigravity must confirm the selected mode before the first prompt.
 

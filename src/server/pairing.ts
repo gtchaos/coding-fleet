@@ -85,7 +85,9 @@ export function pairing(
         ' · vendors ' +
         (policy.vendors.join(', ') || 'all configured'),
     )
-  if (policy || access.includes('terminal') || access.includes('approval'))
+  if (!policy && access.includes('create'))
+    lines.push('Choose Auto (YOLO) per chat to run commands and edit files without further approval.')
+  if (policy || access.includes('create') || access.includes('terminal') || access.includes('approval'))
     lines.unshift(
       'Warning · Full OS account access as ' +
         os.userInfo().username +
