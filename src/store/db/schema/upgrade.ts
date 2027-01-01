@@ -17,7 +17,7 @@ export const createTables = version19.source + runDirectorySQL
 // A fresh profile executes only the current definition.
 export interface Upgrade {
   version: number
-  rebuild?: true
+  rebuild?: true | 'parents'
   source: string
   apply(db: DatabaseSync): void
   verify?(db: DatabaseSync): void
@@ -129,11 +129,22 @@ export function upgradeOnOpen(reader: DatabaseSync, openWriter: () => DatabaseSy
   if (plan.some((step) => step.rebuild)) requireIdle(reader)
   const db = openWriter()
   try {
+    // Dropping a parent table would cascade deletes even with deferred keys.
+    // This private writer is closed after the rebuild. Check all references
+    // before committing the version, including optional tables.
+    const replaceParents = plan.some((step) => step.rebuild === 'parents')
+    if (replaceParents) db.exec('PRAGMA foreign_keys=OFF')
     runLifecycleWriteTransaction(db, 'upgrade_profile', () => {
       const steps = pending(db)
       if (!steps.length) return
+      if (steps.some((step) => step.rebuild === 'parents'))
+        need(
+          replaceParents && db.prepare('PRAGMA foreign_keys').get()?.foreign_keys === 0,
+          'Retry the Fleet database rebuild',
+        )
       for (const step of steps) step.apply(db)
       checkLayout(db, schema.current)
+      verifyCurrentLayout(db, schema)
       need(!db.prepare('PRAGMA foreign_key_check').get(), 'Invalid Fleet foreign keys after upgrade')
       db.exec('PRAGMA user_version=' + latest)
     })
