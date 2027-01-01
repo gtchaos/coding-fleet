@@ -16,7 +16,22 @@ const none = new Set<string>()
 const owner = { runCheckouts: none, inUse: () => false }
 const discover = (dir: string) => discoverWorkspace(dir, none)
 function setup(t: test.TestContext) {
-  const { tmp, cwd, git } = repo(t)
+  const { tmp, cwd, git, bin } = repo(t)
+  // Discovery clears inherited GIT_* settings. Isolate the system filters at
+  // the Git executable so repository and worktree filters still apply.
+  const previous = process.env.PATH!
+  fs.writeFileSync(
+    path.join(bin, 'git'),
+    `#!/bin/sh
+export GIT_CONFIG_NOSYSTEM=1
+PATH="\${PATH#*:}" exec git "$@"
+`,
+    { mode: 0o755 },
+  )
+  process.env.PATH = bin + path.delimiter + previous
+  t.after(() => {
+    process.env.PATH = previous
+  })
   const request = (id: string) => ({ id, generation: beginCatalogEdit() })
   const project = createProject(request('project'), 'Store')
   const api = path.join(tmp, 'API')
