@@ -9,7 +9,6 @@ import path from 'node:path'
 import { need } from '../../../governance/git.ts'
 import type { Run, NewRun } from '../../../types.ts'
 import { query, transaction } from '../orchestration-connection.ts'
-import { generateId } from '../generated-id.ts'
 import {
   checkFollowUp,
   linkedConversation,
@@ -96,7 +95,12 @@ export function loadRun(dir: string, mail: Projection = 'all', request?: Request
   return result
 }
 
-export function writeRun(dir: string, state: NewRun & { updated: string }, previous?: ReturnType<typeof loadRun>) {
+export function writeRun(
+  dir: string,
+  state: NewRun & { updated: string },
+  source: { id: string } | ReturnType<typeof loadRun>,
+) {
+  const previous = 'state' in source ? source : undefined
   const { name, tasks, mail, updated, startRequest, project, ...rest } = state
   need(name === path.basename(dir), 'Run identity changed')
   if (previous)
@@ -105,7 +109,7 @@ export function writeRun(dir: string, state: NewRun & { updated: string }, previ
   if (project) rest.root = project.parent
   const changes = messageChanges(mail ?? [], previous?.state.mail ?? [])
   const { metadata, historyCount, saveHistory } = prepareRun(rest, previous?.state.leader?.attempts)
-  const run = previous?.id ?? generateId('run')
+  const run = source.id
   const binding = directory(dir)
   transaction((db) => {
     if (previous) {

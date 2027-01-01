@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- New worker branches use `fleet/<run-id>/tasks/<task-id>` and new multi-repository task branches use `fleet/<run-id>/project`. Fleet also uses the Run ID for new worker checkout parents and independent forks. Existing branches and checkouts stay in place. Use the recorded branch and path in `fleet history --json` instead of constructing them from a Run name.
+
 ## v0.8.0 — 2027-01-01
 
 - **Breaking upgrade from v0.6.x or v0.7.0.** Start with a fresh profile. Schema 1 and its snapshots stay with the old build. See the [upgrade instructions](README.md#install) before replacing Fleet. In-place upgrades start at schema 13.

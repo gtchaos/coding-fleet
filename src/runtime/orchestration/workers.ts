@@ -92,10 +92,14 @@ export function ready(s: Run, name: string) {
   return t
 }
 
-function checkout(s: Run, t: Task, base: string, suffix = '') {
+function taskBranch(run: string, name: string) {
+  return 'fleet/' + run + '/tasks/' + name
+}
+
+function checkout(s: Run, t: Task, run: string, base: string, suffix = '') {
   safeWorkspace(s)
   const name = t.id + suffix
-  const branch = 'fleet/' + s.name + '/' + name,
+  const branch = taskBranch(run, name),
     worktree = path.join(s.workspace, name)
   need(!fs.lstatSync(worktree, { throwIfNoEntry: false }), 'Worktree collision')
   const made = gitResult(s.root, ['worktree', 'add', '-b', branch, worktree, base])
@@ -112,7 +116,7 @@ export function available(s: Run): asserts s is PlannedRun {
   need(s.audits.at(-1)?.state !== 'running', 'Audit in progress')
 }
 // Runs inside the caller's transaction, after the caller's own checks, so a refused command reserves nothing.
-export function reserveWorktree(s: Run, t: Task) {
+export function reserveWorktree(s: Run, t: Task, run: string) {
   need(s.workspace, 'Missing worktree parent')
   const head = commit(s.root, planRef(s))
   need(t.state === 'pending' && slots(s) > 0, 'Already claimed or concurrency limit reached')
@@ -121,15 +125,15 @@ export function reserveWorktree(s: Run, t: Task) {
   // A process that died between the checkout and its record left one behind. It may hold a hook's output, so keep it.
   const left =
     fs.existsSync(path.join(s.workspace, t.id)) ||
-    !gitResult(s.root, ['rev-parse', '-q', '--verify', 'refs/heads/fleet/' + s.name + '/' + t.id]).status
-  checkout(s, t, head, t.failedChecks || left ? '-' + randomUUID().slice(0, 8) : '')
+    !gitResult(s.root, ['rev-parse', '-q', '--verify', 'refs/heads/' + taskBranch(run, t.id)]).status
+  checkout(s, t, run, head, t.failedChecks || left ? '-' + randomUUID().slice(0, 8) : '')
   t.state = 'claimed'
 }
 export function claim(dir: string, name: string) {
-  return edit(dir, (s) => {
+  return edit(dir, (s, _, run) => {
     available(s)
     const t = ready(s, name)
-    reserveWorktree(s, t)
+    reserveWorktree(s, t, run)
     const rules = t.agent.tool === 'native' && instructions('Worker')
     return rules ? { ...t, brief: nativeBrief(s, t, rules) } : t
   })
@@ -384,7 +388,7 @@ export function authorizeAttempt(s: Run, t: Task, a: Fields) {
 }
 
 export async function launch(dir: string, name: string, a: Fields, command: string) {
-  const { attempt, t, prompt, runName, writer } = claiming(dir, (s, claim) => {
+  const { attempt, t, prompt, runName, writer } = claiming(dir, (s, claim, run) => {
     available(s)
     const t = ready(s, name)
     if (a.dispatch)
@@ -413,7 +417,7 @@ export async function launch(dir: string, name: string, a: Fields, command: stri
     } else {
       if (!a.dispatch && t.state === 'pending') {
         need(t.type === 'verify' || !a['verify-only'], 'Verification requires a recorded attempt')
-        reserveWorktree(s, t)
+        reserveWorktree(s, t, run)
       }
       need(
         a.dispatch ? t.state === 'dispatching' : ['claimed', 'dispatch_failed'].includes(t.state),
@@ -553,7 +557,7 @@ function changeReviewer(s: PlannedRun, agent: Route, summary: string) {
 
 // Carry tracked and non-ignored changes into a new checkout. Never reuse private files.
 export function handoff(dir: string, name: string, a: Fields) {
-  return edit(dir, (s) => {
+  return edit(dir, (s, _, run) => {
     available(s)
     need(text(a.summary) && a.summary.length <= 2000, 'Supply a handoff summary')
     const t = name === 'review' ? undefined : ready(s, name)
@@ -634,7 +638,7 @@ export function handoff(dir: string, name: string, a: Fields) {
     const rules = agent.tool === 'native' && instructions('Worker')
     transferMail(s, t)
     const { worktree: previous, base } = claimed(t)
-    const moved = checkout(s, t, base, '-' + randomUUID().slice(0, 8))
+    const moved = checkout(s, t, run, base, '-' + randomUUID().slice(0, 8))
     git(moved.worktree, 'read-tree', '-m', '-u', base, tree)
     ;(t.retained ??= []).push(previous)
     Object.assign(t, {

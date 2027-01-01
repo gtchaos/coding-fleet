@@ -3024,7 +3024,10 @@ test('fork a Claude worker at committed HEAD and rejoin only from the original R
   const parent = path.join(before.workspace, '.forks'),
     dest = path.join(parent, fs.readdirSync(parent)[0])
   assert.equal(fs.readFileSync(path.join(dest, 'fork-only'), 'utf8'), worker.attempts.at(-1).session)
-  assert.match(r.git(dest, 'branch', '--show-current'), /^fleet-fork\/demo\/api-/)
+  assert.equal(
+    r.git(dest, 'branch', '--show-current'),
+    'fleet-fork/' + path.basename(before.workspace) + '/' + path.basename(dest),
+  )
   assert.equal(r.git(dest, 'rev-parse', 'HEAD'), r.git(worker.worktree, 'rev-parse', 'HEAD'))
   assert.equal(fs.existsSync(path.join(dest, 'api')), false)
   assert.equal(fs.readFileSync(path.join(worker.worktree, 'api'), 'utf8'), 'managed')

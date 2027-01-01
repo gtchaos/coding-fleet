@@ -87,9 +87,9 @@ export function taskRoot(s: Pick<Run, 'root' | 'project'>) {
   return s.root
 }
 
-export async function createTask(parent: string, members: string, name: string, authorize: () => void) {
+export async function createTask(parent: string, members: string, run: string, authorize: () => void) {
   parent = fs.realpathSync(parent)
-  need(/^[a-z0-9][a-z0-9-]{0,47}$/.test(name), 'Invalid task name')
+  need(/^run_[a-f0-9]{24}$/.test(run), 'Invalid Run ID')
   const parentId = identity(parent)
   const selected = selectMembers(parent, members).map((name) => {
     const { root, source } = sourceRoot(parent, name)
@@ -99,8 +99,9 @@ export async function createTask(parent: string, members: string, name: string, 
   fs.mkdirSync(home, { recursive: true, mode: 0o700 })
   identity(home)
   need(!workspace(home).repository, 'Use a non-Git ~/fleet-worktrees directory')
-  const root = fs.mkdtempSync(path.join(home, name + '-'))
-  const branch = 'fleet/' + path.basename(root)
+  const root = path.join(home, run)
+  fs.mkdirSync(root, { mode: 0o700 })
+  const branch = 'fleet/' + run + '/project'
   const gitLocal = ['-c', 'core.hooksPath=/dev/null']
   const task: ProjectTask = { parent, branch, identity: identity(root), members: [] }
   const created = new Set<string>()

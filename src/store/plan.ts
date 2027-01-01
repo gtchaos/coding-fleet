@@ -5,7 +5,8 @@ import path from 'node:path'
 import { git, commit, inside, text, need, unique, planCommands, gitResult } from '../governance/git.ts'
 import { route, capabilities, discover } from '../agents/agents.ts'
 import { id, location, save, edit, read } from './store.ts'
-import { requireProject } from './workspace.ts'
+import { generateId } from './db/generated-id.ts'
+import { requireProject, runCheckoutParent } from './workspace.ts'
 import { independent } from './rules.ts'
 
 // What a plan may contain, and how a trusted plan becomes a Run.
@@ -84,6 +85,7 @@ export function init(
   need(text(branch) && text(base), 'Supply a trusted base and integration branch')
   need(!branch.startsWith('fleet/'), 'Name the integration branch outside fleet/, which holds task branches')
   git(root, 'check-ref-format', '--branch', branch)
+  const newId = ws.list.includes(name) ? undefined : generateId('run')
   const ref = 'refs/heads/' + branch
   const sha = commit(root, base)
   // Create the dedicated branch when it is missing, so no agent has to run Git for it. An existing one must sit at the base.
@@ -119,7 +121,7 @@ export function init(
     'Only one native host vendor',
   )
   const found = discover()
-  const state: Omit<PlannedRun, 'mail' | 'updated' | 'permissions'> = {
+  const state: Omit<PlannedRun, 'mail' | 'updated' | 'permissions' | 'workspace'> = {
     vendors,
     name,
     root,
@@ -136,7 +138,6 @@ export function init(
     routes,
     audits: [],
     detected: Object.keys(found),
-    workspace: path.join(path.dirname(root), path.basename(root) + '-fleet', name),
   }
   function authorize(allowed: string[] = []) {
     const detected = capabilities(found)
@@ -154,7 +155,7 @@ export function init(
   }
   fs.mkdirSync(path.dirname(dir), { recursive: true, mode: 0o700 })
   if (fs.existsSync(dir)) {
-    edit(dir, (waiting) => {
+    edit(dir, (waiting, _, run) => {
       const last = waiting.audits.at(-1)
       if (waiting.ref && waiting.design && !waiting.designApproval && last?.plan && last.state === 'fail') {
         need(
@@ -186,11 +187,22 @@ export function init(
         policy.permissions === undefined && policy.autoPublish === undefined,
         'Permissions and publication were set when this Run started',
       )
-      Object.assign(waiting, state)
+      Object.assign(waiting, state, { workspace: waiting.workspace ?? runCheckoutParent(root, run) })
     })
   } else {
     authorize(vendors)
-    save(dir, { ...state, mail: [], permissions: policy.permissions ?? 'auto', autoPublish: policy.autoPublish })
+    need(newId, 'Run directory changed')
+    save(
+      dir,
+      {
+        ...state,
+        workspace: runCheckoutParent(root, newId),
+        mail: [],
+        permissions: policy.permissions ?? 'auto',
+        autoPublish: policy.autoPublish,
+      },
+      { run: newId },
+    )
   }
   return { run: name, base: sha, tasks: tasks.map((t) => t.id), ...(complex ? { next: 'fleet audit --design' } : {}) }
 }
