@@ -87,6 +87,8 @@ Before sending your first message in a new chat, Fleet asks you to choose how to
 
 Fleet remembers your choice in `~/.coding-fleet/orchestration.db` for new chats across projects. To change the saved choice, use `/permissions` in a blank chat and confirm the new setting on your next message. Start with `fleet --permissions ask` or `fleet --permissions auto` to override the choice for that launch. Existing Conversations and Runs keep their own policy. Standalone terminals use the native CLI’s settings. The `fleet run` and `fleet init` subcommands still default to `auto`.
 
+When a live Codex thread starts or resumes, Fleet checks the working directory, sandbox mode and approval policy reported by Codex. If Codex refuses the thread or cannot confirm those settings, Fleet keeps the message pending. Check the workspace and native configuration before retrying.
+
 ### Agent support
 
 Every adapter passes the offline suite against a stand-in CLI. Its tier says how far a real CLI has exercised it. `/agents` shows support tiers. `fleet doctor` and `/doctor` also show the CLI version each adapter was checked on.

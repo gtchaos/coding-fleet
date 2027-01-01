@@ -12,7 +12,7 @@ import { endpoint } from '../src/runtime/rpc/endpoint.ts'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { testFolder, until, cli, openScreen, typesKeys } from './helpers.ts'
+import { codexPolicy, testFolder, until, cli, openScreen, typesKeys } from './helpers.ts'
 import { route } from '../src/agents/agents.ts'
 import { conversationBinding, conversationHost, TurnStopped } from '../src/runtime/conversations/conversation.ts'
 import { tick, launchWork } from '../src/runtime/automations/automation.ts'
@@ -42,7 +42,7 @@ const agentStub = (turns: string, finish: string, fate?: 'lost' | 'lingers' | 'd
     // Every conversation has a session of its own.
     if(msg.method==='thread/start'||msg.method==='thread/resume'){
       const thread=msg.method==='thread/start'?require('crypto').randomUUID():msg.params.threadId
-      const open=()=>send({id:msg.id,result:{thread:{id:thread}}})
+      const open=()=>send({id:msg.id,result:{${codexPolicy()},thread:{id:thread}}})
       if(!${fate === 'slow'}) return open()
       fs.writeFileSync(${JSON.stringify(finish)}+'opening','')
       const wait=setInterval(()=>fs.existsSync(${JSON.stringify(finish)}+'start')&&(clearInterval(wait),open()),25)
@@ -63,8 +63,9 @@ const agentStub = (turns: string, finish: string, fate?: 'lost' | 'lingers' | 'd
     const id='turn-'+(++n), item={type:'agentMessage',phase:'final_answer',id:'reply'}
     send({id:msg.id,result:{turn:{id,status:'inProgress'}}})
     if(prompt.startsWith('Run ')) send({method:'item/started',params:{turnId:id,item:{type:'commandExecution',id:'cmd',command:prompt.slice(4)}}})
-    if(prompt==='Ask'){
-      send({id:'permit',method:'item/commandExecution/requestApproval',params:{turnId:id,command:'pwd'}})
+    if(prompt==='Ask'||prompt==='Local only'){
+      const additionalPermissions=prompt==='Local only'?{network:{enabled:true}}:undefined
+      send({id:'permit',method:'item/commandExecution/requestApproval',params:{turnId:id,command:'pwd',additionalPermissions}})
       const withdraw=setInterval(()=>{
         if(!fs.existsSync(${JSON.stringify(finish)}+'withdraw')) return
         clearInterval(withdraw)
@@ -864,6 +865,79 @@ test('a tool waits across viewer reconnects and accepts only one answer to its c
   fs.writeFileSync(finish + '2', '')
   await until(() => saved.history(conversation)?.length === 4, 'both replies')
   assert.ok(!JSON.stringify(saved.history(conversation)).includes('pwd'))
+})
+
+test('a warm automatic chat keeps answering tools after the default for new chats changes', async (t) => {
+  const { client, agent, started, finish, saved } = setup(t)
+  const { update } = await import('../src/store/settings.ts')
+  const { conversation } = await client.send('Ask', { agent, options: { permissions: 'auto' } }, 'first')
+  const answers = () => (fs.existsSync(finish + 'answers') ? fs.readFileSync(finish + 'answers', 'utf8') : '')
+  await until(() => answers() === 'accept\n', 'automatic approval')
+  update((profile) => {
+    profile.chatPermissions = 'ask'
+  })
+  await client.send('Ask', { conversation }, 'second')
+  fs.writeFileSync(finish + '1', '')
+  await until(() => answers() === 'accept\naccept\n', 'second automatic approval')
+  assert.equal(started()[0].pid, started()[1].pid)
+  fs.writeFileSync(finish + '2', '')
+  await until(() => saved.history(conversation)?.length === 4, 'both automatic replies')
+})
+
+test('a local-only request stays private and an approval revoked in transit can be answered locally', async (t) => {
+  const { client, agent, ws, started, finish } = setup(t)
+  const { deviceRegistry } = await import('../src/devices/registry.ts')
+  const { scope } = await import('../src/devices/scope.ts')
+  const registry = deviceRegistry(ws)
+  const origin = 'https://example.test'
+  const target = { origin, page: origin, host: registry.initialize(), workspace: scope(ws, origin) }
+  const { grant } = registry.issue(target, ['read', 'approval'])
+  const { conversation } = await client.send('Local only', { agent }, 'first')
+  const local = await client.watch(conversation, () => {})
+  t.after(() => local.detach())
+  const remote = async (action: import('../src/runtime/conversations/device.ts').DeviceAction) =>
+    (
+      await callRuntime({
+        method: 'conversation',
+        workspace: ws,
+        wakeEnv: process.env,
+        args: { op: 'device', grant, action },
+      })
+    ).value
+  const answer = (request: string) =>
+    remote({ op: 'answer', conversation, attempt: local.stream.turnId!, request, choice: 0 })
+  const first = await until(() => local.stream.permission, 'local offer')
+  assert.ok(first)
+  const history = (await remote({ op: 'history', conversation })) as {
+    stream: LiveStreamState & { needsApproval?: boolean }
+  }
+  assert.equal(history.stream.needsApproval, true)
+  assert.equal(history.stream.permission, undefined)
+  assert.equal(await answer(first.id), false)
+  assert.ok(await client.answer(conversation, local.stream.turnId!, first.id, 1))
+  await until(() => !local.stream.permission, 'local refusal')
+  fs.writeFileSync(finish + '1', '')
+  await client.send('Ask', { conversation }, 'second')
+  const second = await until(() => local.stream.permission, 'ordinary offer')
+  assert.ok(second)
+  const { host } = started()[0]
+  process.kill(host, 'SIGSTOP')
+  try {
+    assert.equal(await answer(second.id), true)
+    registry.revoke(grant.id)
+  } finally {
+    process.kill(host, 'SIGCONT')
+  }
+  const retry = await until(
+    () => local.stream.permission,
+    'renewed offer',
+    (p) => p && p.id !== second.id,
+    5000,
+  )
+  assert.ok(retry)
+  assert.ok(await client.answer(conversation, local.stream.turnId!, retry.id, 1))
+  await until(() => fs.readFileSync(finish + 'answers', 'utf8') === 'decline\ndecline\n', 'only local decisions')
+  fs.writeFileSync(finish + '2', '')
 })
 
 test('a withdrawn tool request disappears and cannot be approved later', async (t) => {
@@ -2086,6 +2160,9 @@ test('Device RPC persists the first reply without a viewer, shares one approval 
   const requestId = crypto.randomUUID()
   const first = { op: 'create' as const, requestId, agent: 'claude', body: 'Ready?' }
   await assert.rejects(call(approval.grant, first), /denied/)
+  const provision = { ...first, workspace: 'sibling', members: ['web'] }
+  await assert.rejects(call(all.grant, provision), /Unexpected Device action field/)
+  assert.equal(await call(all.grant, { op: 'receipt', requestId }), null)
   await assert.rejects(call(all.grant, { ...first, agent: 'codex' }), /compatible|supports/)
   const receipt = (await call(all.grant, first)) as { conversation: string; input: string }
   const { conversation } = receipt
@@ -2096,13 +2173,15 @@ test('Device RPC persists the first reply without a viewer, shares one approval 
   await assert.rejects(call(next.grant, { ...first, body: 'Changed' }), /Request changed/)
   const history = async () =>
     (await call(approval.grant, { op: 'history', conversation })) as { stream?: LiveStreamState }
-  let stream: LiveStreamState | undefined
-  for (let i = 0; i < 100; i++) {
-    stream = (await history()).stream
-    if (stream?.permission) break
-    await new Promise((resolve) => setTimeout(resolve, 40))
+  async function offer() {
+    for (let i = 0; i < 100; i++) {
+      const stream = (await history()).stream
+      if (stream?.permission && stream.turnId) return { permission: stream.permission, turnId: stream.turnId }
+      await new Promise((resolve) => setTimeout(resolve, 40))
+    }
+    assert.fail('Missing permission request')
   }
-  assert.ok(stream?.permission && stream.turnId)
+  const stream = await offer()
   for (const op of ['history', 'preview'] as const) {
     const result = await call(next.grant, { op, conversation })
     const view = (op === 'preview' ? (result as { snapshot: unknown }).snapshot : result) as {
@@ -2126,6 +2205,12 @@ test('Device RPC persists the first reply without a viewer, shares one approval 
   assert.equal(fs.readFileSync(file, 'utf8'), 'Ready?\n')
   assert.equal(saved.history(conversation)?.length, 2)
   assert.ok(!JSON.stringify(await call(approval.grant, { op: 'list' })).includes(r.tmp))
+
+  await call(next.grant, { op: 'send', conversation, requestId: crypto.randomUUID(), body: 'Again?' })
+  const pending = await offer()
+  repo.revoke(next.grant.id)
+  await call(approval.grant, { ...answer, attempt: pending.turnId, request: pending.permission.id })
+  await until(() => saved.history(conversation)?.at(-1)?.body === 'deny', 'revoked input refused', Boolean, 5000)
 })
 
 test('an authorized Workers reply starts exactly one linked Auto Run without a viewer', async (t) => {

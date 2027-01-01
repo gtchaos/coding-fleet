@@ -25,6 +25,22 @@ export const methods = {
   decision: { permission: 'decision', fields: ['runId', 'gate', 'message'] },
   stop: { permission: 'stop', fields: ['runId', 'name', 'attempt'] },
 } as const
+// Device conversation effects are closed over the paired target. A launch
+// cannot carry a second target, a catalog edit or a native policy override.
+export const conversationMethods = {
+  list: { permission: 'read', fields: [] },
+  agents: { permission: 'create', fields: [] },
+  preview: { permission: 'read', fields: ['conversation'] },
+  history: { permission: 'read', fields: ['conversation', 'before', 'limit'] },
+  attachment: { permission: 'read', fields: ['conversation', 'item', 'marker'] },
+  receipt: { permission: 'chat', fields: ['requestId'] },
+  send: { permission: 'chat', fields: ['conversation', 'requestId', 'body'] },
+  create: { permission: 'create', fields: ['requestId', 'body', 'agent'] },
+  markRead: { permission: 'chat', fields: ['conversation', 'item'] },
+  stop: { permission: 'stop', fields: ['conversation', 'attempt'] },
+  answer: { permission: 'approval', fields: ['conversation', 'attempt', 'request', 'choice'] },
+} as const satisfies Record<string, { permission: Capability; fields: readonly string[] }>
+
 export function exactFields(a: Record<string, unknown>, keys: readonly string[]) {
   return (
     !!a &&

@@ -10,6 +10,9 @@ export const turnEnv = ['FLEET_ROLE', 'FLEET_TURN', 'FLEET_RUN'] as const
 export const cleanEnv = (env = process.env) =>
   Object.fromEntries(Object.entries(env).filter(([k]) => !(turnEnv as readonly string[]).includes(k)))
 
+// A refused native policy must never fall back to another launch path.
+export class SessionPolicyError extends Error {}
+
 export type LiveOptions = {
   workers?: boolean
   old?: string

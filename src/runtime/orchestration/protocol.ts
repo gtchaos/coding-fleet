@@ -623,6 +623,22 @@ export function permissionPrompt(request: Fields) {
   return { offered, labels, title, truncated: title !== description }
 }
 
+export function mobileChoices(request: Fields, { offered, title }: NonNullable<ReturnType<typeof permissionPrompt>>) {
+  // Only native requests with an unambiguous one-time pair and a complete
+  // command can be reviewed remotely. Never interpret provider labels as policy.
+  const allow = offered.findIndex((o) => o.kind === 'allow_once')
+  const reject = offered.findIndex((o) => o.kind === 'reject_once')
+  const preview = mobileCommand(request)
+  return allow >= 0 &&
+    reject >= 0 &&
+    offered.filter((o) => o.kind === 'allow_once' || o.kind === 'reject_once').length === 2 &&
+    new Set(offered.map((o) => o.optionId)).size === offered.length &&
+    preview &&
+    title.includes(preview)
+    ? { allow_once: allow, reject_once: reject, command: preview, reason: request.reason }
+    : undefined
+}
+
 // An agent asked before acting. Only a human may answer, and only with a choice the agent offered.
 export async function permission(
   dir: string,
@@ -655,20 +671,7 @@ export async function permission(
   const prompt = permissionPrompt(request)
   if (!prompt) return
   const { offered, labels, title } = prompt
-  // Only native requests with an unambiguous one-time pair and a complete
-  // command can be reviewed remotely. Never interpret provider labels as policy.
-  const allow = offered.findIndex((o) => o.kind === 'allow_once')
-  const reject = offered.findIndex((o) => o.kind === 'reject_once')
-  const preview = mobileCommand(request)
-  const toolChoices =
-    allow >= 0 &&
-    reject >= 0 &&
-    offered.filter((o) => o.kind === 'allow_once' || o.kind === 'reject_once').length === 2 &&
-    new Set(offered.map((o) => o.optionId)).size === offered.length &&
-    preview &&
-    title.includes(preview)
-      ? { allow_once: allow, reject_once: reject, command: preview, reason: request.reason }
-      : undefined
+  const toolChoices = mobileChoices(request, prompt)
   const answer = await askPermission(dir, name, attempt, { title, labels, signal, pause, toolChoices })
   return answer === undefined ? undefined : offered[labels.indexOf(answer)]?.optionId
 }

@@ -11,9 +11,13 @@ export function dataPath(home: string, key: string) {
   return path.join(home, key)
 }
 
+export function fileIdentity(stat: fs.BigIntStats) {
+  return [stat.dev, stat.ino, stat.birthtimeNs].join(':')
+}
+
 export function directoryId(dir: string) {
   const stat = fs.lstatSync(dir, { bigint: true, throwIfNoEntry: false })
-  if (stat?.isDirectory()) return [stat.dev, stat.ino, stat.birthtimeNs].join(':')
+  if (stat?.isDirectory()) return fileIdentity(stat)
 }
 
 // Recreating a directory must never restore an earlier checkout's publication authority.

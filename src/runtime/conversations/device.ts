@@ -1,7 +1,8 @@
+import { conversationMethods } from '../../shared/protocol/actions.ts'
 import { discover, hostRoute } from '../../agents/agents.ts'
 import { need, text } from '../../governance/git.ts'
 import { conversations, type ConversationSummary } from '../../store/db/conversations.ts'
-import { permits, type GrantRef, type Access } from '../../devices/registry.ts'
+import { permits, type GrantRef } from '../../devices/registry.ts'
 import { sourceOf, requestKey } from '../../devices/source.ts'
 import { settings } from '../../store/settings.ts'
 import { workspace, workspaceHead } from '../../store/workspace.ts'
@@ -23,19 +24,6 @@ export type DeviceAction =
   | { op: 'stop'; conversation: string; attempt: string }
   | ({ op: 'answer'; conversation: string } & PermissionAnswer)
 
-const rights: Record<DeviceAction['op'], Access> = {
-  list: 'read',
-  agents: 'create',
-  preview: 'read',
-  history: 'read',
-  attachment: 'read',
-  receipt: 'chat',
-  send: 'chat',
-  create: 'create',
-  markRead: 'chat',
-  stop: 'stop',
-  answer: 'approval',
-}
 export async function deviceAction(
   ws: ReturnType<typeof workspace>,
   ref: GrantRef,
@@ -53,8 +41,14 @@ export async function deviceAction(
     current.home === ws.home && current.root === ws.root && current.repository === ws.repository,
     'Workspace changed',
   )
-  need(a && Object.hasOwn(rights, a.op), 'Unknown Device action')
-  const grant = authorizeDevice(ws, ref, rights[a.op])
+  need(a && typeof a.op === 'string' && Object.hasOwn(conversationMethods, a.op), 'Unknown Device action')
+  const method = conversationMethods[a.op]
+  const fields: readonly string[] = method.fields
+  need(
+    Object.keys(a).every((key) => key === 'op' || fields.includes(key)),
+    'Unexpected Device action field',
+  )
+  const grant = authorizeDevice(ws, ref, method.permission)
   const store = conversations(ws, localOwner, undefined, { remoteOnly: true })
   const profile = settings()
   const source = permits(grant, 'chat') ? sourceOf(grant) : undefined
@@ -107,7 +101,7 @@ export async function deviceAction(
     const binding = store.binding(conversation)
     function visibleStream() {
       const stream = control.stream(conversation)
-      if (!stream?.permission || permits(grant, 'approval')) return stream
+      if (!stream?.permission || (stream.permission.once?.length && permits(grant, 'approval'))) return stream
       const { permission, ...publicState } = stream
       return { ...publicState, needsApproval: true }
     }
