@@ -1,0 +1,10 @@
+{
+  "expo": {
+    "name": "Fleet Mobile",
+    "slug": "coding-fleet-mobile",
+    "scheme": "coding-fleet-mobile",
+    "userInterfaceStyle": "automatic",
+    "plugins": ["expo-router"],
+    "android": { "softwareKeyboardLayoutMode": "resize" }
+  }
+}
