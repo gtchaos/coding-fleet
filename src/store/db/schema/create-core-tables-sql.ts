@@ -13,11 +13,28 @@ CREATE TABLE runs (
   history_count INTEGER NOT NULL DEFAULT 0 CHECK(history_count>=0),
   launch_key TEXT,
   launch_request TEXT,
-  UNIQUE(home,name),
-  UNIQUE(home,launch_key),
+  task_folder TEXT REFERENCES run_task_folders(run_id)
+    DEFERRABLE INITIALLY DEFERRED CHECK(task_folder IS NULL OR task_folder=id),
+  workspace_id TEXT NOT NULL,
+  origin_root_id TEXT NOT NULL,
+  FOREIGN KEY(origin_root_id,workspace_id) REFERENCES workspace_roots(id,workspace_id),
+  UNIQUE(workspace_id,name),
+  UNIQUE(workspace_id,launch_key),
   CHECK((launch_key IS NULL)=(launch_request IS NULL))
 ) STRICT;
 CREATE INDEX idx_runs_updated ON runs(updated_at,id);
+
+CREATE INDEX runs_by_origin ON runs(origin_root_id);
+CREATE INDEX runs_by_home ON runs(home);
+
+-- A restore can remove the whole workspace. Keep the physical origin as a second replay fence.
+CREATE TABLE deleted_launches (
+  workspace_id TEXT NOT NULL,
+  origin_root_id TEXT NOT NULL,
+  launch_key TEXT NOT NULL,
+  PRIMARY KEY(workspace_id,origin_root_id,launch_key)
+) STRICT;
+CREATE INDEX deleted_by_origin ON deleted_launches(origin_root_id,launch_key);
 
 CREATE TABLE messages (
   id TEXT NOT NULL UNIQUE,

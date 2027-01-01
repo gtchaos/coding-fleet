@@ -1,3 +1,4 @@
+import { generateId } from '../src/store/db/generated-id.ts'
 import { runId } from '../src/store/db/runs/run-store.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -794,12 +795,10 @@ test('a lost dashboard connection releases notification suppression even without
   const { runClient } = await import('../src/runtime/rpc/run.ts')
   const { watched } = await import('../src/store/presence.ts')
   const client = runClient(ws)
-  // Start with the original orchestration schema in this isolated profile.
   const db = new DatabaseSync(databaseFile())
   try {
-    db.exec('DROP TABLE thread_read_positions; DROP TABLE run_viewers; DROP TABLE run_visits')
     const state = await client.snapshot(dir)
-    assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name='run_visits'").get(), undefined)
+    assert.equal(db.prepare('SELECT count(*) n FROM run_visits').get()?.n, 0)
     const connection = createConnection(endpoint().socket)
     t.after(() => connection.destroy())
     await once(connection, 'connect')
@@ -1032,11 +1031,10 @@ test('the runtime wakes a saved first message even when the dashboard never rece
   assert.equal(fs.readFileSync(path.join(r.cwd, 'invocations'), 'utf8'), 'start\n')
 })
 
-test('an open dashboard never sends a draft or a wake to a replacement Run at the same path', async (t) => {
+test('an open dashboard never sends a draft or a wake to a replacement Run with the same name', async (t) => {
   const r = repo(t)
   const ws = workspace(r.cwd)
-  // Only legacy directories can be reused under the same name by a different Run.
-  const dir = path.join(ws.home, 'demo')
+  const dir = path.join(ws.home, generateId('run'))
   const { runClient } = await import('../src/runtime/rpc/run.ts')
   const { save } = await import('../src/store/store.ts')
   const { emptyRun } = await import('./helpers.ts')
@@ -1055,21 +1053,28 @@ test('an open dashboard never sends a draft or a wake to a replacement Run at th
   const { state, next } = await old.screen(dir)
   const row = next.tasks.find((t) => t.task === 'leader')!
   const original = old.runId(dir)
+  assert.ok(original)
   fs.renameSync(ws.home, ws.home + '.old')
   fs.mkdirSync(ws.home)
   assert.ok(state.leader)
-  save(dir, { ...state, leader: { ...state.leader, goal: 'different' } })
-  await assert.rejects(old.send(dir, row, 'wrong recipient', undefined, 20, []), /Run replaced/)
-  await assert.rejects(old.rename(dir, 'wrong title'), /Run replaced/)
-  await assert.rejects(old.snapshot(dir), /Run replaced/)
-  await assert.rejects(old.screen(dir), /Run replaced/)
+  const replacement = path.join(ws.home, generateId('run'))
+  const { transaction } = await import('../src/store/db/orchestration-connection.ts')
+  transaction((db) => db.prepare('DELETE FROM runs WHERE id=?').run(original))
+  save(replacement, { ...state, leader: { ...state.leader, goal: 'different' } })
+  await assert.rejects(
+    old.send(dir, row, 'wrong recipient', undefined, 20, []),
+    /Unknown fleet|Unknown Run|Unknown or replaced Run/,
+  )
+  await assert.rejects(old.rename(dir, 'wrong title'), /Unknown fleet|Unknown Run|Unknown or replaced Run/)
+  await assert.rejects(old.snapshot(dir), /Unknown fleet|Unknown Run|Unknown or replaced Run/)
+  await assert.rejects(old.screen(dir), /Unknown fleet|Unknown Run|Unknown or replaced Run/)
   await assert.rejects(
     callRuntime({ method: 'job', dir, job: { kind: 'wake' }, env: r.env, runId: original }),
-    /Run replaced/,
+    /Unknown fleet|Unknown Run|Unknown or replaced Run/,
   )
   const fresh = runClient(ws)
-  const current = await fresh.screen(dir)
-  assert.notEqual(fresh.runId(dir), original)
+  const current = await fresh.screen(replacement)
+  assert.notEqual(fresh.runId(replacement), original)
   assert.equal(managedLeader(current.state).goal, 'different')
   assert.equal(current.state.mail.length, 0)
 })

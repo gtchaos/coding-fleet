@@ -500,6 +500,8 @@ P0–P4 are implemented on `main`. The [dependency checks](../../tests/dependenc
 
 ### In-place Store upgrades
 
+> Historical design for schemas 13–19. [RFC 0006](0006-workspaces.md#fresh-profiles) supersedes the upgrade path for schema 20. The new Store requires a fresh profile.
+
 **Upgrade the existing profile when the Store opens.** Keep the same `~/.coding-fleet/orchestration.db` and its durable work. Follow Orca's [orchestration database][orca-migrate]: one numbered step per schema version, every pending step in one transaction and the version written last. No new profile, export and import round trip or old binary for everyday access.
 
 1. **Open.** The pinned [Store][fleet-store] accepts only schema v13. Keep that exact check for a current profile. For a known earlier version, run the pending steps before anything else reads or writes. Refuse a newer or unknown version without writing, as today. Any open by the new build upgrades first, including one that serves a remote request. Shell-only activity never opens the database.

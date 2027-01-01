@@ -8,6 +8,7 @@ import {
   encoded,
   findRoot,
   insertRoot,
+  rootId,
   overlap,
   singleWorkspace,
   type Location,
@@ -163,21 +164,25 @@ export function publish(request: CatalogRequest, plan: Plan) {
       .get(request.id, request.generation, encoded(plan))
     need(saved, 'Creation changed')
     const workspace = String(saved.result)
-    const primary = generateId('root')
+    const checkouts = plan.repositories.map((repo) => {
+      const row = db
+        .prepare('SELECT id,evidence FROM workspace_allocations WHERE request_id=? AND source_id=?')
+        .get(request.id, repo.id)
+      need(row?.evidence, 'Missing checkout')
+      const location: Checkout = JSON.parse(String(row.evidence))
+      return { repo, location, root: rootId(location), allocation: row.id }
+    })
+    const primary = checkouts.find(({ repo }) => repo.id === plan.primary)?.root
+    need(primary, 'Missing primary checkout')
     db.prepare('INSERT INTO workspaces(id,project_id,name,primary_root) VALUES(?,?,?,?)').run(
       workspace,
       plan.project,
       plan.name,
       primary,
     )
-    for (const repo of plan.repositories) {
-      const row = db
-        .prepare('SELECT id,evidence FROM workspace_allocations WHERE request_id=? AND source_id=?')
-        .get(request.id, repo.id)
-      need(row?.evidence, 'Missing checkout')
-      const root = repo.id === plan.primary ? primary : generateId('root')
-      insertRoot(db, workspace, root, repo.id, JSON.parse(String(row.evidence)))
-      db.prepare('UPDATE workspace_allocations SET root_id=? WHERE id=?').run(root, row.id)
+    for (const { repo, location, root, allocation } of checkouts) {
+      insertRoot(db, workspace, root, repo.id, location)
+      db.prepare('UPDATE workspace_allocations SET root_id=? WHERE id=?').run(root, allocation)
     }
     for (const folder of plan.folders) {
       checkAvailable(db, folder.location.root.path)

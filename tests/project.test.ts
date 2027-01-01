@@ -10,6 +10,7 @@ import { attachTarget } from '../src/runtime/orchestration/attach.ts'
 import { createTask, projectMembers, taskRoot } from '../src/runtime/orchestration/project.ts'
 import { remoteDirectory } from '../src/devices/scope.ts'
 import { registry } from '../src/server/devices.ts'
+import { conversations } from '../src/store/db/conversations.ts'
 import { workspace } from '../src/store/workspace.ts'
 import { runId as identity } from '../src/store/db/runs/run-store.ts'
 import { callRuntime } from '../src/runtime/rpc/client.ts'
@@ -58,6 +59,10 @@ test('one native conversation edits two isolated repositories and keeps its laun
   assert.equal(report.branches, 2)
   assert.equal(report.checkouts, 2)
   assert.equal(saved.root, p.root)
+  for (const dir of [p.root, path.join(p.root, 'web')]) {
+    const chat = conversations(workspace(dir), 'owner')
+    assert.throws(() => chat.send({ request: 'nested', body: 'independent' }), /reserved by a Run/)
+  }
   assert.equal(path.basename(p.root), identity(dir))
   assert.equal(p.branch, 'fleet/' + identity(dir) + '/project')
   assert.equal(saved.project?.parent, fs.realpathSync(r.cwd))
@@ -117,10 +122,11 @@ test('task creation rejects invalid members and cleans up a partial checkout wit
     await assert.rejects(
       createTask(r.cwd, 'web,api', generateId('run'), () => {
         if (++count === 3) {
-          if (dirty) {
-            const home = r.tmp + '/fleet-worktrees'
-            fs.writeFileSync(home + '/' + fs.readdirSync(home)[0] + '/web/file', 'save me')
-          }
+          const home = r.tmp + '/fleet-worktrees'
+          const member = path.join(home, fs.readdirSync(home)[0], 'web')
+          const chat = conversations(workspace(member), 'owner')
+          assert.throws(() => chat.send({ request: 'pending', body: 'independent' }), /reserved by a Run/)
+          if (dirty) fs.writeFileSync(path.join(member, 'file'), 'save me')
           throw Error('Revoked')
         }
       }),

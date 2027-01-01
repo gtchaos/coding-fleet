@@ -36,6 +36,7 @@ export type ConversationAction<Image = DraftImage> =
   | ({ op: 'resume' } & Bound)
   | ({
       op: 'send'
+      expectedOrigin?: string
       vendors?: string
       options?: ConversationOptions
       request: string
@@ -165,6 +166,7 @@ export async function applyConversation(
           body: a.body,
           images: a.images,
           options: a.options,
+          expectedOrigin: a.expectedOrigin,
         },
         remote,
       )

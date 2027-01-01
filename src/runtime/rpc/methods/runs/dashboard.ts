@@ -1,5 +1,4 @@
 import { localOwner } from '../../../conversations/actions.ts'
-import { hasWorkspaceHistory } from '../../../../store/db/workspaces/preview.ts'
 import { conversations } from '../../../../store/db/conversations.ts'
 import { stateAccess, workspaceAccess } from '../../../../agents/doctor.ts'
 import { settings, chatPermissions, update } from '../../../../store/settings.ts'
@@ -30,7 +29,6 @@ export async function workspaceRequest(
         permissions: profile.chatPermissions,
         workMode: profile.workMode ?? 'self',
         hasConversations: conversations(ws, localOwner).exists(),
-        hasWorkspaceHistory: hasWorkspaceHistory(),
         access: stateAccess(ws.home),
       },
     }
@@ -58,6 +56,7 @@ export async function workspaceRequest(
     ws.root,
     {
       members: a.members,
+      expectedOrigin: a.expectedOrigin,
       permissions: a.permissions,
       timeout,
       publish: a.publish,

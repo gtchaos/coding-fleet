@@ -1,7 +1,3 @@
-import type { DatabaseSync } from 'node:sqlite'
-import { need } from '../../../governance/git.ts'
-import { version15 } from './015-native-attachments.ts'
-
 export const catalogTables = [
   'catalog_state',
   'catalog_requests',
@@ -76,13 +72,17 @@ CREATE TABLE workspace_roots (
   common_identity TEXT,
   source_path TEXT NOT NULL CHECK(source_path=coalesce(common_path,path)),
   source_identity TEXT NOT NULL CHECK(source_identity=coalesce(common_identity,identity)),
+  CHECK(length(path)>0 AND length(identity)>0),
   FOREIGN KEY(source_id,kind,source_path,source_identity) REFERENCES project_sources(id,kind,path,identity),
   UNIQUE(id,workspace_id),
   UNIQUE(id,kind),
   UNIQUE(workspace_id,source_id),
   CHECK((kind='folder' AND git_path IS NULL AND git_identity IS NULL AND common_path IS NULL AND common_identity IS NULL)
-    OR (kind='git' AND git_path IS NOT NULL AND git_identity IS NOT NULL AND common_path IS NOT NULL AND common_identity IS NOT NULL))
+    OR (kind='git' AND git_path IS NOT NULL AND git_identity IS NOT NULL AND common_path IS NOT NULL AND common_identity IS NOT NULL
+      AND length(git_path)>0 AND length(git_identity)>0 AND length(common_path)>0 AND length(common_identity)>0))
 ) STRICT;
+CREATE TRIGGER preserve_root BEFORE UPDATE ON workspace_roots
+BEGIN SELECT RAISE(ABORT,'Workspace root evidence changed'); END;
 CREATE UNIQUE INDEX folder_target ON workspace_roots(path,identity) WHERE kind='folder';
 CREATE UNIQUE INDEX git_target ON workspace_roots(path,identity,git_path,git_identity,common_path,common_identity) WHERE kind='git';
 CREATE TABLE workspace_folders (
@@ -95,26 +95,54 @@ CREATE TABLE workspace_folders (
 ) STRICT;
 `
 
-// P1 only admits verified roots. The primary reference is also the single primary marker.
-export const version16 = {
-  version: 16,
-  source: version15.source,
-  apply(db: DatabaseSync) {
-    db.exec(catalogSQL)
-  },
-  verify(db: DatabaseSync) {
-    version15.verify(db)
-    const count = db
-      .prepare(
-        "SELECT count(*) AS n FROM sqlite_schema WHERE type='table' AND name IN (" +
-          catalogTables.map(() => '?').join(',') +
-          ')',
-      )
-      .get(...catalogTables)
-    need(
-      count?.n === catalogTables.length &&
-        db.prepare('SELECT generation FROM catalog_state WHERE singleton=1').get()?.generation,
-      'Unexpected Fleet schema for workspace catalog',
-    )
-  },
-}
+export const creationTables = ['workspace_creations', 'workspace_allocations', 'workspace_visits']
+
+// The catalog request holds the generation and consumes the key even across a restore.
+// Plans must remain inspectable when their Project no longer exists.
+export const creationSQL = `
+CREATE TABLE workspace_creations (
+  request_id TEXT PRIMARY KEY REFERENCES catalog_requests(id),
+  caller TEXT NOT NULL,
+  plan TEXT NOT NULL CHECK(json_valid(plan)),
+  state TEXT NOT NULL CHECK(state IN ('pending','complete','failed','retained'))
+) STRICT;
+CREATE TABLE workspace_allocations (
+  id TEXT PRIMARY KEY,
+  request_id TEXT NOT NULL REFERENCES workspace_creations(request_id),
+  source_id TEXT NOT NULL,
+  destination TEXT NOT NULL,
+  base TEXT NOT NULL,
+  phase TEXT NOT NULL DEFAULT 'planned' CHECK(phase IN ('planned','started','verified','released')),
+  evidence TEXT CHECK(evidence IS NULL OR json_valid(evidence)),
+  root_id TEXT UNIQUE REFERENCES workspace_roots(id),
+  UNIQUE(request_id,source_id)
+) STRICT;
+CREATE INDEX allocation_paths ON workspace_allocations(destination);
+CREATE TABLE workspace_visits (
+  client TEXT NOT NULL,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+  PRIMARY KEY(client,project_id)
+) STRICT;
+`
+
+export const runSourcesSQL = `
+CREATE TABLE run_task_folders (
+  run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+  path TEXT NOT NULL CHECK(length(path)>0),
+  identity TEXT NOT NULL CHECK(length(identity)>0),
+  branch TEXT NOT NULL CHECK(length(branch)>0),
+  member_count INTEGER NOT NULL CHECK(member_count BETWEEN 1 AND 16)
+) STRICT;
+CREATE TABLE run_sources (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES run_task_folders(run_id) ON DELETE CASCADE,
+  ordinal INTEGER NOT NULL CHECK(ordinal>=0),
+  name TEXT NOT NULL COLLATE NOCASE CHECK(length(name)>0),
+  source TEXT NOT NULL CHECK(length(source)>0),
+  base TEXT NOT NULL CHECK(length(base)>0),
+  checkout TEXT NOT NULL CHECK(length(checkout)>0),
+  identity TEXT NOT NULL CHECK(length(identity)>0),
+  UNIQUE(run_id,ordinal), UNIQUE(run_id,source), UNIQUE(run_id,name)
+) STRICT;
+`

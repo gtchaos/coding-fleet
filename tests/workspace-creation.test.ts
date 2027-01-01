@@ -1,9 +1,13 @@
+import { workspace } from '../src/store/workspace.ts'
+import { save, selectRuns, lookupLaunch } from '../src/store/store.ts'
+import { generateId } from '../src/store/db/generated-id.ts'
+import { checkNewRunName } from '../src/store/db/runs/run-store.ts'
 import { spawnSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import fs from 'node:fs'
 import path from 'node:path'
-import { repo } from './helpers.ts'
+import { repo, emptyRun } from './helpers.ts'
 import { discoverWorkspace } from '../src/runtime/workspaces/discovery.ts'
 import { addSource, saveWorkspace, selectWorkspace } from '../src/runtime/workspaces/catalog.ts'
 import { createWorkspace, openMain, openLast, previewCreation } from '../src/runtime/workspaces/creation.ts'
@@ -224,4 +228,27 @@ test('restore frees unused destinations and preserves the interrupted checkout f
   assert.equal(catalog()!.roots.length, 1)
   assert.equal(catalog()!.roots[0].path, service)
   assert.ok(fs.existsSync(path.join(web, 'README')))
+})
+
+test('member repositories share Run names and launch keys without sharing access', async (t) => {
+  const { request, preview, web, service } = setup(t)
+  const id = await createWorkspace(request('joint'), preview.plan, owner)
+  const first = workspace(web),
+    other = workspace(service)
+  function launch(ws: typeof first, name: string, key: string) {
+    const dir = path.join(ws.home, generateId('run'))
+    fs.mkdirSync(ws.home, { recursive: true })
+    save(dir, { ...emptyRun(ws.root, name), startRequest: { key, request: 'launch' } })
+    return dir
+  }
+  const dir = launch(first, 'demo', 'first')
+  assert.equal(lookupLaunch(first, 'first')?.dir, dir)
+  assert.throws(() => lookupLaunch(other, 'first'), /receipt unavailable/)
+  assert.deepEqual(selectRuns(other).list, [])
+  assert.throws(() => checkNewRunName(other, 'demo'), /name unavailable/)
+  assert.throws(() => launch(other, 'demo', 'second'), /UNIQUE/)
+  assert.throws(() => launch(other, 'second', 'first'), /UNIQUE/)
+  launch(other, 'second', 'second')
+  assert.deepEqual(selectRuns(other).list, ['second'])
+  assert.equal(catalog()!.roots.filter((row) => row.workspace_id === id).length, 2)
 })

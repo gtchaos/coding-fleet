@@ -1,3 +1,4 @@
+import { generateId } from '../src/store/db/generated-id.ts'
 import fs from 'node:fs'
 import { databaseFile, query } from '../src/store/db/orchestration-connection.ts'
 import { folderHome, workspace } from '../src/store/workspace.ts'
@@ -13,7 +14,7 @@ import { workspaceUsage } from '../src/store/usage.ts'
 import { usageHistory } from '../src/tui/usage-history.ts'
 
 test('/usage reads saved attempts once per visit and sees changes on reopening', (t) => {
-  const { tmp } = testFolder(t)
+  const tmp = fs.realpathSync(testFolder(t).tmp)
   const ws = { root: tmp, home: tmp, repository: false }
   const date = (day: number) => new Date(2026, 2, day, 0, 5).toISOString()
   const agent = { tool: 'codex' as const, provider: 'openai', vendor: 'openai', model: 'default' }
@@ -29,7 +30,7 @@ test('/usage reads saved attempts once per visit and sees changes on reopening',
     },
   }
   function save(name: string, fields: object) {
-    const dir = path.join(tmp, name)
+    const dir = path.join(tmp, generateId('run'))
     saveRun(dir, { ...state, name, ...fields })
   }
   save('alpha', {
@@ -147,7 +148,7 @@ test('project and global history isolate same-named Runs, refresh changed attemp
   const startedAt = new Date().toISOString()
   const agent = { tool: 'codex' as const, provider: 'openai', vendor: 'openai' }
   function add(home: typeof ws, tokens: number) {
-    const dir = path.join(home.home, 'demo')
+    const dir = path.join(home.home, generateId('run'))
     fs.mkdirSync(home.home, { recursive: true })
     saveRun(dir, {
       ...emptyRun(home.root, 'demo'),
@@ -253,7 +254,7 @@ test('linked worktrees share one project while same-named folder and Git Runs st
   const startedAt = new Date().toISOString()
   function add(home: string, root: string, name: string) {
     fs.mkdirSync(home, { recursive: true })
-    saveRun(path.join(home, name), {
+    saveRun(path.join(home, generateId('run')), {
       ...emptyRun(root, name),
       leader: {
         id: 'leader',
@@ -264,7 +265,7 @@ test('linked worktrees share one project while same-named folder and Git Runs st
       },
     })
   }
-  add(worktree.home, worktree.root, 'branch')
+  add(worktree.home, worktree.root, 'demo')
   add(ws.home, ws.root, 'demo')
   const global = workspaceUsage(ws, 'global')
   assert.equal(new Set(global.samples.map((s) => s.project)).size, 1)
@@ -350,8 +351,9 @@ test('native history counts responses once across Fleet, archive copies, partial
   )
   const agent = { tool: 'codex' as const, provider: 'openai', vendor: 'openai' }
   fs.mkdirSync(ws.home, { recursive: true })
-  saveRun(path.join(ws.home, 'demo'), {
-    ...emptyRun(cwd, 'demo'),
+  const dir = path.join(ws.home, generateId('run'))
+  saveRun(dir, {
+    ...emptyRun(ws.root, 'demo'),
     leader: {
       id: 'leader',
       goal: 'Coordinate',
@@ -365,7 +367,7 @@ test('native history counts responses once across Fleet, archive copies, partial
   const first = await client.usage()
   assert.deepEqual(first.samples.map((s) => s.role).sort(), ['External', 'Leader'])
   assert.ok(first.samples.every((s) => s.model === 'actual'))
-  edit(path.join(ws.home, 'demo'), (s) => {
+  edit(dir, (s) => {
     managedLeader(s).attempts[0].agent = { tool: 'native', provider: 'openai', vendor: 'openai' }
   })
   assert.equal(await total(), 30)

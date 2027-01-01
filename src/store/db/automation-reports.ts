@@ -6,7 +6,7 @@ import { need } from '../../governance/git.ts'
 // Apply the same test at admission, claim, submission and delivery.
 export const reportAllowed = `(rule.result_chat IS NULL OR EXISTS (
   SELECT 1 FROM conversations audience WHERE audience.id=rule.result_chat
-  AND audience.owner=origin.owner AND audience.workspace=origin.workspace
+  AND audience.owner=origin.owner AND audience.origin_root_id=origin.origin_root_id
   AND audience.route=origin.route AND audience.native_scope=origin.native_scope
   AND audience.work_mode='workers' AND audience.permissions='ask' AND audience.paused=0))`
 
@@ -29,7 +29,7 @@ export function deliverReports(db: DatabaseSync, id: string, source?: string) {
  JOIN conversations execution ON execution.id=i.conversation_id
  WHERE p.automation_id=? AND p.item_id IS NULL AND (? IS NULL OR p.source_id=?)
  AND rule.revoked=0 AND origin.paused=0 AND origin.work_mode='workers' AND origin.permissions='ask'
- AND execution.workspace=origin.workspace AND execution.owner=origin.owner AND execution.paused=0
+ AND execution.origin_root_id=origin.origin_root_id AND execution.owner=origin.owner AND execution.paused=0
  AND execution.work_mode='workers' AND execution.permissions='ask'
  AND execution.route=origin.route AND execution.native_scope=origin.native_scope
  AND (i.kind='reply' OR EXISTS (SELECT 1 FROM conversation_results WHERE item_id=i.id))

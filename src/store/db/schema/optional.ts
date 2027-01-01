@@ -10,9 +10,6 @@ CREATE TABLE IF NOT EXISTS saved_messages (
 export const archivedTable =
   'CREATE TABLE IF NOT EXISTS archived_runs(run_id TEXT PRIMARY KEY REFERENCES runs(id),archived_at TEXT NOT NULL) STRICT'
 
-export const deletedTable =
-  'CREATE TABLE IF NOT EXISTS deleted_launches(home TEXT NOT NULL, launch_key TEXT NOT NULL, PRIMARY KEY(home,launch_key)) STRICT'
-
 export const user_settings = `CREATE TABLE IF NOT EXISTS user_settings (
       id INTEGER PRIMARY KEY CHECK (id=1),
       work_mode TEXT NOT NULL DEFAULT 'self' CHECK(work_mode IN ('self','workers')),

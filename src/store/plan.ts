@@ -107,7 +107,7 @@ export function init(
   need(!previous || previous === ref, 'Keep the recorded integration branch')
   const sha = commit(root, base)
   function prepareBranch() {
-    checkIntegrationBranch(ws.home, owner, ref)
+    checkIntegrationBranch(ws, owner, ref)
     need(gitResult(root, ['symbolic-ref', '-q', ref]).status === 1, 'Use a direct integration branch')
     const existing = gitResult(root, ['rev-parse', '--verify', '--quiet', '--end-of-options', ref])
     if (existing.status === 1) {
@@ -223,7 +223,7 @@ export function init(
     })
   } else {
     authorize(vendors)
-    checkNewRunName(ws.home, name)
+    const expectedOrigin = checkNewRunName(ws, name)
     fs.mkdirSync(ws.home, { recursive: true, mode: 0o700 })
     prepareBranch()
     save(
@@ -235,7 +235,7 @@ export function init(
         permissions: policy.permissions ?? 'auto',
         autoPublish: policy.autoPublish,
       },
-      { run: owner },
+      { run: owner, expectedOrigin },
     )
   }
   return { run: name, base: sha, tasks: tasks.map((t) => t.id), ...(complex ? { next: 'fleet audit --design' } : {}) }

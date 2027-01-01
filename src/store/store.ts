@@ -1,4 +1,3 @@
-import { generateId } from './db/generated-id.ts'
 import { threadTitle } from './title.ts'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { RequestIdentity } from './db/mutation-receipts/mutation-receipt-store.ts'
@@ -94,15 +93,16 @@ export function save(
   dir: string,
   state: NewRun,
   {
-    run = generateId('run'),
+    run = path.basename(dir),
+    expectedOrigin,
     first,
     attachments,
-  }: { run?: string; first?: Message; attachments?: DraftAttachment[] } = {},
+  }: { run?: string; expectedOrigin?: string; first?: Message; attachments?: DraftAttachment[] } = {},
 ) {
   fs.mkdirSync(dir, { mode: 0o700 })
   try {
     if (first) attachFiles(dir, first, attachments)
-    writeRun(dir, { ...state, updated: new Date().toISOString() }, { id: run })
+    writeRun(dir, { ...state, updated: new Date().toISOString() }, { id: run, expectedOrigin })
   } catch (error) {
     // Remove only this launch's attachments. Never recursively remove a Run.
     try {

@@ -1,3 +1,4 @@
+import { originId } from '../../store/db/workspaces/access.ts'
 import { encodeImages } from './protocol.ts'
 import type { participantDetails, screen } from './methods/runs/inspect.ts'
 import type { record } from '../orchestration/logs.ts'
@@ -23,6 +24,7 @@ type RowDetail = ReturnType<typeof participantDetails> & { history: Map<string, 
 const details = new WeakMap<Fields, RowDetail>()
 export const rowDetail = (row: Fields) => details.get(row)
 export function runClient(ws: ReturnType<typeof workspace>) {
+  const expectedOrigin = originId(ws)
   const identities = new Map<string, string>()
   const runId = (dir: string) => identities.get(dir)
   function remember(dir: string, id: string) {
@@ -110,7 +112,6 @@ export function runClient(ws: ReturnType<typeof workspace>) {
         workMode: import('../../store/settings.ts').WorkMode
         permissions?: 'ask' | 'auto'
         hasConversations?: boolean
-        hasWorkspaceHistory: boolean
         access: string
       }
     },
@@ -121,7 +122,7 @@ export function runClient(ws: ReturnType<typeof workspace>) {
       return (await call({ method: 'usage', args: { dir: '', scope } })).value as ReturnType<typeof workspaceUsage>
     },
     async create(message: string, agent: Route, a: Fields, files?: DraftImage[]) {
-      ws = workspace(ws.root)
+      originId(workspace(ws.root), expectedOrigin)
       checkSandbox(ws.root, agent, a.permissions !== 'ask')
       const { permissions, timeout, publish, vendors } = a
       const { value, runId: id } = await call({
@@ -130,6 +131,7 @@ export function runClient(ws: ReturnType<typeof workspace>) {
           dir: '',
           agent,
           message,
+          expectedOrigin,
           permissions,
           members: a.members,
           remember: a.remember,

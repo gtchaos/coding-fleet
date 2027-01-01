@@ -1,3 +1,4 @@
+import { originId } from '../../store/db/workspaces/access.ts'
 import { encodeImages } from './protocol.ts'
 import type { DraftImage } from '../../store/images.ts'
 import { randomUUID } from 'node:crypto'
@@ -22,6 +23,7 @@ type Receipt = ReturnType<Store['send']>
 
 /** A person's side of the conversations in one workspace. The Runtime owns their turns. */
 export function conversationClient(ws: ReturnType<typeof workspace>, vendors?: string) {
+  const expectedOrigin = originId(ws)
   const role = process.env.FLEET_ROLE
   const turn = process.env.FLEET_TURN
   async function call(args: ConversationArgs, wakeEnv?: NodeJS.ProcessEnv) {
@@ -197,13 +199,12 @@ export function conversationClient(ws: ReturnType<typeof workspace>, vendors?: s
       // Only a new conversation chooses a workspace. Follow-ups use its checked directory
       // identity and native binding without running Git on the editor's event loop.
       if ('agent' in target) {
-        const current = workspace(ws.root)
-        need(current.root === ws.root && current.home === ws.home, 'Workspace changed. Reopen Fleet before sending.')
+        originId(workspace(ws.root), expectedOrigin)
         checkSandbox(ws.root, target.agent, target.options?.permissions === 'auto')
       }
       const to =
         'agent' in target
-          ? { binding: conversationBinding(target.agent), options: target.options }
+          ? { binding: conversationBinding(target.agent), options: target.options, expectedOrigin }
           : { ...target, storage: await storage(target.conversation) }
       return (await call(
         { op: 'send', vendors, ...to, request, body, images: encodeImages(images) },

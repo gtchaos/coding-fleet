@@ -60,8 +60,8 @@ export function verifySources(db: DatabaseSync) {
     !db
       .prepare(`SELECT 1 FROM runs r LEFT JOIN run_task_folders f ON r.id=f.run_id
     WHERE r.task_folder IS NOT f.run_id OR json_type(r.metadata,'$.project') IS NOT NULL
-    OR (f.run_id IS NOT NULL AND (json_type(r.metadata,'$.root') IS NOT 'text'
-      OR f.member_count!=(SELECT count(*) FROM run_sources s WHERE s.run_id=r.id)
+    OR json_type(r.metadata,'$.root') IS NOT NULL
+    OR (f.run_id IS NOT NULL AND (f.member_count!=(SELECT count(*) FROM run_sources s WHERE s.run_id=r.id)
       OR f.member_count<=(SELECT max(ordinal) FROM run_sources s WHERE s.run_id=r.id))) LIMIT 1`)
       .get(),
     'Incomplete Run sources',

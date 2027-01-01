@@ -1,3 +1,4 @@
+import { rootId } from '../../store/db/workspaces/catalog.ts'
 import fs from 'node:fs'
 import path from 'node:path'
 import { gitResult } from '../../governance/git.ts'
@@ -74,12 +75,7 @@ function affectedRoots() {
     row.rules += chat.rules
     assess(row, () => {
       const current = discover(chat.root)
-      return (
-        current.root.path === chat.root &&
-        current.root.identity === chat.identity &&
-        (current.kind === 'git') === chat.repository &&
-        homeOf(current) === chat.home
-      )
+      return rootId(current) === chat.origin
     })
   }
   for (const run of records.runs) {
@@ -90,7 +86,7 @@ function affectedRoots() {
     let source: string | undefined
     assess(row, () => {
       const current = discover(run.root)
-      if (current.root.path !== run.root || homeOf(current) !== run.home) return false
+      if (rootId(current) !== run.origin || homeOf(current) !== run.home) return false
       if (current.kind === 'git') source = current.commonDir.identity
       return matches(run.home, run.homeIdentity) && matches(path.join(run.home, run.key), run.identity)
     })
