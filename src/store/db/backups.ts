@@ -335,6 +335,26 @@ export function rememberRemoved(db: DatabaseSync, id?: string) {
     DELETE FROM retired_revisions WHERE revision < (SELECT max(revision) FROM retired_revisions)`)
 }
 
+// SELECT * also returns generated columns. Copy only stored columns and let
+// SQLite recompute catalog constraints from the restored evidence.
+export function restoreRows(db: DatabaseSync, name: string, merge: boolean) {
+  need(/^[a-z_]+$/.test(name), 'Unexpected profile table')
+  const columns = db.prepare('SELECT name FROM pragma_table_info(?,?) ORDER BY cid')
+  const names = (schema: string) =>
+    columns
+      .all(name, schema)
+      .map((row) => {
+        const field = String(row.name)
+        need(/^[a-z_][a-z0-9_]*$/.test(field), 'Unexpected profile column')
+        return '"' + field + '"'
+      })
+      .join(',')
+  const fields = names('main')
+  need(fields && fields === names('saved'), 'Snapshot columns differ for ' + name)
+  const insert = merge ? 'INSERT OR IGNORE' : 'INSERT'
+  db.exec(`${insert} INTO main.${name} (${fields}) SELECT ${fields} FROM saved.${name}`)
+}
+
 // Keep the database inode and WAL. Replacing the file would leave attached clients writing to a detached database.
 export async function restore(id: string, signal: AbortSignal) {
   const item = backups().find((b) => b.id === id)
@@ -440,9 +460,7 @@ export async function restore(id: string, signal: AbortSignal) {
       for (const name of names.slice().reverse()) if (!merge.has(name)) db.exec('DELETE FROM main.' + name)
       for (const name of names) {
         if (!table(db, name, 'saved') || name === 'run_viewers') continue
-        db.exec(
-          (merge.has(name) ? 'INSERT OR IGNORE' : 'INSERT') + ' INTO main.' + name + ' SELECT * FROM saved.' + name,
-        )
+        restoreRows(db, name, merge.has(name))
       }
       db.prepare('UPDATE catalog_state SET generation=? WHERE singleton=1').run(randomUUID())
       // No restored request can resume. Keep ambiguous allocations for inspection, but
