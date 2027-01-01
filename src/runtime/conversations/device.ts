@@ -20,6 +20,8 @@ import type { LiveStreamState, PermissionAnswer } from '../agent-session/live-st
 
 export type DeviceAction =
   | { op: 'preview'; conversation: string }
+  | { op: 'usage' }
+  | { op: 'automations' }
   | { op: 'list'; inbox?: boolean }
   | { op: 'agents'; options?: boolean | 'tools'; tool?: string }
   | {
@@ -153,6 +155,20 @@ export async function deviceAction(
       canSend(source, savedRoute(route), { mode: workMode ?? 'self', auto: permissions === 'auto', settings: profile })
     )
   }
+  if (a.op === 'usage') {
+    const agents = new Map<string, { tool: string; chats: number; turns: number; reported: number; tokens: number }>()
+    for (const row of store.deviceUsage()) {
+      const tool = publicAgent(row.route)?.tool ?? ''
+      const stats = agents.get(tool) ?? { tool, chats: 0, turns: 0, reported: 0, tokens: 0 }
+      stats.chats += row.chats
+      stats.turns += row.turns
+      stats.reported += row.reported
+      stats.tokens += row.tokens
+      agents.set(tool, stats)
+    }
+    return { value: Array.from(agents.values()) }
+  }
+  if (a.op === 'automations') return { value: store.deviceSchedules() }
   if (a.op === 'list') {
     const chats = store.list().map((item) => {
       const { conversation, title, state, updatedAt } = item

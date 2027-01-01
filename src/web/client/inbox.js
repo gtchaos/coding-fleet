@@ -37,6 +37,12 @@ globalThis.fleetIndex = (() => {
     startChat.onclick = () => select('new')
     narrow.hidden = feed || botPage
     narrow.setAttribute('aria-label', t('Unread only', '仅看未读'))
+    if (feed) {
+      const settings = add(heading, 'button', '', 'feed-settings')
+      settings.setAttribute('aria-label', t('Settings', '设置'))
+      icon(settings, 'settings')
+      settings.onclick = () => openTool(5)
+    }
     if (botPage && create) {
       const plus = add(heading, 'button', '')
       icon(plus, 'plus')
@@ -121,9 +127,9 @@ globalThis.fleetIndex = (() => {
           }
           add(parent, 'h2', t('Computer', '电脑'))
           const host = add(parent, 'button', '', 'host-row')
-          add(host, 'span', workspace)
+          add(host, 'span', data.computerName || workspace)
           add(host, 'small', t('Connection details', '连接详情'))
-          host.onclick = () => openTool(5)
+          host.onclick = () => openTool(5, '', 'host')
         } else if (activity) {
           for (const item of results) row(parent, item, byHome.get(item.conversation))
         } else {

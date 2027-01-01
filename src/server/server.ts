@@ -1,5 +1,8 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { readFileSync, readdirSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { version } from '../paths.ts'
+import { hostname } from 'node:os'
 import { basename } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { once } from 'node:events'
@@ -28,6 +31,10 @@ const assets = new Map([
   ['/shared/pairing/invitation.js', ['../shared/pairing/invitation.js', 'text/javascript']],
   ['/shared/terminal/policy.js', ['../shared/terminal/policy.js', 'text/javascript']],
   ['/client/inbox.js', ['client/inbox.js', 'text/javascript']],
+  ['/client/settings.js', ['client/settings.js', 'text/javascript']],
+  ['/client/settings.css', ['client/settings.css', 'text/css']],
+  ['/client/overview.js', ['client/overview.js', 'text/javascript']],
+  ['/client/navigation.js', ['client/navigation.js', 'text/javascript']],
   ['/client/composer.js', ['client/composer.js', 'text/javascript']],
   ['/client/conversations.js', ['client/conversations.js', 'text/javascript']],
   ['/client/target.js', ['client/target.js', 'text/javascript']],
@@ -83,6 +90,18 @@ for (const file of readdirSync(new URL('../web/brands/', import.meta.url))) {
   assets.set('/' + path, [path, 'image/svg+xml'])
 }
 
+function displayName() {
+  if (process.platform === 'darwin') {
+    const result = spawnSync('/usr/sbin/scutil', ['--get', 'ComputerName'], {
+      encoding: 'utf8',
+      timeout: 500,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+    if (result.status === 0 && result.stdout.trim()) return result.stdout.trim()
+  }
+  return hostname().replace(/\.local$/i, '')
+}
+
 export function gateway(
   ws: ReturnType<typeof workspace>,
   origin: URL,
@@ -92,6 +111,8 @@ export function gateway(
   previews: string[] = [],
 ) {
   const key = scope(ws, origin.origin)
+  const computerName = displayName()
+  const serverVersion = version()
   const recovery = monitorRecovery(
     ws,
     () => {
@@ -160,6 +181,8 @@ export function gateway(
       const { preview, ...detail } = current ?? {}
       const snapshot = {
         workspace: basename(ws.root),
+        computerName,
+        serverVersion,
         workspaceName,
         target: reference(after),
         folder: !ws.repository,

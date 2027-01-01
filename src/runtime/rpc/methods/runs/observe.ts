@@ -193,6 +193,8 @@ export async function observe(
         needs: waiting.length,
         tools,
         onHost: protectedGates.length - tools,
+        tasks: s.tasks.length,
+        done: s.tasks.filter((task) => task.state === 'done').length,
         agents: s.tasks.length + Number(!!s.leader),
       })
       if (selected === id) {

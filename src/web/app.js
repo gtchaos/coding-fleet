@@ -1,3 +1,4 @@
+const header = document.querySelector('header')
 const main = document.querySelector('main')
 const content = document.querySelector('#content')
 const form = document.querySelector('form')
@@ -43,6 +44,12 @@ function showConnection() {
   line.textContent = details.join(' · ')
 }
 function status(text) {
+  // A sheet owns its title while the host is being checked. Keep actual
+  // connection failures visible, including when the sheet is still opening.
+  const openingSheet = tab === 6 && fleetChats.isSheet(history.state?.conversation)
+  header.hidden =
+    text === 'Paused' || (text === 'Connecting' && (!data || openingSheet || !!content.querySelector('.phone-title')))
+  statusLabel.dataset.live = String(text === 'Live')
   statusLabel.textContent = fleetLabel(
     text,
     {
@@ -63,6 +70,11 @@ function status(text) {
       fleetLabel(' at ', ' ') +
       new Date().toLocaleTimeString()
   showConnection()
+  const host = content.querySelector('.host-connection')
+  if (host) {
+    host.dataset.live = String(text === 'Live')
+    host.textContent = statusLabel.textContent
+  }
 }
 const lifecycle = fleetConnection.lifecycle(globalThis, connect)
 const { disconnect } = lifecycle
@@ -87,6 +99,7 @@ function forgetPairing(card) {
   })
 }
 function pair(renew = false) {
+  navigation.close()
   fleetWorkbench.detachTerminal()
   fleetWorkbench.closePreview()
   extras.close()
@@ -164,6 +177,7 @@ form.onsubmit = async (event) => {
     if (!/^[A-Za-z0-9_-]{43}$/.test(token)) throw Error()
     await fleetTarget.save(token, previous)
     credential = token
+    fleetSettings.apply()
     code.value = ''
     form.hidden = true
     connect(true)
@@ -180,6 +194,7 @@ async function connect(navigation = false) {
   const token = credential
   if (!token) return pair()
   if (document.hidden) return status('Paused')
+  if (tab === 6 && fleetChats.isSheet(history.state?.conversation)) fleetChats.prepareSheet()
   if (!navigator.onLine) return status('Offline')
   status('Connecting')
   const active = new AbortController()
@@ -297,7 +312,7 @@ async function connect(navigation = false) {
         syncHistory(data.snapshot.current)
         replyPreview = data.preview
         if (!live) {
-          if (tab === 5 && !selected) content.replaceChildren()
+          if ([5, 9, 10].includes(tab) && !selected) content.replaceChildren()
           refresh()
           connection.frame = new Date()
           connection.latency = Math.max(0, connection.frame.getTime() - started)
@@ -332,7 +347,20 @@ function add(parent, tag, text, cls = '') {
   return el
 }
 const icons = {
-  feed: 'M3 15 6 5h12l3 10v5H3zM3 14h5l2 3h4l2-3h5',
+  usage: 'M4 19a10 10 0 1 1 16 0M12 15l5-7M12 15h.1',
+  automation: 'm14 2-11 12h8l-1 8 11-13h-8z',
+  tasks: 'm3 6 1 1 3-3m4 2h10M3 12l1 1 3-3m4 2h10M3 18l1 1 3-3m4 2h10',
+  computer: 'M4 5h16v12H4zM2 19h20',
+  appearance: 'M20 15a9 9 0 0 1-11-11 9 9 0 1 0 11 11M17 3v6m-3-3h6',
+  browser: 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M2 12h20M12 2q-9 10 0 20 9-10 0-20',
+  info: 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M12 11v6m0-10h.1',
+  external: 'M7 7h10v10M17 7 7 17',
+  feed: 'M2 14 5 5q.3-1 1.5-1h11q1.2 0 1.5 1l3 9v4q0 2-2 2H4q-2 0-2-2zM2 14h6l2 3h4l2-3h6l-3-9q-.3-1-1.5-1h-11Q5.3 4 5 5z',
+  chat: 'M6 4h12q4 0 4 4v7q0 4-4 4h-3l-3 3-3-3H6q-4 0-4-4V8q0-4 4-4z',
+  settings:
+    'M10 2h4l.7 2.6 2.2 1.3 2.7-.7 2 3.5-2 2v2.6l2 2-2 3.5-2.7-.7-2.2 1.3L14 22h-4l-.7-2.6-2.2-1.3-2.7.7-2-3.5 2-2v-2.6l-2-2 2-3.5 2.7.7 2.2-1.3zM15.5 12a3.5 3.5 0 1 0-7 0 3.5 3.5 0 1 0 7 0',
+  grip: 'M9 6h.1M15 6h.1M9 12h.1M15 12h.1M9 18h.1M15 18h.1',
+  lock: 'M5 10h14v11H5zM8 10V7a4 4 0 1 1 8 0v3',
   bots: 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M9 11v2m6-2v2',
   refine: 'M3 6h18M6 12h12M10 18h4',
   plus: 'M5 12h14M12 5v14',
@@ -403,9 +431,9 @@ window.addEventListener('popstate', (event) => {
 const back = document.querySelector('#back')
 icon(back, 'arrow')
 back.onclick = () => (history.state?.run || history.state?.child ? history.back() : go(tab >= 3 ? 2 : tab))
-function openTool(page, runId = '') {
+function openTool(page, runId = '', settings) {
   history.replaceState(fleetTarget.state({ ...history.state, page: tab }), '')
-  history.pushState(fleetTarget.state({ page, child: true, ...(page === 3 ? { codeRun: runId } : {}) }), '')
+  history.pushState(fleetTarget.state({ page, child: true, settings, ...(page === 3 ? { codeRun: runId } : {}) }), '')
   go(page)
 }
 const quick = document.querySelector('#quick')
@@ -448,35 +476,34 @@ const startChat = document.querySelector('#start')
 const narrow = document.querySelector('#narrow')
 icon(narrow, 'refine')
 icon(startChat, 'plus')
-const pages = [0, 1, 2, 7, 8]
+const pages = [0, 1, 2, 7, 8, 9, 10, 11]
 const headings = [
   fleetLabel('Chats', '对话'),
   fleetLabel('Activity', '活动'),
   fleetLabel('More', '更多'),
-  'Code',
-  'Terminal',
+  fleetLabel('Code', '代码'),
+  fleetLabel('Terminal', '终端'),
   fleetLabel('Host', '电脑'),
   '',
   fleetLabel('Updates', '动态'),
   'Bots',
+  fleetLabel('Usage', '使用情况'),
+  fleetLabel('Automations', '自动化'),
+  fleetLabel('Tasks', '任务'),
 ]
-add(nav, 'button', '', 'feed-tab').hidden = true
-add(nav, 'button', '', 'bots-tab').hidden = true
-Array.from(nav.children).forEach((button, slot) => {
-  const index = pages[slot]
-  button.textContent = headings[index]
-  icon(button, ['runs', 'bell', 'more', 'feed', 'bots'][slot])
-  button.onclick = () => {
-    if (selected && history.state?.run) {
-      returnTab = index
-      history.back()
-    } else go(index)
-  }
+const navigation = fleetNavigation(nav, headings, (index) => {
+  if (selected && history.state?.run) {
+    returnTab = index
+    history.back()
+  } else if (!pages.includes(index)) openTool(index)
+  else go(index)
 })
 const badge = add(nav.children[1], 'span', '', 'count')
 function go(index, id = '') {
+  navigation.close()
   if (tab === 6 && index !== 6) fleetChats.leave()
   const saved = fleetTarget.load()?.info
+  if (index === 2 && saved?.features?.includes('conversations')) index = 7
   if (saved?.features?.length) fleetTarget.remember('selection', index === 6 ? undefined : { page: index, run: id })
   fleetWorkbench.detachTerminal()
   rememberPosition()
@@ -1029,7 +1056,7 @@ function render({ position } = {}) {
       return
     }
     notify(tab === 3 ? 'This review is no longer available.' : 'Terminal access is no longer available.')
-    tab = 2
+    tab = fleetTarget.load()?.info.features?.includes('conversations') ? 7 : 2
     history.replaceState(fleetTarget.state({ page: tab }), '')
     content.replaceChildren()
   }
@@ -1037,11 +1064,12 @@ function render({ position } = {}) {
   fleetTeam.chatHeader(selected && current ? runs.find((r) => r.id === selected) : undefined, current)
   const paired =
     data.workspaceName && data.workspaceName !== workspace ? data.workspaceName + ' / ' + workspace : workspace
-  project.textContent = tab === 3 ? 'Code' : paired
+  project.textContent = content.querySelector('.settings-title')?.textContent ?? (tab === 3 ? 'Code' : paired)
   badge.hidden = !needs
   badge.textContent = String(needs)
   // Keep the active file, preview and shell intact while unrelated Runs change.
   if (!selected && tab >= 3 && content.querySelector('.workbench')) return
+  if (!selected && (tab === 9 || tab === 10) && content.querySelector('.overview')) return
   const target = fleetTarget.load()?.info
   const conversations = target?.features?.includes('conversations')
   const managed = !conversations || (target.policy?.mode === 'workers' && target.policy.permissions === 'auto')
@@ -1066,10 +1094,7 @@ function render({ position } = {}) {
   }
   content.replaceChildren()
   replyView = replyStatus = undefined
-  Array.from(nav.children).forEach((button, i) => {
-    if (i >= 3) button.hidden = !conversations || (pages[i] === 8 && !data.allow.includes('create'))
-    button.setAttribute('aria-current', String(pages[i] === tab))
-  })
+  navigation.update(conversations, data.allow, canReview, tab)
   nav.hidden = !pages.includes(tab)
   search.hidden = !!selected || tab >= 2 || (!conversations && !runs.length)
   search.setAttribute('aria-label', tab === 1 ? 'Search activity' : 'Search chats')
@@ -1101,10 +1126,13 @@ function render({ position } = {}) {
     compose('create', {}, undefined, add(start, 'div', '', 'first-message'))
     return
   }
+  if (conversations && tab === 5 && history.state?.settings !== 'host')
+    return fleetSettings.render(history.state?.settings)
   let heading = add(content, 'h1', headings[tab])
   if (conversations && pages.includes(tab)) {
     heading.className = 'phone-title'
     search.hidden = filter.hidden = true
+    if (tab >= 9) return fleetOverview(heading, tab)
     if (tab !== 2) {
       if (tab === 1) fleetInbox.outboxView()
       void fleetIndex.list(add(content, 'div', '', 'conversation-list'), heading, tab, fleetChats.select)
@@ -1150,9 +1178,13 @@ function render({ position } = {}) {
     else add(content, 'p', 'No compatible agent available. Check the CLI setup on the host.')
   }
   if (tab === 5) {
+    if (conversations) {
+      heading.className = 'settings-title'
+      project.textContent = heading.textContent
+    }
     const home = add(content, 'div', '', 'workbench host-settings')
     const connectionCard = add(home, 'section', '', 'device')
-    add(connectionCard, 'strong', fleetLabel('Connection', '连接'))
+    add(connectionCard, 'strong', data.computerName || fleetLabel('Connection', '连接'))
     add(connectionCard, 'p', fleetLabel('Paired root · ', '工作区 · ') + paired)
     add(connectionCard, 'small', location.origin)
     add(connectionCard, 'p', '', 'connection-info')
@@ -1192,7 +1224,7 @@ function render({ position } = {}) {
           '自动（YOLO）可直接修改文件、执行命令，无需逐次确认。',
         ),
       )
-    void fleetInbox.pushControl(card)
+    if (!conversations) void fleetInbox.pushControl(card)
     button(card, fleetLabel('Update pairing', '更新配对'), () => pair(true))
     forgetPairing(card)
     const revoke = add(card, 'details', '')
@@ -2024,6 +2056,7 @@ function compose(action, target, gate, starter) {
 }
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
+    navigation.close()
     fleetWorkbench.detachTerminal()
     viewVersion++
     rememberPosition()
@@ -2072,7 +2105,7 @@ function restoreView() {
   if (credential && history.state?.run) go(history.state.page ?? tab, history.state.run)
   else if (credential && history.state?.codeRun !== undefined) go(3)
   else if (credential && history.state?.page !== undefined) go(history.state.page)
-  else if (saved && !tab && (saved.terminal || saved.run || [0, 1, 2, 3, 4, 5, 7, 8].includes(saved.page))) {
+  else if (saved && !tab && (saved.terminal || saved.run || [...pages, 3, 4, 5].includes(saved.page))) {
     const page = saved.terminal ? 4 : (saved.page ?? 0)
     history.replaceState(
       fleetTarget.state({ page, run: saved.run, codeRun: saved.codeRun, codeMember: saved.codeMember }),
@@ -2084,6 +2117,7 @@ function restoreView() {
   else connect(true)
 }
 
+fleetSettings.apply()
 if (!scanInvitation()) restoreView()
 
 async function hostCard(card, retries = 4) {

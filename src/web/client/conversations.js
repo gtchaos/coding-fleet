@@ -5,6 +5,22 @@ globalThis.fleetChats = (() => {
   function key(info, kind, id = '') {
     return 'fleet.conversation.v1.' + JSON.stringify([info.host, info.origin, info.workspace, info.id, kind, id])
   }
+  function isSheet(id) {
+    return id === 'new' || id === 'create-bot'
+  }
+  function prepareSheet() {
+    nav.hidden = true
+    if (
+      !content.querySelector('.bot-form') &&
+      !dock.querySelector('.draft-heading') &&
+      !content.querySelector('.sheet-loading')
+    ) {
+      content.replaceChildren()
+      const loading = add(content, 'div', '', 'sheet-loading')
+      add(loading, 'span', t('Opening…', '正在打开…')).setAttribute('role', 'status')
+      button(loading, t('Cancel', '取消'), () => history.back(), 'plain')
+    }
+  }
   function select(id, replace = false) {
     const info = fleetTarget.load().info
     const state = { page: 6, child: true, conversation: id, scope: key(info, 'last') }
@@ -20,8 +36,7 @@ globalThis.fleetChats = (() => {
     const list = content.querySelector('.conversation-list')
     const offset = main.scrollTop
     go(6)
-    if (title && list && (id === 'new' || id === 'create-bot')) {
-      content.replaceChildren()
+    if (title && list && isSheet(id)) {
       const scrim = add(content, 'div', '', 'sheet-context')
       scrim.setAttribute('aria-hidden', 'true')
       const index = add(scrim, 'div', '')
@@ -29,9 +44,6 @@ globalThis.fleetChats = (() => {
       index.append(title, list)
       scrim.scrollTop = offset
       scrim.onclick = () => history.back()
-      const loading = add(content, 'div', '', 'sheet-loading')
-      add(loading, 'span', t('Opening…', '正在打开…')).setAttribute('role', 'status')
-      button(loading, t('Cancel', '取消'), () => history.back(), 'plain')
     }
   }
   function restore(info) {
@@ -64,16 +76,17 @@ globalThis.fleetChats = (() => {
     const id = history.state?.conversation
     const scope = key(saved.info, 'last')
     if (!id || history.state.scope !== scope) return go(0)
+    const sheet = isSheet(id)
+    nav.hidden = true
     const info = await fleetResource('/descriptor', undefined, signal)
     if (!active()) return
     if (!fleetTarget.matches(saved.info, info)) return pair()
     const allow = info.allow
     const path = prefix + '/' + id
-    nav.hidden = search.hidden = form.hidden = true
+    search.hidden = form.hidden = true
     back.hidden = false
     project.textContent = info.workspaceName
     hideDock()
-    const sheet = id === 'new' || id === 'create-bot'
     const backdrop = sheet && content.querySelector('.sheet-context')
     extras.close()
     if (backdrop) content.replaceChildren(backdrop)
@@ -375,5 +388,5 @@ globalThis.fleetChats = (() => {
     }
     throw Error('Disconnected')
   }
-  return { select, open, restore, leave, labels, welcome, key }
+  return { select, open, restore, leave, labels, welcome, key, isSheet, prepareSheet }
 })()

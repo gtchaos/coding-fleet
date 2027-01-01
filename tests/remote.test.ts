@@ -1023,7 +1023,15 @@ test('Server cutover separates status, renews the same Device and reattaches sur
   }
   const status = await (await exchange(pair())).text()
   assert.deepEqual((await value(status, '/descriptor')).allow, [])
-  for (const path of ['/events', '/conversations', '/terminals', '/runs', '/actions/pushKey'])
+  for (const path of [
+    '/events',
+    '/conversations',
+    '/conversations/usage',
+    '/conversations/automations',
+    '/terminals',
+    '/runs',
+    '/actions/pushKey',
+  ])
     assert.equal((await call(status, path, path.startsWith('/actions') ? {} : undefined)).status, 403, path)
   const invitation = pair('--allow', 'read,chat,create,decision,stop')
   assert.match(invitation, /Full OS account access/)
@@ -1131,6 +1139,9 @@ test('Server cutover separates status, renews the same Device and reattaches sur
     assert.ok(i < 100, JSON.stringify(history))
     await new Promise((resolve) => setTimeout(resolve, 50))
   }
+  assert.deepEqual(await value(limited, '/conversations/automations'), [])
+  const usage = await value(limited, '/conversations/usage')
+  assert.deepEqual(usage, [{ tool: 'claude', chats: 1, turns: 1, reported: 0, tokens: 0 }])
   const autoBot = { ...bot, id: randomUUID(), name: 'Automatic', execution: 'auto' }
   await value(limited, bots, autoBot)
   const profiles = await value(limited, '/conversations/options')

@@ -29,6 +29,7 @@ class Element extends EventTarget {
   style = {}
   onchange?: () => unknown
   oninput?: () => unknown
+  onkeydown?: (event: { key: string; preventDefault(): void }) => unknown
   checked = false
   disabled = false
   onclick?: () => unknown
@@ -155,6 +156,9 @@ function remotePage(
     '../shared/terminal/policy.js',
     'client/target.js',
     'client/inbox.js',
+    'client/settings.js',
+    'client/overview.js',
+    'client/navigation.js',
     'client/composer.js',
     'client/conversations.js',
     'inbox.js',
@@ -294,7 +298,16 @@ function remotePage(
         },
       }
       const preview = partial ? { id: 'turn', body: partial } : undefined
-      const frame = { workspace: body, allow, snapshot, target, device: 'phone', agents: ['codex'], preview }
+      const frame = {
+        workspace: body,
+        computerName: 'Home Mac',
+        allow,
+        snapshot,
+        target,
+        device: 'phone',
+        agents: ['codex'],
+        preview,
+      }
       write('data: ' + JSON.stringify(frame))
     }
     return Object.assign(snapshotFrame, {
@@ -1704,6 +1717,124 @@ test('Code hides non-reviewable chats, redundant selectors and empty local patch
   assert.equal(JSON.parse(refreshed.body!).runId, 'another')
 })
 
+test('Mobile keeps one active tab, reorders destinations per pairing and returns from settings', async (t) => {
+  const storage = new Map<string, string>()
+  async function home(allow: string[]) {
+    const page = remotePage(t, '', storage, ['conversations'])
+    page.stream(0)('Workspace', undefined, allow)
+    await setImmediate()
+    return page
+  }
+  const allow = ['chat', 'create']
+  const page = await home(allow)
+  const { element, requests } = page
+  const nav = element('nav')
+  const panel = element('#more-panel')
+  const current = () => nav.children.filter((control) => control.attributes.get('aria-current') === 'true')
+  const order = (root: Element) => root.children.filter((el) => !el.hidden).map((el) => el.textContent)
+  const feed = nav.querySelector('.feed-tab')!
+  const more = nav.querySelector('.more-tab')!
+  assert.deepEqual(order(nav), ['Updates', 'Bots', 'Chats', 'Activity', 'More'])
+  feed.click()
+  requests.at(-1)!.reply(Response.json({ chats: [], bots: [] }))
+  await setImmediate()
+  assert.match(page.content(), /Home Mac/)
+  assert.deepEqual(current(), [feed])
+  element('#content').querySelector('.feed-settings')!.click()
+  assert.match(page.content(), /Settings.*Home Mac/)
+  element('#back').click()
+  assert.deepEqual(current(), [feed])
+  more.click()
+  assert.deepEqual(current(), [more])
+  assert.doesNotMatch(panel.text, /Terminal|Code/)
+  const grip = panel.find((el) => el.attributes.get('aria-label') === 'Reorder Activity')!
+  grip.onkeydown!({ key: 'ArrowDown', preventDefault() {} })
+  click(panel, 'Done')
+  assert.deepEqual(current(), [feed])
+  assert.deepEqual(order(nav), ['Updates', 'Bots', 'Chats', 'Usage', 'More'])
+  const fresh = await home(allow)
+  assert.deepEqual(order(fresh.element('nav')), order(nav))
+  more.click()
+  click(panel, 'Reset')
+  click(panel, 'Settings')
+  assert.match(page.content(), /Settings.*Home Mac/)
+  element('#back').click()
+  assert.deepEqual(order(nav), ['Updates', 'Bots', 'Chats', 'Activity', 'More'])
+  const restricted = await home(['read'])
+  const limited = restricted.element('nav')
+  limited.querySelector('.more-tab')!.click()
+  assert.doesNotMatch(restricted.element('#more-panel').text, /Bots|Code|Terminal/)
+})
+
+test('Mobile settings persist for this phone, and a new snapshot preserves the usage filter', async (t) => {
+  const storage = new Map<string, string>()
+  const page = remotePage(t, '', storage, ['conversations'])
+  const { element, requests, styles } = page
+  const emit = page.stream(0)
+  const frame = () => emit('Workspace', undefined, ['read', 'chat', 'create'])
+  frame()
+  await setImmediate()
+  const menu = (label: string) => {
+    element('nav').querySelector('.more-tab')!.click()
+    click(element('#more-panel'), label)
+  }
+  const root = element('#content')
+  const back = () => element('#back').click()
+  menu('Settings')
+  assert.doesNotMatch(root.text, /Terminal/)
+  click(root, 'Appearance')
+  click(root, 'Dark')
+  assert.equal(styles.get('color-scheme'), 'dark')
+  back()
+  click(root, 'Chat')
+  click(root, 'Serif')
+  click(root, 'Relaxed')
+  const size = root.querySelector('input')!
+  size.value = '19'
+  size.oninput!()
+  back()
+  back()
+  const fresh = remotePage(t, '', storage, ['conversations'])
+  assert.equal(fresh.styles.get('--chat-size'), '19px')
+  assert.match(fresh.styles.get('--chat-font')!, /serif/)
+  assert.equal(fresh.styles.get('--chat-leading'), '1.85')
+  assert.equal(fresh.styles.get('color-scheme'), 'dark')
+  assert.ok(!requests.some((request) => request.url === '/conversations/usage'))
+  const stats = [
+    { tool: 'codex', chats: 2, turns: 4, reported: 3, tokens: 809 },
+    { tool: 'pi', chats: 1, turns: 1, reported: 0, tokens: 0 },
+  ]
+  async function respond(url: string, body: unknown) {
+    const request = requests.at(-1)!
+    assert.equal(request.url, url ? '/conversations/' + url : '/conversations')
+    request.reply(Response.json(body))
+    await setImmediate()
+  }
+  menu('Usage')
+  await respond('usage', stats)
+  assert.match(root.text, /Overview.*3.*Chats.*5.*Replies.*809.*3 \/ 5/)
+  click(root, 'Pi')
+  const count = requests.length
+  frame()
+  await setImmediate()
+  assert.equal(requests.length, count)
+  assert.match(root.querySelector('.stats')!.text, /Not reported/)
+  root.querySelector('.reload')!.click()
+  await respond('usage', stats)
+  assert.equal(root.querySelector('.pref-section')!.textContent, 'Pi')
+  menu('Automations')
+  await respond('automations', [{ conversation: 'x', paused: true, minutes: 5 }])
+  await respond('', [{ conversation: 'x', title: 'Check' }])
+  assert.match(root.text, /Check.*5 min.*Paused/)
+  menu('Tasks')
+  assert.match(root.text, /No tasks yet/)
+  emit.chats([{ id: 'demo', title: 'Release', tasks: 2, done: 1 }])
+  await setImmediate()
+  assert.match(root.text, /Open.*Release.*1 \/ 2/)
+  click(root, 'Release')
+  assert.equal(page.client.history.state?.run, 'demo')
+})
+
 test('Mobile search filters completed chats, shows empty results and clears without leaving the tab', async (t) => {
   const page = remotePage(t, '', new Map(), ['conversations'])
   const { element, requests } = page
@@ -1771,6 +1902,8 @@ test('Web opens a local draft, recovers a lost first receipt and reconnects to t
   }
   await respond(first, '/conversations/inbox', { bots: [], chats: [] })
   first.element('#start').onclick!()
+  assert.ok(first.element('header').hidden && first.element('nav').hidden)
+  assert.ok(first.element('#content').querySelector('.sheet-loading'))
   await respond(first, '/descriptor', info)
   const typing = first.element('#dock').querySelector('textarea')!
   typing.value = 'typing while loading'
@@ -1962,7 +2095,17 @@ test('Mobile Bots create a scoped draft and keep photos out of storage across re
   inbox.reply(Response.json({ bots: [], chats: [] }))
   await setImmediate()
   const content = element('#content')
+  page.network(false)
+  content.querySelector('.index-cta')!.click()
+  assert.equal(page.status(), 'Offline')
+  assert.ok(!element('header').hidden && element('nav').hidden)
+  content.querySelector('.sheet-loading')!.querySelector('button')!.click()
+  assert.ok(!element('nav').hidden)
+  page.network(true)
   content.querySelector('.phone-title')!.querySelector('button')!.onclick!()
+  assert.ok(element('header').hidden && element('nav').hidden)
+  assert.match(content.querySelector('.sheet-loading')!.text, /Cancel/)
+  assert.ok(!content.querySelector('.bot-form'))
   const agent = { tool: 'claude', images: true, models: ['sonnet'], modes: ['ask', 'edit', 'auto'] }
   await respond('/descriptor', info)
   const pi = {
@@ -1979,7 +2122,9 @@ test('Mobile Bots create a scoped draft and keep photos out of storage across re
   assert.ok(draft.querySelector('.primary')!.disabled)
   draft.querySelector('.bot-template')!.click()
   page.network(false)
+  assert.equal(element('header').hidden, false)
   page.network(true)
+  assert.ok(element('header').hidden)
   await respond('/descriptor', info)
   assert.equal(content.querySelectorAll('.bot-form').length, 1)
   assert.ok(!element('#extras').open)

@@ -28,6 +28,8 @@ export const methods = {
 // Device conversation effects are closed over the paired target. A launch
 // cannot carry a second target, a catalog edit or a native policy override.
 export const conversationMethods = {
+  usage: { permission: 'read', fields: [] },
+  automations: { permission: 'read', fields: [] },
   list: { permission: 'read', fields: ['inbox'] },
   agents: { permission: 'create', fields: ['options', 'tool'] },
   createBot: { permission: 'create', fields: ['id', 'name', 'role', 'agent', 'provider', 'execution', 'model'] },

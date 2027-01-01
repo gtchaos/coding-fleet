@@ -271,8 +271,7 @@ main {
 nav {
   flex: none;
   width: 100%;
-  border-top: 1px solid var(--line);
-  padding: 6px 0 calc(6px + var(--safe-bottom));
+  padding: 4px 0 calc(5px + var(--safe-bottom));
 }
 nav:not([hidden]) {
   display: flex;
@@ -288,9 +287,20 @@ nav button {
   color: var(--muted);
   font-weight: 500;
 }
+nav button:where(:active) {
+  background: transparent;
+  filter: none;
+  opacity: 0.65;
+}
 nav svg {
   width: 22px;
   height: 22px;
+}
+nav :where([aria-current="true"]:not(.feed-tab, .bots-tab, .usage-tab, .tasks-tab, .code-tab, .terminal-tab)) svg {
+  fill: currentColor;
+}
+nav :where([aria-current="true"]) svg {
+  stroke-width: 2;
 }
 nav [aria-current="true"] {
   color: var(--accent);
@@ -1178,9 +1188,12 @@ button.tool-row {
   width: 23px;
   height: 23px;
 }
+.brand:is(.opencode, .pi, .cursor, .kimi) {
+  filter: var(--brand-filter, none);
+}
 @media (prefers-color-scheme: dark) {
-  .brand:is(.opencode, .pi, .cursor, .kimi) {
-    filter: invert(1);
+  :root {
+    --brand-filter: invert(1);
   }
 }
 .meta .brand {

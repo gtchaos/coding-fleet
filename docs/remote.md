@@ -16,14 +16,17 @@ The first new or upgraded Git grant converts the shared Device registry to forma
 
 Fleet keeps conversations, activity and occasional tools separate, following [Orca’s mobile navigation](https://github.com/stablyai/orca/blob/07f7dcd78ebb1114d9e4bf71294f75397a19072b/mobile/src/home/tabs/home-tab-order.ts).
 
-- **Updates** shows Bots, blocked and active Conversations, and the paired workspace.
+- **Updates** shows Bots, blocked and active Conversations, and the paired computer. Tap the computer name for connection details or the gear for Settings.
 - **Bots** is available with chat and create access. Tap **＋** to name a Bot, describe its role and pick a model. Creating the profile starts no agent. The Host saves the profile for this Device and workspace. The first message creates its Home and includes the role as ordinary user text. Anyone with read access to the workspace can read that Conversation, including the role. Keep secrets out of it. Open the Bot again to continue in the same Home. This first version has no group rooms or automatic memory.
 - **Chats** groups Conversations by Bot and workspace, with saved Runs below. Use the bottom search field or filter unread chats. Tap the purple **＋** to start a draft. Pick the agent and model beside the attachment button. Choices come from eligible adapters and depend on account availability. Sending the first message binds that chat to its route. Start another chat to change models.
 - **Images** can be added with **＋** inside a compatible composer. Select up to six PNG, JPEG, GIF or WebP images totaling 8 MiB. Reselect them after reloading the page. Tap **View image** in history to load an image.
 - **Chat details** opens from **…** in the header. Tap **Mark read** to advance the shared read position through the latest incoming item. **Stop reply** targets the displayed attempt.
 - **Check delivery** looks up the original request after a lost response. A cold reopen revalidates the target and checks the receipt without submitting again. Drafts and reading positions stay on this browser. Open a linked Run for its own progress, approvals and cancellation controls.
 - **Activity** puts outstanding decisions, blocked work and pending phone messages first, followed by active work and recent completions. Tap a task to open its conversation. The badge counts items needing attention.
-- **More** contains **Host** and, when available, **Code** and **Terminal**. Back returns to the screen you came from.
+- **More** lets you drag three destinations into the tab bar after Updates. Code and Terminal appear when available. Tap **Reset** to restore the default order.
+- **Usage** summarizes completed Conversation turns in this workspace. Tap an agent for its totals. Only turns with reported token counts contribute to the token total. Tap refresh to update the figures.
+- **Automations** shows schedules and opens the source Conversation. Manage and run rules on the computer. **Tasks** shows task progress by Run and opens the Run for details.
+- **Settings** opens from More or Updates. Choose a theme, adjust chat typography and decide how chat links open. Terminal display settings require terminal access. These choices are saved for this pairing in this browser. Open **Hosts** for device access and pairing controls.
 
 In a multi-agent Run, tap **View activity** to open the participant list at a running worker. You can inspect recent tool outcomes without changing the recipient of your draft. Tap **Message** on a participant to switch recipients when available. **Review** jumps to the original tool request for a decision.
 

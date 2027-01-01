@@ -1328,6 +1328,49 @@ export function conversations(
           .get(attempt, conversation)
       })
     },
+    deviceUsage() {
+      checkWorkspace()
+      return (
+        query((db) =>
+          db
+            .prepare(`SELECT c.route, count(DISTINCT c.id) AS chats, count(*) AS turns,
+          count(a.tokens) AS reported, total(a.tokens) AS tokens
+          FROM conversations c JOIN conversation_attempts a ON a.conversation_id=c.id
+          WHERE c.owner=? AND c.origin_root_id=? AND a.phase='settled' AND ${visibleAttempt}
+          GROUP BY c.route`)
+            .all(owner, scope)
+            .map((row) => ({
+              route: typeof row.route === 'string' ? row.route : undefined,
+              chats: Number(row.chats),
+              turns: Number(row.turns),
+              reported: Number(row.reported),
+              tokens: Number(row.tokens),
+            })),
+        ) ?? []
+      )
+    },
+    // A phone may inspect timing and open the source chat. Keep rule instructions,
+    // check commands and publication targets on the host.
+    deviceSchedules() {
+      checkWorkspace()
+      return (
+        query((db) =>
+          db
+            .prepare(`SELECT c.id,c.paused,s.minutes,s.paused AS suspended,s.next_at
+          FROM conversations c JOIN automations r ON r.conversation_id=c.id
+          LEFT JOIN automation_schedules s ON s.automation_id=r.id
+          WHERE c.owner=? AND c.origin_root_id=? AND r.revoked=0
+          AND EXISTS (SELECT 1 FROM conversation_items i WHERE i.conversation_id=c.id${deviceItem})
+          ORDER BY r.rowid DESC`)
+            .all(owner, scope)
+            .map((row) => ({
+              conversation: String(row.id),
+              paused: !!row.paused || !!row.suspended,
+              ...(row.minutes ? { minutes: Number(row.minutes), next: Number(row.next_at) } : {}),
+            })),
+        ) ?? []
+      )
+    },
     automations,
     saveAutomation,
     queuedRuns(conversation: string) {
