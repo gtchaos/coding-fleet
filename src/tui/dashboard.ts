@@ -1,5 +1,4 @@
-import { bookmarks, workspacePicker, type Selection } from './dashboard/workspaces.ts'
-import type { Place } from '../runtime/workspaces/navigation.ts'
+import { bookmarks, workspacePicker, type Place, type Selection } from './dashboard/workspaces.ts'
 import { views } from './runtime.ts'
 import { inspector, type ForkTarget } from '../runtime/rpc/client.ts'
 import { workspaceHead } from '../store/workspace.ts'
