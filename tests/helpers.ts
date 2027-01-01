@@ -224,10 +224,11 @@ export function repo(t: Pick<import('node:test').TestContext, 'after'>) {
       findings: [],
       ...fields,
     })
-  const home = path.join(fs.realpathSync(cwd), '.git/fleet-node')
+  const root = fs.realpathSync(cwd)
+  const home = path.join(root, '.git/fleet-node')
   const runDir = (name = 'demo') =>
     withProfile(() => {
-      const entry = runEntries(home, name)[0]
+      const entry = runEntries({ home, root }, name)[0]
       assert.ok(entry, 'Missing Run ' + name)
       return entry[1]
     })

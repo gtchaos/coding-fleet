@@ -3,6 +3,12 @@ import path from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { need } from '../../../governance/git.ts'
 
+export type RunLocation = { home: string; root: string }
+
+// The stored root is the origin, including the parent of a multi-repository task.
+// A shared Git home only locates the data. It does not identify the checkout.
+export const storedRoot = "CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.root') END"
+
 export const runPattern = /^run_[0-9a-f]{24}$/
 
 export function dataPath(home: string, key: string) {
@@ -10,7 +16,7 @@ export function dataPath(home: string, key: string) {
   return path.join(home, key)
 }
 
-function directoryId(dir: string) {
+export function directoryId(dir: string) {
   const stat = fs.lstatSync(dir, { bigint: true, throwIfNoEntry: false })
   if (stat?.isDirectory()) return [stat.dev, stat.ino, stat.birthtimeNs].join(':')
 }

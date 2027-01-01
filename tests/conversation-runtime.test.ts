@@ -1371,7 +1371,7 @@ test('linked work checks the approved base and routes each follow-up to its own 
   assert.equal((await client.linked(conversation, snapshot.version)).runs, undefined)
   const a = snapshot.runs![0]
   await assert.rejects(client.followWork(conversation, { ...a, transferId: 'stale' }, 'bad'), /Leader changed/)
-  const release = acquire(runDirectory(ws.home, a.run), 'writing')!
+  const release = acquire(runDirectory(ws, a.run), 'writing')!
   const waiting = client.followWork(conversation, a, 'only for A', undefined, 'specific')
   try {
     // Keep the Run busy until the same Runtime answers an independent request.
@@ -1385,7 +1385,7 @@ test('linked work checks the approved base and routes each follow-up to its own 
   assert.deepEqual(await client.followWork(conversation, a, 'only for A', undefined, 'specific'), reply)
   const { read } = await import('../src/store/store.ts')
   for (const [index, run] of snapshot.runs!.entries()) {
-    const state = read(runDirectory(ws.home, run.run))
+    const state = read(runDirectory(ws, run.run))
     assert.equal(state.permissions, 'ask')
     assert.deepEqual(
       state.mail.map((m) => m.body),
@@ -1496,7 +1496,7 @@ test('reopening the source chat recovers a committed Run which lost its first wa
     await viewer.admitted
     viewer.detach()
   }
-  const dir = runDirectory(ws.home, receipt.run)
+  const dir = runDirectory(ws, receipt.run)
   fs.renameSync(dir, dir + '.offline')
   try {
     await open()

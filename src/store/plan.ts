@@ -14,7 +14,7 @@ import {
   requireDirectBranch,
 } from '../governance/git.ts'
 import { route, capabilities, discover } from '../agents/agents.ts'
-import { checkIntegrationBranch, loadRun } from './db/runs/run-store.ts'
+import { checkIntegrationBranch, checkNewRunName, loadRun } from './db/runs/run-store.ts'
 import { id, location, save, edit } from './store.ts'
 import { generateId } from './db/generated-id.ts'
 import { requireProject, runCheckoutParent } from './workspace.ts'
@@ -223,6 +223,7 @@ export function init(
     })
   } else {
     authorize(vendors)
+    checkNewRunName(ws.home, name)
     fs.mkdirSync(ws.home, { recursive: true, mode: 0o700 })
     prepareBranch()
     save(

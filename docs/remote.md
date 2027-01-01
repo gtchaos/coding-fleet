@@ -4,6 +4,8 @@
 
 Pairing defaults to **status only**. Grant `read` for all past and future Conversations and Runs in the workspace. Chat includes read access. Separate grants enable [host maintenance](#maintain-a-host-from-the-phone), code review, publication, projects, shell access and agent controls. Closing the page or stopping Server leaves managed work and independent shells running.
 
+A Git Device with Run access can see Runs from its paired checkout. Runs from linked worktrees and earlier folder Runs saved before `git init` stay outside that grant.
+
 **Switching from Fleet Remote to Fleet Server** requires pairing each browser once. Old grants cannot establish consent for the new access scopes. Routine Server updates and restarts preserve valid pairings. Existing work stays in place. Old tokens and push registrations no longer work. Copy unsent drafts manually from **Earlier drafts**. Enable notifications again after pairing.
 
 **Building from main after v0.8.0?** Reconnect each paired Git Device before renewing it or expecting its queued work to resume. The first authenticated request records the checkout’s Git directory without extending the grant. Keep linked worktrees in their original locations until then. If that directory is replaced after verification, pair again. Plain folders need no new pairing.

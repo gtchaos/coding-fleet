@@ -444,6 +444,8 @@ Use these commands in a shell for automation, inspection and recovery. Run `flee
 
 **Which Run?** Use `fleet list` to find the saved name. Add `--run NAME` to Run operations when more than one exists, for example `fleet status backend --run run-1234abcd --json`. Use `--repo PATH` to target another checkout.
 
+Each linked Git worktree lists and opens the Runs started there. Use the original checkout to resume a Run. Run names and launch keys still need to be unique across worktrees that share a Git directory.
+
 [Setup and Runs](#setup-and-runs) · [Workers](#workers-and-sessions) · [Messages](#messages-and-decisions) · [GitHub](#checks-and-github) · [Native hosts](#native-host-commands)
 
 ### Setup and Runs

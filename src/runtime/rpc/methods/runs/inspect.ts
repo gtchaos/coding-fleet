@@ -13,7 +13,7 @@ import {
   recordedUsage,
 } from '../../../orchestration/logs.ts'
 import { changedRun } from '../../../../store/db/runs/activity.ts'
-import { read, selectRuns, task } from '../../../../store/store.ts'
+import { read, selectRuns, remoteRuns, task } from '../../../../store/store.ts'
 import { listRuns } from '../worker/dispatch.ts'
 import { pollView } from '../../../../store/view.ts'
 import { requirePlan, requireProject } from '../../../../store/workspace.ts'
@@ -91,11 +91,10 @@ export async function inspect(
   signal: AbortSignal,
   emit: (line: string) => void | Promise<void>,
 ) {
-  const ws = selectRuns(
-    workspace,
-    a.op === 'list' || (a.op === 'locate' && a.resume) ? undefined : run,
-    ['list', 'observe', 'chatHistory'].includes(a.op),
-  )
+  const ws =
+    a.op === 'observe' || a.op === 'chatHistory'
+      ? remoteRuns(workspace)
+      : selectRuns(workspace, a.op === 'list' || (a.op === 'locate' && a.resume) ? undefined : run, a.op === 'list')
   if (a.op === 'session') need(!role, 'Only a user can attach interactively')
   if (role) need(role === 'leader' || ['status', 'diff', 'locate'].includes(a.op), 'Worker cannot inspect this Run')
   if (a.op === 'chatHistory') {

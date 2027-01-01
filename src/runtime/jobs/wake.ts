@@ -1,10 +1,11 @@
+import type { RunLocation } from '../../store/db/runs/home.ts'
 import { hold } from './hold.ts'
 import { binding } from '../../store/db/runs/binding.ts'
 import { loadRun, runDirectory } from '../../store/db/runs/run-store.ts'
 
-export function ensureLinkedWake(home: string, id: string, env: NodeJS.ProcessEnv) {
+export function ensureLinkedWake(ws: RunLocation, id: string, env: NodeJS.ProcessEnv) {
   try {
-    ensureWake(runDirectory(home, id), id, env)
+    ensureWake(runDirectory(ws, id), id, env)
   } catch {
     // An offline Run must not block its chat or other wakes. Reopening retries its durable queue.
   }

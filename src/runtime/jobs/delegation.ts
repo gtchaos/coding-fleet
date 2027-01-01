@@ -60,6 +60,6 @@ export async function delegateProposal(root: string, conversation: string, reply
     run = receipt.run
   }
   store.follow(conversation, run, request, remote)
-  ensureLinkedWake(ws.home, run, env)
+  ensureLinkedWake(ws, run, env)
   return run
 }

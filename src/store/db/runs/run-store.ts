@@ -5,7 +5,7 @@ import { findReceipt, type RequestIdentity } from '../mutation-receipts/mutation
 import type { DatabaseSync } from 'node:sqlite'
 import { prepareRun, runMetadata, type RunHistoryRow } from './leader-attempts.ts'
 import { checkBinding } from './binding.ts'
-import { directory, homeKey, runPattern, dataPath } from './home.ts'
+import { directory, directoryId, homeKey, runPattern, dataPath, storedRoot, type RunLocation } from './home.ts'
 import path from 'node:path'
 import { need } from '../../../governance/git.ts'
 import type { Run, NewRun } from '../../../types.ts'
@@ -22,20 +22,35 @@ import { loadTasks, saveTasks } from '../tasks/task-store.ts'
 import { messageChanges, saveMessages } from '../messages/message-insert.ts'
 import { loadMessages, type MailFilter } from '../messages/message-store.ts'
 
-export function runEntries(home: string, only?: string, visibleOnly = false) {
+function visibilityFilter(db: DatabaseSync, visibleOnly: boolean) {
+  const exclude = visibleOnly && db.prepare("SELECT 1 FROM sqlite_schema WHERE name='archived_runs'").get()
+  return exclude ? ' AND id NOT IN (SELECT run_id FROM archived_runs)' : ''
+}
+
+export function runEntries(
+  { home, root }: RunLocation,
+  only?: string,
+  { visibleOnly = false, includeUnavailable = false } = {},
+) {
   return (
     query((db) => {
       const key = homeKey(db, home)
-      const exclude = visibleOnly && db.prepare("SELECT 1 FROM sqlite_schema WHERE name='archived_runs'").get()
       // Dashboard requests carry the basename of the directory returned by Runtime.
       const byId = only !== undefined && runPattern.test(only)
       const selector = only === undefined ? '' : byId ? ' AND id=? AND data_key=id' : ' AND name=?'
+      // A damaged Run can still be listed as unavailable in the original
+      // local checkout. Its launch request never authorizes a direct lookup.
+      const origin =
+        includeUnavailable && only === undefined
+          ? `CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.root')
+          WHEN json_valid(launch_request) THEN json_extract(launch_request,'$[0]') END`
+          : storedRoot
       const statement = db.prepare(
-        'SELECT name,COALESCE(data_key,name) AS key FROM runs WHERE home=?' +
+        `SELECT name,COALESCE(data_key,name) AS key FROM runs WHERE home=? AND ${origin}=?` +
           selector +
-          (exclude ? ' AND id NOT IN (SELECT run_id FROM archived_runs)' : ''),
+          visibilityFilter(db, visibleOnly),
       )
-      const rows = only === undefined ? statement.all(key) : statement.all(key, only)
+      const rows = only === undefined ? statement.all(key, root) : statement.all(key, root, only)
       return rows.map((row) => [only ?? String(row.name), dataPath(home, String(row.key))] as const)
     }) ?? []
   )
@@ -43,15 +58,21 @@ export function runEntries(home: string, only?: string, visibleOnly = false) {
 
 // A linked action already has an ID. Resolve it within its original home
 // before acquiring a write slot or scheduling a wake.
-export function runDirectory(home: string, run: string) {
+export function runDirectory({ home, root }: RunLocation, run: string, visibleOnly = false) {
+  need(fs.existsSync(home), 'Unknown Run')
   const row = query((db) =>
     db
-      .prepare('SELECT COALESCE(data_key,name) AS key,directory FROM runs WHERE home=? AND id=?')
-      .get(homeKey(db, home), run),
+      .prepare(
+        `SELECT COALESCE(data_key,name) AS key,directory FROM runs WHERE home=? AND id=? AND ${storedRoot}=?` +
+          visibilityFilter(db, visibleOnly),
+      )
+      .get(homeKey(db, home), run, root),
   )
   need(row, 'Unknown Run')
   const dir = dataPath(home, String(row.key))
-  need(directory(dir) === row.directory, 'Run directory changed')
+  // A missing or replaced directory is outside the Device's visible set.
+  if (visibleOnly) need(directoryId(dir) === row.directory, 'Unknown Run')
+  else need(directory(dir) === row.directory, 'Run directory changed')
   return dir
 }
 
@@ -131,6 +152,14 @@ export function loadRun(dir: string, mail: Projection = 'all', request?: Request
   const result = query((db) => snapshot(db, dir, mail, request))
   need(result, 'Unknown Run')
   return result
+}
+
+// Names are still unique in the shared home until the workspace migration.
+// Refuse a collision before init touches the integration branch.
+export function checkNewRunName(home: string, name: string) {
+  if (!fs.existsSync(home)) return
+  const taken = query((db) => db.prepare('SELECT 1 FROM runs WHERE home=? AND name=?').get(homeKey(db, home), name))
+  need(!taken, 'Run name unavailable. Choose a new name.')
 }
 
 function checkIntegrationOwner(db: DatabaseSync, home: string, run: string, ref: string) {

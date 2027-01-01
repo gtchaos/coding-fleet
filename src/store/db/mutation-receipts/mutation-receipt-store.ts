@@ -4,9 +4,9 @@ import type { Message } from '../../../types.ts'
 import type { FollowUp } from '../conversations.ts'
 import { query } from '../orchestration-connection.ts'
 import { need } from '../../../governance/git.ts'
-import { dataPath, homeKey } from '../runs/home.ts'
+import { dataPath, homeKey, storedRoot, type RunLocation } from '../runs/home.ts'
 
-export function launchReceipt(home: string, key: string) {
+export function launchReceipt({ home, root }: RunLocation, key: string) {
   return query((db) => {
     const scope = homeKey(db, home)
     if (db.prepare("SELECT 1 FROM sqlite_schema WHERE name='deleted_launches'").get())
@@ -15,9 +15,13 @@ export function launchReceipt(home: string, key: string) {
         'Conversation deleted',
       )
     const row = db
-      .prepare('SELECT id,name,COALESCE(data_key,name) AS key FROM runs WHERE home=? AND launch_key=?')
+      .prepare(
+        `SELECT id,name,COALESCE(data_key,name) AS key,${storedRoot} AS root FROM runs WHERE home=? AND launch_key=?`,
+      )
       .get(scope, key)
-    if (row) return { id: String(row.id), name: String(row.name), dir: dataPath(home, String(row.key)) }
+    if (!row) return
+    need(row.root === root, 'Launch receipt unavailable. Inspect the original run before retrying')
+    return { id: String(row.id), name: String(row.name), dir: dataPath(home, String(row.key)) }
   })
 }
 

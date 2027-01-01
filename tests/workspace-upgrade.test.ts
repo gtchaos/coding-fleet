@@ -66,9 +66,15 @@ test('v18 keeps old directories and receipts while new Runs use IDs without prob
     19,
   )
   fs.renameSync(hidden, legacy)
-  assert.deepEqual(lookupLaunch(ws.home, 'old'), { id: oldId, name: 'prior', dir: legacy })
+  assert.deepEqual(lookupLaunch(ws, 'old'), { id: oldId, name: 'prior', dir: legacy })
+  const sibling = path.join(r.tmp, 'legacy-peer')
+  r.git(r.cwd, 'worktree', 'add', '--detach', sibling)
+  const other = workspace(sibling)
+  assert.throws(() => lookupLaunch(other, 'old'), /receipt unavailable/)
+  assert.throws(() => runDirectory(other, oldId), /Unknown Run/)
+  assert.deepEqual(selectRuns(other).list, [])
   assert.equal(storedRun(oldId).dir, legacy)
-  assert.equal(runDirectory(ws.home, oldId), legacy)
+  assert.equal(runDirectory(ws, oldId), legacy)
   assert.equal(read(legacy).startRequest?.key, 'old')
   assert.equal(r.call('status', '-f', 'prior').run, 'prior')
   const orphan = path.join(ws.home, 'demo')
@@ -80,19 +86,19 @@ test('v18 keeps old directories and receipts while new Runs use IDs without prob
   const id = runId(dir)
   assert.equal(dir, path.join(ws.home, id))
   assert.equal(storedRun(id).dir, dir)
-  assert.equal(runDirectory(ws.home, id), dir)
-  assert.throws(() => runDirectory(ws.home, 'demo'), /Unknown Run/)
-  assert.throws(() => runDirectory(r.tmp, id), /Unknown Run/)
+  assert.equal(runDirectory(ws, id), dir)
+  assert.throws(() => runDirectory(ws, 'demo'), /Unknown Run/)
+  assert.throws(() => runDirectory({ ...ws, home: r.tmp }, id), /Unknown Run/)
   assert.equal(runs.runDir('prior'), legacy)
   assert.equal(fs.readFileSync(path.join(orphan, 'keep'), 'utf8'), 'original')
   assert.throws(() => read(orphan), /Unknown Run/)
   assert.equal(r.call('status', '--run', 'demo').run, 'demo')
   fs.renameSync(dir, dir + '.away')
   fs.symlinkSync(orphan, dir)
-  assert.throws(() => runDirectory(ws.home, id), /Invalid Run directory/)
+  assert.throws(() => runDirectory(ws, id), /Invalid Run directory/)
   fs.unlinkSync(dir)
   fs.mkdirSync(dir)
-  assert.throws(() => runDirectory(ws.home, id), /directory changed/)
+  assert.throws(() => runDirectory(ws, id), /directory changed/)
   assert.throws(() => storedRun(id), /directory changed/)
   assert.equal(runId(legacy), oldId)
 })
@@ -306,4 +312,122 @@ test('preview counts retained handoff checkouts and stale PRs but not human-faci
   assert.equal(current.unpublished, 0)
   r.git(ws.root, 'commit', '--allow-empty', '-qm', 'unpublished')
   assert.equal((await workspaceUpgrade()).roots[0].unpublished, 1)
+})
+
+test('sibling worktrees cannot list, inspect or change each other’s Runs through a shared Git home', (t) => {
+  const r = repo(t)
+  const sibling = path.join(r.tmp, 'other checkout')
+  r.git(r.cwd, 'worktree', 'add', '--detach', sibling, 'HEAD')
+  const original = workspace(r.cwd)
+  const other = workspace(sibling)
+  assert.equal(other.home, original.home)
+  r.init()
+  const dir = r.runDir()
+  const id = runId(dir)
+  const before = read(dir)
+  const args = ['--repo', sibling]
+  assert.deepEqual(r.call('list', ...args), [])
+  assert.deepEqual(selectRuns(other, id).list, [])
+  assert.throws(() => runDirectory(other, id), /Unknown Run/)
+  assert.match(r.fail('history', '--run', 'demo', ...args).message, /Unknown fleet/)
+  assert.match(r.fail('send', 'api', '-f', 'demo', '--message', 'wrong checkout', ...args).message, /Unknown fleet/)
+  assert.match(r.fail('storage', 'archive', 'demo', ...args).message, /in this workspace/)
+  const plan = r.file({
+    name: 'demo',
+    base: r.base,
+    branch: 'must-not-exist',
+    tasks: before.tasks,
+    reviewer: before.reviewer,
+    checks: { unit: ['true'] },
+  })
+  assert.match(r.fail('init', plan, ...args).message, /name unavailable/)
+  assert.equal(r.git(r.cwd, 'branch', '--list', 'must-not-exist'), '')
+
+  r.init({ name: 'second', branch: 'separate' }, ...args)
+  r.git(sibling, 'switch', '-c', 'different-branch')
+  assert.deepEqual(selectRuns(other).list, ['second'])
+  assert.deepEqual(selectRuns(original).list, ['demo'])
+  assert.equal(r.call('status', '-f', 'second', ...args).run, 'second')
+  assert.equal(r.call('status', '--run', 'demo').run, 'demo')
+})
+
+test('a Device in another worktree cannot observe, stop or inspect code for a known Run ID', async (t) => {
+  const r = repo(t)
+  const sibling = path.join(r.tmp, 'other checkout')
+  r.git(r.cwd, 'worktree', 'add', '--detach', sibling, 'HEAD')
+  const other = workspace(sibling)
+  r.init()
+  const dir = r.runDir()
+  const id = runId(dir)
+  const before = read(dir)
+  const origin = 'https://other.example'
+  const devices = registry(other, origin)
+  const device = devices.identify((await devices.exchange(devices.invite(['read', 'stop', 'code'])))!)!
+  const { callRuntime } = await import('../src/runtime/rpc/client.ts')
+  const { value } = await callRuntime({
+    method: 'inspect',
+    workspace: other,
+    args: { op: 'observe', selected: id, approval: { device, origin, revision: 1 } },
+  })
+  assert.deepEqual((value as { runs: unknown[] }).runs, [])
+  assert.ok(!JSON.stringify(value).includes(id))
+  await assert.rejects(
+    callRuntime({
+      method: 'remote.stop',
+      workspace: other,
+      runId: id,
+      args: { device, origin, input: { runId: id, name: 'api', attempt: 'first' } },
+    }),
+    /Unknown Run/,
+  )
+  assert.throws(
+    () => remoteCode({ origin, device, ws: other, input: { kind: 'summary', runId: id }, action: 'repository' }),
+    /Unknown Run/,
+  )
+  assert.deepEqual(read(dir), before)
+})
+
+test('a Device gets a definite rejection when the Run directory moves or is replaced', async (t) => {
+  const r = repo(t)
+  r.init()
+  const ws = workspace(r.cwd)
+  const dir = r.runDir()
+  const id = runId(dir)
+  const origin = 'https://example.test'
+  const devices = registry(ws, origin)
+  const device = devices.identify((await devices.exchange(devices.invite(['read', 'stop'])))!)!
+  const { callRuntime } = await import('../src/runtime/rpc/client.ts')
+  const stop = () =>
+    callRuntime({
+      method: 'remote.stop',
+      workspace: ws,
+      runId: id,
+      args: { device, origin, input: { runId: id, name: 'api', attempt: 'first' } },
+    })
+  fs.renameSync(dir, dir + '.away')
+  await assert.rejects(stop(), /Unknown Run/)
+  fs.mkdirSync(dir)
+  await assert.rejects(stop(), /Unknown Run/)
+})
+
+test('git init retains local folder history without making it visible to Git Devices', async (t) => {
+  const r = testFolder(t)
+  const folder = workspace(r.cwd)
+  fs.mkdirSync(folder.home, { recursive: true })
+  const dir = path.join(folder.home, 'prior')
+  const run = emptyRun(folder.root, 'prior')
+  const message = post(run, 'leader', 'user', 'private folder reply')
+  save(dir, run)
+  const { callRuntime } = await import('../src/runtime/rpc/client.ts')
+  const history = (ws: typeof folder) =>
+    callRuntime({
+      method: 'inspect',
+      workspace: ws,
+      args: { op: 'chatHistory', selected: runId(dir), mode: 'message', cursor: message.id },
+    })
+  assert.match(JSON.stringify((await history(folder)).value), /private folder reply/)
+  r.git(r.cwd, 'init', '-q')
+  const checkout = workspace(r.cwd)
+  assert.equal(selectRuns(checkout).runDir('prior'), dir)
+  assert.equal((await history(checkout)).value, null)
 })
