@@ -37,3 +37,16 @@ export const discardedRequests =
   'CREATE TABLE IF NOT EXISTS discarded_requests(caller_fingerprint TEXT NOT NULL, request_id TEXT NOT NULL, PRIMARY KEY(caller_fingerprint,request_id)) STRICT'
 
 export const retiredRevisions = 'CREATE TABLE IF NOT EXISTS retired_revisions(revision INTEGER PRIMARY KEY) STRICT'
+
+export const deviceBotsTable = `CREATE TABLE IF NOT EXISTS device_bots (
+  workspace TEXT NOT NULL,
+  device TEXT NOT NULL,
+  id TEXT NOT NULL,
+  name TEXT NOT NULL COLLATE NOCASE,
+  role TEXT NOT NULL,
+  route TEXT NOT NULL,
+  storage TEXT NOT NULL,
+  home TEXT UNIQUE REFERENCES conversations(id),
+  PRIMARY KEY(workspace,device,id),
+  UNIQUE(workspace,device,name)
+) STRICT`

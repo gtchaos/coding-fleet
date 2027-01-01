@@ -9,7 +9,10 @@ globalThis.fleetChats = (() => {
     const info = fleetTarget.load().info
     const state = { page: 6, child: true, conversation: id, scope: key(info, 'last') }
     if (replace) history.replaceState(fleetTarget.state(state), '')
-    else history.pushState(fleetTarget.state(state), '')
+    else {
+      if (tab !== 6) history.replaceState(fleetTarget.state({ page: tab }), '')
+      history.pushState(fleetTarget.state(state), '')
+    }
     localStorage.setItem(state.scope, id)
     go(6)
   }
@@ -22,126 +25,20 @@ globalThis.fleetChats = (() => {
     const info = fleetTarget.load()?.info
     if (info) localStorage.removeItem(key(info, 'last'))
   }
-  async function list(parent, query) {
-    const target = fleetTarget.load().info
-    const pending = localStorage.getItem(key(target, 'draft', 'new'))
-    if (data.allow.includes('create'))
-      button(parent, pending ? 'Open saved draft' : '＋ New chat', () => select('new'), 'primary')
-    const rows = add(parent, 'section', 'Loading conversations…', 'list')
-    try {
-      const all = await fleetResource(prefix)
-      if (!parent.isConnected) return
-      rows.textContent = ''
-      for (const item of all) {
-        const label = item.title || 'Untitled chat'
-        if (!label.toLowerCase().includes(query)) continue
-        const row = button(rows, '', () => select(item.conversation), 'tool-row')
-        const title = add(row, 'div', '')
-        add(title, 'strong', (item.unread ? '● ' : '') + label)
-        add(title, 'small', item.state + ' · ' + new Date(item.updatedAt).toLocaleString())
-      }
-      if (!all.length && !pending) add(rows, 'p', 'No conversations yet.')
-    } catch {
-      rows.textContent = 'Conversations unavailable.'
-      button(rows, 'Refresh', connect)
-    }
+  const t = fleetLabel
+  const labels = {
+    uncertain: t('Delivery unconfirmed', '投递未确认'),
+    mismatch: t('Session changed', '会话已变更'),
+    paused: t('Paused', '已暂停'),
+    running: t('Replying…', '正在回复…'),
+    queued: t('Queued', '排队中'),
   }
-  function composer(info, id, agents, active) {
-    const draftKey = key(info, 'draft', id)
-    const fresh = id === 'new'
-    let previous = localStorage.getItem(draftKey)
-    const draft = JSON.parse(previous || '{}')
-    const wrapper = add(dock, 'div', '', 'composer')
-    const input = add(wrapper, 'textarea', '')
-    input.setAttribute('aria-label', 'Message')
-    input.placeholder = 'Message'
-    input.value = draft.body ?? ''
-    const bar = add(wrapper, 'div', '', 'composer-bar')
-    const picker = fresh ? add(bar, 'select', '') : null
-    if (picker) {
-      picker.setAttribute('aria-label', 'Agent')
-      for (const agent of agents) add(picker, 'option', agent).value = agent
-      picker.value = agents.includes(draft.agent) ? draft.agent : (agents[0] ?? '')
-    }
-    const note = add(bar, 'small', '')
-    const submit = button(bar, 'Send', send, 'primary')
-    dock.hidden = false
-    function sync() {
-      input.readOnly = !!draft.requestId
-      if (picker) picker.disabled = input.readOnly
-      submit.textContent = input.readOnly ? 'Check delivery' : 'Send'
-      submit.disabled = !input.readOnly && (!input.value.trim() || (picker && !picker.value))
-    }
-    function save() {
-      try {
-        if (localStorage.getItem(draftKey) !== previous) {
-          note.textContent = 'Draft changed in another tab. Copy your text before reopening.'
-          return false
-        }
-        const value = input.value || draft.requestId ? JSON.stringify(draft) : null
-        if (value === null) localStorage.removeItem(draftKey)
-        else localStorage.setItem(draftKey, value)
-        previous = value
-        return true
-      } catch {
-        note.textContent = 'Cannot save draft on this phone.'
-        return false
-      }
-    }
-    input.oninput = () => {
-      if (draft.requestId) return
-      // Tabs opening the same draft must submit the same receipt key.
-      if (input.value !== draft.body || picker?.value !== draft.agent) draft.deliveryId = crypto.randomUUID()
-      draft.body = input.value
-      if (picker) draft.agent = picker.value
-      save()
-      sync()
-    }
-    if (picker) picker.onchange = input.oninput
-    sync()
-    async function send() {
-      if (submit.disabled || !active()) return
-      const check = !!draft.requestId
-      if (!check) {
-        input.oninput()
-        draft.requestId = draft.deliveryId ?? crypto.randomUUID()
-        delete draft.deliveryId
-        if (!save()) {
-          delete draft.requestId
-          return
-        }
-      }
-      sync()
-      submit.disabled = true
-      note.textContent = check ? 'Checking…' : 'Sending…'
-      const saved = localStorage.getItem(draftKey)
-      let receipt
-      try {
-        receipt = await fleetConnection.confirm(
-          check ? undefined : () => fleetResource(fresh ? prefix : prefix + '/' + id + '/messages', draft),
-          () => fleetResource(prefix + '/receipts/' + draft.requestId),
-          active,
-        )
-      } catch (error) {
-        if (['400', '403', '404', '409'].includes(error.message)) {
-          if (!active()) return
-          delete draft.requestId
-          if (localStorage.getItem(draftKey) === saved) save()
-          note.textContent = 'Message declined. Check Host policy and agent availability.'
-          sync()
-          return
-        }
-      }
-      if (!active()) return
-      if (!receipt?.conversation || (!fresh && receipt.conversation !== id)) {
-        note.textContent = 'Delivery unknown. Check again before sending another message.'
-        sync()
-        return
-      }
-      if (localStorage.getItem(draftKey) === saved) localStorage.removeItem(draftKey)
-      select(receipt.conversation, true)
-    }
-    if (draft.requestId) void send()
+  function welcome(parent, title, hint, botId) {
+    const empty = add(parent, 'div', '', 'chat-welcome')
+    if (botId) fleetIndex.face(empty, botId)
+    else icon(add(empty, 'span', '', 'spark'), 'agent')
+    add(empty, 'strong', title)
+    add(empty, 'p', hint)
   }
   async function open(controller, saved) {
     const { signal } = controller
@@ -161,25 +58,98 @@ globalThis.fleetChats = (() => {
     content.replaceChildren()
     failures = 0
     status('Live')
-    if (id === 'new') {
-      add(content, 'h1', 'New chat')
-      const agents = allow.includes('create') ? await fleetResource(prefix + '/agents', undefined, signal) : []
+    const fresh = id === 'new' || id.startsWith('bot-') || id === 'create-bot'
+    topic.hidden = false
+    topic.textContent = fresh ? t('New chat', '新建对话') : t('Chat', '对话')
+    const draftKey = key(info, 'draft', id)
+    const editor = { info, id, draftKey, active, select }
+    let bot, agent, attempt, unread
+    function details() {
+      fleetComposer.sheetTitle(t('Chat details', '对话详情'))
+      add(extras, 'strong', bot?.name ?? topic.textContent)
+      if (agent) add(extras, 'p', fleetComposer.modelName(agent))
+      if (agent?.execution) add(extras, 'p', fleetComposer.modeLabels[agent.execution])
+      if (bot) add(extras, 'p', bot.role)
+      if (!fresh) {
+        const ids = add(extras, 'details', '')
+        add(ids, 'summary', t('Technical details', '技术信息'))
+        add(ids, 'p', 'Conversation ' + id)
+        if (attempt) add(ids, 'p', 'Attempt ' + attempt)
+        const seen = items.findLast(
+          (item) => ['agent', 'report', 'result'].includes(item.from) || (item.from === 'leader' && item.question),
+        )
+        if (unread && seen && allow.includes('chat'))
+          button(extras, t('Mark read', '标为已读'), () => {
+            extras.close()
+            command('read', { item: seen.id })
+          })
+      }
+      if (allow.includes('create')) {
+        add(
+          extras,
+          'p',
+          t(
+            'Start a new chat to change the model or execution mode. This conversation stays here.',
+            '新建对话可切换模型或执行模式，当前对话会保留。',
+          ),
+        )
+        button(extras, t('New chat', '新建对话'), () => select('new'), 'primary')
+      }
+      extras.showModal()
+    }
+    function menu() {
+      roster.replaceChildren()
+      roster.hidden = false
+      roster.dataset.details = 'true'
+      roster.setAttribute('aria-label', t('Chat details', '对话详情'))
+      roster.onclick = details
+      icon(roster, 'more')
+    }
+    if (fresh) {
+      const {
+        agents,
+        bots,
+        blocked = [],
+      } = allow.includes('create')
+        ? await fleetResource(prefix + '/options', undefined, signal)
+        : { agents: [], bots: [] }
       if (!active()) return
-      if (!agents.length) {
-        add(content, 'p', 'No compatible agent available. Check agent installation and pairing on the Host.')
+      if (id.startsWith('bot-')) {
+        bot = bots.find((b) => 'bot-' + b.id === id)
+        if (!bot) return go(0)
+        if (bot.home) {
+          const pending = JSON.parse(localStorage.getItem(draftKey) || '{}')
+          if (!pending.requestId) return select(bot.home, true)
+        }
+        agent = bot.agent
+        topic.textContent = bot.name
+        menu()
+      }
+      if (!agents.length && (bot || !blocked.length) && !JSON.parse(localStorage.getItem(draftKey) || '{}').requestId) {
+        welcome(content, 'No available agent', 'Check agent setup and chat permissions on your Mac.')
         return
       }
-      composer(info, id, agents, active)
+      if (id === 'create-bot') {
+        topic.textContent = 'Bots'
+        fleetComposer.createBot(info, agents, active, select, blocked)
+        return
+      }
+      if (bot) welcome(content, bot.name, bot.role, bot.id)
+      fleetComposer.open({
+        ...editor,
+        bot,
+        agent,
+        agents: bot ? [] : agents,
+        blocked: bot ? [] : blocked,
+        details: bot ? details : undefined,
+      })
       return
     }
-    const identity = add(content, 'details', '')
-    add(identity, 'summary', 'Identity')
-    add(identity, 'p', 'Conversation ' + id)
-    const attemptId = add(identity, 'p', '')
+    menu()
     const cursor = key(info, 'position', id)
-    const timeline = add(content, 'section', '', 'timeline')
-    const live = add(content, 'section', '')
-    const controls = add(content, 'section', '', 'actions')
+    const timeline = add(content, 'div', '', 'timeline')
+    const live = add(content, 'div', '', 'chat-live')
+    const controls = add(content, 'div', '', 'chat-controls')
     let items = [],
       more = true,
       last,
@@ -203,13 +173,31 @@ globalThis.fleetChats = (() => {
     function paint(stream) {
       const pinned = atBottom()
       live.replaceChildren()
+      const author = bot?.name ?? toolName(agent?.tool) ?? 'Agent'
       if (stream?.streaming) {
-        add(live, 'small', [stream.phase, stream.progress, stream.tools?.at(-1)].filter(Boolean).join(' · '))
-        if (stream.text) globalThis.renderMarkdown(add(live, 'div', '', 'markdown'), stream.text)
-      }
-      const attempt = stream?.turnId,
-        prompt = stream?.permission
-      if (attempt) attemptId.textContent = 'Attempt ' + attempt
+        const { block } = messageRow(author, undefined, false, agent?.tool, live)
+        const progress = stream.tools?.at(-1) || stream.progress || t('Replying…', '正在回复…')
+        add(block, 'small', progress, 'progress')
+        if (stream.text) globalThis.renderMarkdown(add(block, 'div', '', 'markdown'), stream.text)
+      } else if (['uncertain', 'mismatch', 'paused'].includes(state)) {
+        const notice = add(live, 'aside', '', 'delivery-warning')
+        add(notice, 'strong', labels[state])
+        add(
+          notice,
+          'p',
+          state === 'uncertain'
+            ? t(
+                'Fleet could not confirm a reply. Check this chat on your Mac before resending.',
+                '未能确认回复。请先在 Mac 上检查这条消息，避免重复发送。',
+              )
+            : state === 'paused'
+              ? 'Resume this chat on your Mac.'
+              : 'Check the original session on your Mac.',
+        )
+        if (allow.includes('create')) button(notice, t('New chat', '新建对话'), () => select('new'))
+      } else if (labels[state]) add(live, 'p', labels[state], 'reply-status')
+      attempt = stream?.turnId
+      const prompt = stream?.permission
       const next = JSON.stringify([attempt, stream?.streaming, prompt, stream?.needsApproval, last])
       if (next !== offered) {
         offered = next
@@ -217,21 +205,21 @@ globalThis.fleetChats = (() => {
         if (stream?.needsApproval) add(controls, 'p', 'Approval needed on Host')
         if (attempt && prompt && allow.includes('approval')) {
           add(controls, 'p', prompt.title)
+          const actions = add(controls, 'div', '', 'actions')
           for (const choice of prompt.once ?? [])
-            button(controls, prompt.labels[choice], () =>
+            button(actions, prompt.labels[choice], () =>
               command('permissions', { attempt, request: prompt.id, choice }),
             )
         }
         if (attempt && stream.streaming && allow.includes('stop'))
-          button(controls, 'Stop reply', () => command('stop', { attempt }))
-        if (last && allow.includes('chat')) button(controls, 'Mark read', () => command('read', { item: last }))
+          button(controls, 'Stop reply', () => command('stop', { attempt }), 'stop')
       }
       if (pinned) main.scrollTop = main.scrollHeight
     }
     function draw() {
       timeline.replaceChildren()
       if (more && items.length)
-        button(timeline, 'Earlier messages', async () => {
+        button(timeline, t('Earlier messages', '更早的消息'), async () => {
           const before = items[0].id
           const page = await fleetResource(path + '/history/' + before).catch(() => null)
           if (!active() || items[0]?.id !== before) return
@@ -244,13 +232,25 @@ globalThis.fleetChats = (() => {
         })
       for (const item of items) {
         const mine = item.from === 'user'
-        const row = add(timeline, 'article', '', mine ? 'mine' : 'reply')
-        const block = add(row, 'div', '')
-        add(block, 'small', [mine ? 'You' : item.from, stamp(item.createdAt), item.phase].filter(Boolean).join(' · '))
-        if (mine) add(block, 'p', item.body ?? '')
-        else globalThis.renderMarkdown(add(block, 'div', '', 'markdown'), item.body ?? '')
+        const label = mine
+          ? t('You', '你')
+          : item.from === 'agent'
+            ? (bot?.name ?? toolName(agent?.tool) ?? 'Agent')
+            : item.from
+        const { block } = messageRow(label, item.createdAt, mine, agent?.tool, timeline)
+        if (mine) {
+          const role = bot && item === items[0] && !more ? 'You are ' + bot.name + '. ' + bot.role + '\n\n' : ''
+          if (role && item.body?.startsWith(role)) {
+            const summary = add(block, 'details', '', 'role-note')
+            add(summary, 'summary', t('Bot role', '角色说明'))
+            add(summary, 'div', bot.role)
+            add(block, 'p', item.body.slice(role.length))
+          } else add(block, 'p', item.body ?? '')
+        } else globalThis.renderMarkdown(add(block, 'div', '', 'markdown'), item.body ?? '')
+        if (item.phase === 'abandoned') add(block, 'small', 'Stopped', 'progress')
+        else if (!mine && item.phase) add(block, 'small', item.phase, 'progress')
         for (const marker of item.images ?? []) {
-          const show = button(block, 'View image ' + marker, async () => {
+          const show = button(block, t('View image ', '查看图片 ') + marker, async () => {
             if (show.disabled || !active()) return
             show.disabled = true
             try {
@@ -274,7 +274,6 @@ globalThis.fleetChats = (() => {
           })
         }
         if (item.run) {
-          add(block, 'small', 'Run ' + item.run)
           button(block, 'Open Run', () => {
             history.pushState(fleetTarget.state({ page: 0, run: item.run }), '')
             go(0, item.run)
@@ -290,7 +289,12 @@ globalThis.fleetChats = (() => {
       if (start < 0) more = page.items.length === 50
       items = [...items.slice(0, Math.max(start, 0)), ...page.items]
       last = items.at(-1)?.id
-      if (first && page.send) composer(info, id, [], active)
+      bot = page.bot
+      agent = page.agent
+      state = page.state
+      unread = page.unread
+      topic.textContent = bot?.name ?? page.title ?? 'Chat'
+      if (first && page.send) fleetComposer.open({ ...editor, agent, bot, details })
       draw()
       paint(page.stream)
       const position = first ? localStorage.getItem(cursor) : null
@@ -330,7 +334,7 @@ globalThis.fleetChats = (() => {
         if (!record.startsWith('data: ')) continue
         const frame = JSON.parse(record.slice(6))
         const current = frame.snapshot
-        if (last !== current.last || (instance && (instance !== frame.instance || state !== current.state)))
+        if (last !== current.last || (instance && instance !== frame.instance) || (state && state !== current.state))
           await refresh()
         if (!active()) return
         status('Live')
@@ -341,5 +345,5 @@ globalThis.fleetChats = (() => {
     }
     throw Error('Disconnected')
   }
-  return { list, open, restore, leave }
+  return { select, open, restore, leave, labels, welcome, key }
 })()

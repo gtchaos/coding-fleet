@@ -504,8 +504,9 @@ export function conversationHost(
 const routeFields = ['tool', 'transport', 'vendor', 'provider', 'model', 'effort', 'binary'] as const
 /** What a conversation is bound to: its route, and where that tool keeps sessions in this process's environment. */
 export function conversationBinding(agent: Route, env = process.env) {
+  const policy = agent.deviceMode ?? (agent.restricted ? 'restricted' : undefined)
   return {
-    route: JSON.stringify([...routeFields.map((field) => agent[field]), ...(agent.restricted ? ['restricted'] : [])]),
+    route: JSON.stringify([...routeFields.map((field) => agent[field]), ...(policy ? [policy] : [])]),
     storage: JSON.stringify([agent.tool, sessionStorage(agent.tool, env)]),
   }
 }
@@ -513,7 +514,15 @@ export function conversationBinding(agent: Route, env = process.env) {
 export function savedRoute(route: string) {
   const saved: unknown[] = JSON.parse(route)
   const agent = Object.fromEntries(routeFields.map((field, at) => [field, saved[at] ?? undefined])) as unknown as Route
-  if (saved[routeFields.length] === 'restricted') agent.restricted = true
+  const policy = saved[routeFields.length]
+  if (policy === 'ask' || policy === 'read' || policy === 'edit' || policy === 'plan' || policy === 'auto')
+    agent.deviceMode = policy
+  if (
+    policy === 'restricted' ||
+    (policy === 'edit' && agent.tool === 'claude') ||
+    ((policy === 'read' || policy === 'edit') && agent.tool === 'pi')
+  )
+    agent.restricted = true
   return agent
 }
 

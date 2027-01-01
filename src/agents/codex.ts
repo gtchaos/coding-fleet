@@ -306,9 +306,10 @@ const openLive: OpenLive = async (agent, cwd, env, opts) => {
       8000,
     )
     send({ method: 'initialized' })
+    const readOnly = agent.deviceMode === 'ask'
     const policy = {
       cwd,
-      sandbox: opts.auto ? 'danger-full-access' : 'workspace-write',
+      sandbox: opts.auto ? 'danger-full-access' : readOnly ? 'read-only' : 'workspace-write',
       approvalPolicy: opts.auto ? 'never' : 'on-request',
       ...(agent.model ? { model: agent.model } : {}),
     }
@@ -320,7 +321,7 @@ const openLive: OpenLive = async (agent, cwd, env, opts) => {
     const opened = await opening.catch(() => {
       throw new SessionPolicyError('Codex did not confirm the requested thread')
     })
-    const sandbox = opts.auto ? 'dangerFullAccess' : 'workspaceWrite'
+    const sandbox = opts.auto ? 'dangerFullAccess' : readOnly ? 'readOnly' : 'workspaceWrite'
     if (
       opened?.cwd !== policy.cwd ||
       opened.approvalPolicy !== policy.approvalPolicy ||

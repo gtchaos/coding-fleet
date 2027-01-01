@@ -417,6 +417,7 @@ export async function restore(id: string, signal: AbortSignal) {
         'discarded_requests',
         'retired_revisions',
         'conversations',
+        'device_bots',
         'automations',
         'conversation_items',
         'automation_schedules',

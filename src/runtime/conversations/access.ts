@@ -31,8 +31,26 @@ export function canSend(source: RemoteSource, agent: Route, { mode, auto, settin
   if (policy) {
     if (policy.vendors.length && !policy.vendors.includes(agent.vendor)) return false
     if (mode !== policy.mode || mode !== (settings.workMode ?? 'self')) return false
-    if (auto) return mode === 'self' && policy.permissions === 'auto' && settings.chatPermissions === 'auto'
+    const automatic = mode === 'self' && policy.permissions === 'auto' && settings.chatPermissions === 'auto'
+    if (auto) return automatic && (!agent.deviceMode || agent.deviceMode === 'auto') && !agent.restricted
+    if (agent.deviceMode === 'auto') return false
+    if (agent.deviceMode) {
+      if (mode !== 'self' || (agent.deviceMode === 'edit' && !automatic)) return false
+      if (agent.tool === 'pi')
+        return (
+          (agent.deviceMode === 'read' || agent.deviceMode === 'edit') &&
+          !!agent.restricted &&
+          agent.transport !== 'acp'
+        )
+      if (agent.deviceMode === 'read') return false
+      if (agent.tool === 'agy') return agent.transport === 'acp'
+      if (agent.deviceMode === 'plan') return false
+      if (agent.tool === 'codex') return agent.transport !== 'acp'
+      return agent.tool === 'claude' && !!agent.restricted && agent.transport !== 'acp'
+    }
   }
+  if (agent.deviceMode) return false
+  if (agent.tool === 'pi') return !auto && mode === 'self' && !!agent.restricted && agent.transport !== 'acp'
   // Only a restricted Claude process has both an isolated configuration and
   // single-use tool decisions. Never reconnect an ordinary Self session as one.
   return !auto && agent.tool === 'claude' && agent.transport !== 'acp' && (mode === 'workers' || !!agent.restricted)

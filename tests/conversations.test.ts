@@ -1646,6 +1646,38 @@ test('git init keeps folder messages accessible without granting any Run authori
   assert.equal(chat.claim(conversation)?.body, first.body)
 })
 
+test('Device Bot Home restores with its first message and does not survive an older snapshot', async (t) => {
+  const { ws, chat } = setup(t)
+  const { requestKey, sourceOf } = await import('../src/devices/source.ts')
+  const { saveDeviceBot, deviceBots } = await import('../src/store/db/device-bots.ts')
+  const registry = deviceRegistry(ws)
+  const origin = 'https://test.example'
+  const target = { host: registry.initialize(), workspace: scope(ws, origin), origin, page: origin }
+  const source = sourceOf(registry.issue(target, ['chat', 'create']).grant)
+  chat.send(first)
+  const before = await snapshot('manual')
+  const bot = { id: crypto.randomUUID(), name: 'Lin', role: 'Review', route: 'test', storage: 'test' }
+  saveDeviceBot(source, bot)
+  const input = {
+    request: requestKey(source, crypto.randomUUID()),
+    body: 'Ready?',
+    options: { permissions: 'ask' as const, bot: bot.id },
+  }
+  const store = conversations(ws, 'owner', bot)
+  const { conversation } = store.send(input, source)
+  const after = await snapshot('manual')
+  const signal = new AbortController().signal
+  await restore(before!.id, signal)
+  assert.deepEqual(deviceBots(source), [])
+  await restore(after!.id, signal)
+  assert.equal(deviceBots(source)[0].home, conversation)
+  assert.equal(store.history(conversation)?.[0].body, 'You are Lin. Review\n\nReady?')
+  assert.throws(
+    () => store.send({ ...input, request: requestKey(source, crypto.randomUUID()) }, source),
+    /Home already open/,
+  )
+})
+
 test('remote input and receipt share one grant across rotations and never acquire local authority', async (t) => {
   const { ws, chat } = setup(t)
   const { requestKey, sourceOf, checkSource } = await import('../src/devices/source.ts')

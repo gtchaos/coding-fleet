@@ -1,3 +1,4 @@
+import { botOpening, bindHome, isHome } from './device-bots.ts'
 import { scope as deviceScope } from '../../devices/target.ts'
 import { deviceRegistry } from '../../devices/registry.ts'
 import {
@@ -65,6 +66,7 @@ export class SessionConflict extends Error {
 }
 
 export interface ConversationOptions {
+  bot?: string
   workMode?: WorkMode
   permissions: 'ask' | 'auto'
   timeout?: number
@@ -228,6 +230,7 @@ export interface ConversationSummary {
   permissions: 'ask' | 'auto'
   workMode?: WorkMode
   opening: string
+  preview?: string
   title: string
   updatedAt: string
   state: 'queued' | 'running' | 'idle' | 'uncertain' | 'mismatch' | 'paused'
@@ -675,11 +678,17 @@ export function conversations(
       checkWorkspace()
       need(expectedOrigin === undefined || expectedOrigin === scope, 'Workspace changed. Reopen Fleet before sending.')
       if (remote) need(checkSource(deviceRegistry(ws), remote, true) === 'allowed', 'Device access denied')
+      const bot = options?.bot
+      if (bot !== undefined) need(remote && typeof bot === 'string', 'Invalid Bot')
+      const opening = bot !== undefined && remote ? botOpening(db, remote, bot, route, storage) : undefined
+      const message = (opening?.prefix ?? '') + body
+      need(message.length <= 4000, 'Invalid message length')
       const prior = spent(db, owner, request, remote)
       if (prior) {
         const id = String(prior.conversation_id)
         const saved = recipient(db, id, false, remote)
         if (kind === 'first') {
+          if (remote) need(opening ? opening.home === id : !isHome(db, id), 'Request changed')
           need(
             saved.workMode === workMode && saved.permissions === permissions && saved.timeout === timeout,
             'Request changed',
@@ -687,7 +696,7 @@ export function conversations(
         }
         need(
           prior.kind === kind &&
-            prior.body === body &&
+            prior.body === message &&
             (conversation === undefined || conversation === id) &&
             prior.image_count === receipt.length &&
             matchesImages(db, String(prior.id), receipt),
@@ -714,14 +723,20 @@ export function conversations(
         db.prepare(
           'INSERT INTO conversations(id,origin_root_id,owner,route,native_scope,permissions,timeout,work_mode) VALUES(?,?,?,?,?,?,?,?)',
         ).run(id, scope, owner, route, storage, permissions, timeout, workMode)
+        if (opening && remote && bot) {
+          bindHome(db, remote, bot, id)
+          db.prepare('UPDATE conversations SET title=? WHERE id=?').run(opening.name, id)
+        }
       } else recipient(db, id, true, remote)
+      // The Host policy may have changed during model discovery or login checks.
+      if (remote && authority?.check) need(permissionFor(db, id, remote) === 'allowed', 'Agent policy changed')
       const input = generateId('input')
       db.prepare(`INSERT INTO conversation_items(id,conversation_id,kind,body,caller,request_id,image_count,remote_source)
         VALUES(?,?,?,?,?,?,?,?)`).run(
         input,
         id,
         kind,
-        body,
+        message,
         owner,
         request,
         receipt.length,
@@ -1569,6 +1584,7 @@ export function conversationIndex(
   return db
     .prepare(`SELECT c.origin_root_id,c.id,c.route,c.native_scope,c.paused,c.title,c.work_mode,c.permissions,a.phase,last.created_at,
       first.automation_id,coalesce(rule.instruction,first.body) AS opening,
+      ${device ? "CASE WHEN last.kind IN ('first','send','reply','report') THEN substr(last.body,1,160) END AS preview," : ''}
       CASE WHEN a.id IS NULL AND c.paused=0 THEN ${hasQueuedInput(visible)} END AS queued
       FROM conversations c
       JOIN conversation_items first ON first.sequence=(
@@ -1608,6 +1624,7 @@ export function conversationIndex(
                 .toWellFormed()
             : String(row.title),
         updatedAt: itemTime(row.created_at),
+        ...(typeof row.preview === 'string' ? { preview: row.preview } : {}),
         state,
       }
     })

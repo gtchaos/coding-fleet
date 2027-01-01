@@ -59,7 +59,7 @@ export function toolLabel(name: string, input: Fields | undefined) {
 
 // Tool availability is fixed at process startup, including resume. A structured reply
 // is only a proposal. No tool request can widen this set or authorize a Run.
-const isolated = ['--strict-mcp-config', '--disable-slash-commands', '--setting-sources', '']
+export const isolated = ['--strict-mcp-config', '--disable-slash-commands', '--setting-sources', '']
 const workersArgs = [
   '--tools',
   'Read,Grep,Glob',
@@ -92,7 +92,13 @@ const openLive: OpenLive = async (agent, cwd, env, opts) => {
     ...(opts.workers
       ? workersArgs
       : agent.restricted
-        ? [...isolated, '--permission-mode', 'default', '--tools', 'Read,Grep,Glob,Bash,Edit,Write']
+        ? [
+            ...isolated,
+            '--permission-mode',
+            agent.deviceMode === 'edit' ? 'acceptEdits' : 'default',
+            '--tools',
+            'Read,Grep,Glob,Bash,Edit,Write',
+          ]
         : []),
     ...(agent.model ? ['--model', agent.model] : []),
     ...(agent.effort ? ['--effort', agent.effort] : []),

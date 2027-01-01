@@ -9,7 +9,7 @@ import {
   type DeviceAction,
   type TerminalCall,
 } from '../runtime/rpc/client.ts'
-import { exactFields } from '../shared/protocol/actions.ts'
+import { exactFields, uploadLimit } from '../shared/protocol/actions.ts'
 import { permits, type Grant, type GrantRef } from '../devices/registry.ts'
 import type { workspace } from '../store/workspace.ts'
 import { need } from '../governance/git.ts'
@@ -19,14 +19,18 @@ export function reference({ id, host, workspace, page, origin, revision }: Grant
   return { id, host, workspace, page, origin, revision }
 }
 
-async function json(req: IncomingMessage, fields: string[]) {
+async function json(req: IncomingMessage, fields: string[], optional: string[] = []) {
   const n = Number(req.headers['content-length'])
-  need(n > 0 && n <= 32768 && req.headers['content-type'] === 'application/json', 'Invalid request')
+  const limit = optional.includes('attachments') ? Math.ceil(uploadLimit / 3) * 4 + 49152 : 32768
+  need(n > 0 && n <= limit && req.headers['content-type'] === 'application/json', 'Invalid request')
   let data = ''
   req.setEncoding('utf8')
   for await (const chunk of req) data += chunk
   const value = JSON.parse(data)
-  need(exactFields(value, fields), 'Invalid request')
+  need(
+    value && exactFields(value, [...fields, ...optional.filter((key) => Object.hasOwn(value, key))]),
+    'Invalid request',
+  )
   return value
 }
 
@@ -62,6 +66,8 @@ async function conversationRequest(req: IncomingMessage, parts: string[]): Promi
   const [conversation, method] = parts
   if (req.method === 'GET') {
     if (!parts.length) return { op: 'list' }
+    if (parts.length === 1 && conversation === 'inbox') return { op: 'list', inbox: true }
+    if (parts.length === 1 && conversation === 'options') return { op: 'agents', options: true }
     if (parts.length === 1 && conversation === 'agents') return { op: 'agents' }
     if (parts.length === 2 && conversation === 'receipts') return { op: 'receipt', requestId: method }
     if (
@@ -74,11 +80,20 @@ async function conversationRequest(req: IncomingMessage, parts: string[]): Promi
     if (method === 'history' && parts.length <= 3) return { op: 'history', conversation, before: parts[2] }
   }
   need(req.method === 'POST', 'Invalid request')
-  if (!parts.length) return { op: 'create', ...(await json(req, ['agent', 'body', 'requestId'])) }
+  if (parts.length === 1 && conversation === 'bots')
+    return {
+      op: 'createBot',
+      ...(await json(req, ['id', 'name', 'role', 'agent'], ['model', 'provider', 'execution'])),
+    }
+  if (!parts.length)
+    return {
+      op: 'create',
+      ...(await json(req, ['agent', 'body', 'requestId'], ['model', 'provider', 'execution', 'attachments', 'bot'])),
+    }
   need(parts.length === 2, 'Invalid request')
   switch (method) {
     case 'messages':
-      return { op: 'send', conversation, ...(await json(req, ['body', 'requestId'])) }
+      return { op: 'send', conversation, ...(await json(req, ['body', 'requestId'], ['attachments'])) }
     case 'permissions':
       return { op: 'answer', conversation, ...(await json(req, ['attempt', 'request', 'choice'])) }
     case 'stop':
@@ -171,6 +186,8 @@ export function resources(ws: Workspace, track = () => {}, probe = passiveProbe(
       if (!permits(grant, 'read')) return deny(403)
       if (parts.length === 2 && parts[1] === 'events' && req.method === 'GET')
         return await stream(res, ref, parts[0], valid)
+      if (req.method === 'POST' && (!parts.length || parts[1] === 'messages') && !permits(grant, 'chat'))
+        return deny(403)
       const action = await conversationRequest(req, parts)
       if (!valid()) return deny(403)
       const write = action.op === 'create' || action.op === 'send'
@@ -179,7 +196,7 @@ export function resources(ws: Workspace, track = () => {}, probe = passiveProbe(
           method: 'conversation',
           workspace: ws,
           args: { op: 'device', grant: ref, action },
-          wakeEnv: write || action.op === 'agents' ? process.env : undefined,
+          wakeEnv: write || action.op === 'agents' || action.op === 'createBot' ? process.env : undefined,
         })
         if (write) track()
         return reply(value)
@@ -192,6 +209,7 @@ export function resources(ws: Workspace, track = () => {}, probe = passiveProbe(
       if (error instanceof UncertainDelivery) return deny(503)
       const message = error instanceof Error ? error.message : ''
       if (message.includes('access denied')) return deny(403)
+      if (message === 'Restricted agent signed out') return deny(422)
       if (message === 'Unknown conversation') return deny(404)
       if (error instanceof SyntaxError || message.startsWith('Invalid')) return deny(400)
       return deny(409)

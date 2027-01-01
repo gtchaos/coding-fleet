@@ -71,6 +71,9 @@ class Element extends EventTarget {
     return { top: 0, bottom: 80 }
   }
   focus() {}
+  click() {
+    return this.onclick?.()
+  }
   close() {
     this.open = false
   }
@@ -130,6 +133,7 @@ function remotePage(
     headers: Record<string, string>
     mode?: string
     redirect?: string
+    referrerPolicy?: string
     credentials?: string
     reply: (response: Response) => void
   }[] = []
@@ -145,6 +149,8 @@ function remotePage(
     '../shared/pairing/invitation.js',
     '../shared/terminal/policy.js',
     'client/target.js',
+    'client/inbox.js',
+    'client/composer.js',
     'client/conversations.js',
     'inbox.js',
     'workbench.js',
@@ -156,6 +162,14 @@ function remotePage(
     AbortController,
     AbortSignal,
     Blob,
+    FileReader: class {
+      result = ''
+      onload?: () => void
+      async readAsDataURL(file: File) {
+        this.result = 'data:' + file.type + ';base64,' + Buffer.from(await file.arrayBuffer()).toString('base64')
+        this.onload?.()
+      }
+    },
     atob,
     crypto,
     document,
@@ -1688,25 +1702,67 @@ test('Web opens a local draft, recovers a lost first receipt and reconnects to t
   }
   first.stream(0)('Host', undefined, info.allow)
   await setImmediate()
-  await respond(first, '/conversations', [])
-  click(first.element('#content'), '＋ New chat')
+  const agent = { tool: 'claude', model: 'sonnet', images: true }
+  const options = {
+    agents: [
+      { tool: 'claude', models: ['sonnet'], images: true, modes: ['ask', 'edit', 'auto'] },
+      {
+        tool: 'pi',
+        provider: 'sample',
+        models: ['chat'],
+        images: false,
+        requiredModel: true,
+        modes: ['text'],
+        locked: ['read', 'edit', 'auto'],
+      },
+    ],
+    bots: [],
+  }
+  await respond(first, '/conversations/inbox', { bots: [], chats: [] })
+  first.element('#start').onclick!()
   await respond(first, '/descriptor', info)
-  await respond(first, '/conversations/agents', ['claude'])
+  await respond(first, '/conversations/options', options)
   const editor = first.element('#dock')
   const text = editor.querySelector('textarea')!
+  editor.querySelector('.recipient')!.onclick!()
+  const selectModel = (label: string) =>
+    first
+      .element('#extras')
+      .find((el) => el.tag === 'button' && el.text.includes(label))!
+      .click()
+  selectModel('Pi')
+  selectModel('sample')
+  assert.match(editor.text, /Pi · chat · sample/)
+  assert.ok(editor.querySelector('.add-options')!.hidden)
+  editor.querySelector('.recipient')!.click()
+  selectModel('Claude Code')
+  selectModel('Sonnet')
+  const modeButton = editor.querySelector('.execution-mode')!
+  assert.equal(modeButton.text.trim(), 'Ask')
+  modeButton.click()
+  selectModel('Auto-edit')
+  assert.equal(modeButton.text.trim(), 'Auto-edit')
+  assert.match(editor.text, /Claude · Sonnet/)
   text.value = 'check this'
   text.oninput!()
   assert.ok(first.requests.every((r) => !r.body))
   const stale = fresh()
   await respond(stale, '/descriptor', info)
-  await respond(stale, '/conversations/agents', ['claude'])
-  const sending = click(editor, 'Send')
+  await respond(stale, '/conversations/options', options)
+  const sending = editor.querySelector('.primary')!.onclick!()
   const request = JSON.parse(first.requests.at(-1)!.body!)
   const staleDock = stale.element('#dock')
-  await click(staleDock, 'Send')
+  assert.equal(staleDock.querySelector('.execution-mode')!.text.trim(), 'Auto-edit')
+  await staleDock.querySelector('.primary')!.onclick!()
   assert.match(staleDock.text, /another tab/)
   assert.ok(stale.requests.every((r) => !r.body))
-  assert.deepEqual(request, { agent: 'claude', body: 'check this', requestId: request.requestId })
+  assert.deepEqual(request, {
+    agent: 'claude',
+    execution: 'edit',
+    model: 'sonnet',
+    body: 'check this',
+    requestId: request.requestId,
+  })
   await respond(first, '/conversations', new Response(null, { status: 503 }))
   const receipt = '/conversations/receipts/' + request.requestId
   await respond(first, receipt, null)
@@ -1714,10 +1770,10 @@ test('Web opens a local draft, recovers a lost first receipt and reconnects to t
   assert.match(editor.text, /unknown/)
   const second = fresh()
   await respond(second, '/descriptor', info)
-  await respond(second, '/conversations/agents', ['claude'])
+  await respond(second, '/conversations/options', options)
   await respond(second, receipt, { conversation: 'saved', input: 'i1' })
   await respond(second, '/descriptor', info)
-  const history = { send: true, items: [{ id: 'i1', from: 'user', body: 'check this', images: [3] }] }
+  const history = { send: true, agent, items: [{ id: 'i1', from: 'user', body: 'check this', images: [3] }] }
   await respond(second, '/conversations/saved/history', history)
   assert.ok(second.requests.every((r) => !r.body))
   assert.match(second.content(), /check this/)
@@ -1756,7 +1812,10 @@ test('Web opens a local draft, recovers a lost first receipt and reconnects to t
     },
   })
   assert.match(second.content(), /ongoing/)
-  assert.match(second.content(), /Attempt try1/)
+  assert.doesNotMatch(second.content(), /Attempt try1|Identity|Mark read/)
+  second.element('#roster').onclick!()
+  assert.match(second.element('#extras').text, /Attempt try1/)
+  second.element('#extras').close()
   assert.match(second.content(), /Once/)
   assert.doesNotMatch(second.content(), /Always/)
   await emit({ last: 'a1', state: 'idle' })
@@ -1772,6 +1831,117 @@ test('Web opens a local draft, recovers a lost first receipt and reconnects to t
   await respond(third, '/conversations/saved/history', history)
   assert.equal(third.element('#dock').querySelector('textarea')!.value, 'next question')
   assert.ok(third.requests.every((r) => !r.body))
+})
+
+test('Mobile Bots create a scoped draft and keep photos out of storage across rejected sends', async (t) => {
+  const storage = new Map<string, string>()
+  const info = {
+    host: 'server',
+    origin: 'https://dev.example.ts.net',
+    workspace: 'test',
+    workspaceName: 'Test',
+    page: 'https://dev.example.ts.net',
+    id: 'phone',
+    allow: ['chat', 'create'],
+    features: ['conversations'],
+    uploads: { bytes: 8388608, count: 6 },
+  }
+  const page = remotePage(t, '', storage, info.features)
+  const { element, requests } = page
+  const respond = async (url: string, value: unknown) => {
+    const request = requests.at(-1)!
+    assert.equal(request.url, url)
+    request.reply(value instanceof Response ? value : Response.json(value))
+    await setImmediate()
+  }
+  page.stream(0)('Test', undefined, info.allow)
+  await setImmediate()
+  await respond('/conversations/inbox', { bots: [], chats: [] })
+  element('nav').querySelector('.bots-tab')!.onclick!()
+  const inbox = requests.findLast((r) => r.url === '/conversations/inbox')!
+  inbox.reply(Response.json({ bots: [], chats: [] }))
+  await setImmediate()
+  const content = element('#content')
+  content.querySelector('.phone-title')!.querySelector('button')!.onclick!()
+  const agent = { tool: 'claude', images: true, models: ['sonnet'], modes: ['ask', 'edit', 'auto'] }
+  await respond('/descriptor', info)
+  const pi = {
+    tool: 'pi',
+    requiredModel: true,
+    modes: ['text'],
+    locked: ['read', 'edit', 'auto'],
+    models: ['chat'],
+    images: false,
+  }
+  await respond('/conversations/options', {
+    agents: [agent, { ...pi, provider: 'alpha' }, { ...pi, provider: 'beta' }],
+    blocked: [
+      { tool: 'codex', reason: 'policy' },
+      { tool: 'agy', reason: 'policy' },
+    ],
+    bots: [],
+  })
+  const form = content.querySelector('.bot-form')!
+  const extras = element('#extras')
+  const pick = (label: string) => extras.find((el) => el.tag === 'button' && el.text.includes(label))!
+  const picker = form.querySelector('.recipient')!
+  picker.click()
+  assert.ok(pick('Codex').disabled && pick('Antigravity').disabled)
+  pick('Pi').click()
+  assert.doesNotMatch(extras.text, /Default/)
+  pick('beta').click()
+  assert.match(picker.text, /Pi · chat · beta/)
+  const modeButton = form.querySelector('.execution-mode')!
+  assert.equal(modeButton.text.trim(), 'Text only')
+  modeButton.click()
+  assert.equal(pick('Auto (YOLO)').disabled, true)
+  pick('Text only').click()
+  picker.click()
+  pick('Claude Code').click()
+  pick('Default').click()
+  modeButton.click()
+  pick('Auto (YOLO)').click()
+  const name = form.querySelector('input')!
+  const role = form.querySelector('textarea')!
+  name.value = 'Lin'
+  role.value = 'Review'
+  name.oninput!()
+  const creating = click(form, 'Create')
+  const bot = JSON.parse(requests.at(-1)!.body!)
+  assert.deepEqual(bot, { name: 'Lin', role: 'Review', id: bot.id, agent: 'claude', execution: 'auto' })
+  await respond('/conversations/bots', { id: bot.id })
+  await creating
+  await respond('/descriptor', info)
+  await respond('/conversations/options', { agents: [agent], bots: [{ ...bot, agent }] })
+  const dock = element('#dock')
+  const send = dock.querySelector('.primary')!
+  assert.ok(send.disabled)
+  function choose() {
+    dock.querySelector('.add-options')!.click()
+    const input = dock.querySelector('input')!
+    Object.assign(input, {
+      files: [new File([Buffer.from('/9j/AQ==', 'base64')], 'local.jpg', { type: 'image/jpeg' })],
+    })
+    input.onchange!()
+  }
+  choose()
+  assert.equal(send.disabled, false)
+  click(dock, '×')
+  assert.ok(send.disabled)
+  choose()
+  assert.ok([...storage.values()].every((value) => !value.includes('local.jpg') && !value.includes('/9j/AQ==')))
+  const delivery = send.click()
+  await setImmediate()
+  const body = JSON.parse(requests.at(-1)!.body!)
+  assert.equal(body.bot, bot.id)
+  assert.equal(body.body, '[Image #1]')
+  assert.deepEqual(body.attachments, [{ name: 'local.jpg', bytes: '/9j/AQ==' }])
+  page.visibility(true)
+  await respond('/conversations', new Response(null, { status: 422 }))
+  await delivery
+  const saved = JSON.parse([...storage.entries()].find(([key]) => key.includes('"draft","bot-'))![1])
+  assert.equal(saved.requestId, undefined)
+  assert.equal(saved.hasFiles, true)
 })
 
 test('Cold Web recovers the shell creation receipt but never replays input or substitutes a new epoch', async (t) => {
@@ -1899,6 +2069,7 @@ test('Pairing and authenticated requests stay on this page and pin the verified 
   assert.equal(requests[2].headers.Authorization, 'Bearer ' + token)
   for (const req of requests) {
     assert.equal(req.mode, 'same-origin')
+    assert.equal(req.referrerPolicy, 'same-origin')
     assert.equal(req.redirect, 'error')
     assert.equal(req.credentials, 'omit')
   }

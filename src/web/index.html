@@ -9,12 +9,15 @@
     <link rel="icon" href="/icon.svg">
     <link rel="manifest" href="/app.webmanifest">
     <link rel="stylesheet" href="/style.css">
+    <link rel="stylesheet" href="/client/chat.css">
     <script src="/marked.js" defer></script>
     <script src="/markdown.js" defer></script>
     <script src="/shared/connection/policy.js" defer></script>
     <script src="/shared/pairing/invitation.js" defer></script>
     <script src="/shared/terminal/policy.js" defer></script>
     <script src="/client/target.js" defer></script>
+    <script src="/client/inbox.js" defer></script>
+    <script src="/client/composer.js" defer></script>
     <script src="/client/conversations.js" defer></script>
     <script src="/inbox.js" defer></script>
     <script src="/workbench.js" defer></script>
@@ -55,6 +58,11 @@
     <dialog id="extras" class="extras" aria-labelledby="extras-title"></dialog>
     <dialog id="preview" aria-labelledby="file-path"></dialog>
     <div role="status" id="notice" hidden></div>
+    <div id="quick" hidden>
+      <button type="button" id="narrow" hidden></button>
+      <label for="lookup" aria-label="Search"><input type="search" id="lookup" enterkeyhint="search"></label>
+      <button type="button" id="start" class="quick-start" hidden></button>
+    </div>
     <nav aria-label="Fleet" hidden>
       <button type="button">Chats</button>
       <button type="button">Activity</button>

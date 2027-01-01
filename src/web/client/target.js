@@ -77,7 +77,15 @@ globalThis.fleetTarget = (() => {
   function request(path, options) {
     if (!path.startsWith('/') || path.startsWith('//') || path.includes('\\') || path.includes('..'))
       throw Error('Invalid path')
-    return fetch(path, { ...options, mode: 'same-origin', credentials: 'omit', redirect: 'error' })
+    // WebKit sends Origin: null on POST under the page's no-referrer policy.
+    // Keep the origin for local requests without sharing a referrer across sites.
+    return fetch(path, {
+      ...options,
+      mode: 'same-origin',
+      referrerPolicy: 'same-origin',
+      credentials: 'omit',
+      redirect: 'error',
+    })
   }
   function send(path, options, saved) {
     if (load()?.token !== saved.token) throw Error('Pairing changed')
@@ -163,11 +171,12 @@ globalThis.fleetTarget = (() => {
 })()
 globalThis.fleetResource = async (url, body, signal, token = credential) => {
   if (!token || token !== credential) throw Error('Pairing changed')
+  const timeout = AbortSignal.timeout(body?.attachments ? 90000 : 12000)
   const res = await fleetTarget.current(url, {
     method: body === undefined ? 'GET' : 'POST',
     headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
-    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(12000)]) : AbortSignal.timeout(12000),
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   })
   if (!res.ok || token !== credential) throw Error(String(res.status))
   return res.json()

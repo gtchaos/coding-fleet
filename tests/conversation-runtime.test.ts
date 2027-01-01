@@ -2071,6 +2071,92 @@ test('the dashboard confirms a linked goal and stays on the original chat', {
   await screen.see('idle')
 })
 
+test('Device model selection follows the explicit Self policy and cannot upgrade a text-only Pi draft', async (t) => {
+  const { r, ws } = setup(t)
+  const { deviceRegistry } = await import('../src/devices/registry.ts')
+  const { scope } = await import('../src/devices/scope.ts')
+  const { sourceOf } = await import('../src/devices/source.ts')
+  const { deviceCatalog } = await import('../src/runtime/conversations/device-catalog.ts')
+  const repo = deviceRegistry(ws)
+  const origin = 'https://example.test'
+  const target = { origin, page: origin, host: repo.initialize(), workspace: scope(ws, origin) }
+  const policy = { mode: 'self' as const, permissions: 'auto' as const, vendors: ['google', 'openai'] }
+  const source = sourceOf(repo.issue(target, ['chat', 'create'], policy).grant)
+  r.stub('claude', '')
+  r.stub('codex', "console.log(JSON.stringify({models:[{visibility:'list',slug:'gpt-test'}]}))")
+  r.stub(
+    'pi',
+    `if(process.argv.includes('--help')) {
+  for (const flag of ['--tools','--list-models','--session-id','--no-tools','--no-extensions','--no-mcp','--no-skills','--no-prompt-templates','--no-themes','--no-context-files','--no-approve']) console.log(flag+'  help')
+  } else console.log('provider model context\\nopenai first 10\\nother second 20')`,
+  )
+  r.stub('agy', "console.log('gemini-test\\tGemini Test')")
+  const catalog = deviceCatalog(
+    ws.root,
+    r.env,
+    source,
+    { mode: 'self', auto: true, settings: { chatPermissions: 'auto' } },
+    new AbortController().signal,
+  )
+  const { agents, blocked } = await catalog.list(true)
+  assert.deepEqual(
+    agents.map((row) => [row.tool, row.models]),
+    [
+      ['codex', ['gpt-test']],
+      ['agy', ['gemini-test']],
+      ['pi', ['first']],
+    ],
+  )
+  assert.deepEqual(blocked, [{ tool: 'claude', reason: 'policy' }])
+  assert.equal((await catalog.select({ agent: 'agy', model: 'gemini-test' })).vendor, 'google')
+  assert.equal((await catalog.select({ agent: 'codex', model: 'gpt-test' })).vendor, 'openai')
+  await assert.rejects(catalog.select({ agent: 'agy', model: 'gemini-unknown' }), /Invalid model/)
+  const pi = { agent: 'pi', provider: 'openai', model: 'first' }
+  assert.deepEqual(
+    agents.map((a) => a.modes),
+    [
+      ['ask', 'edit', 'auto'],
+      ['ask', 'plan', 'edit', 'auto'],
+      ['text', 'read', 'edit', 'auto'],
+    ],
+  )
+  const { invocation } = await import('../src/agents/agents.ts')
+  const { savedRoute } = await import('../src/runtime/conversations/conversation.ts')
+  const { canSend } = await import('../src/runtime/conversations/access.ts')
+  for (const execution of ['text', 'read', 'edit', 'auto'] as const) {
+    const selected = await catalog.select({ ...pi, execution })
+    const pinned = savedRoute(conversationBinding(selected).route)
+    const { argv } = invocation(pinned, undefined, false, execution === 'auto')
+    assert.equal(argv.includes('--no-tools'), execution === 'text')
+    assert.ok(argv.includes('--no-mcp'))
+    if (execution === 'auto') assert.equal(argv[argv.indexOf('--tools') + 1], 'read,grep,find,ls,edit,write,bash')
+    if (execution === 'read' || execution === 'edit') {
+      assert.equal(
+        argv[argv.indexOf('--tools') + 1],
+        execution === 'edit' ? 'read,grep,find,ls,edit,write' : 'read,grep,find,ls',
+      )
+      assert.equal(
+        canSend(source, pinned, { mode: 'self', auto: false, settings: { chatPermissions: 'ask' } }),
+        execution === 'read',
+      )
+    }
+  }
+  await assert.rejects(catalog.select({ ...pi, execution: 'ask' }), /Device policy/)
+  const ask = deviceCatalog(
+    ws.root,
+    r.env,
+    { ...source, policy: { ...policy, permissions: 'ask' } },
+    { mode: 'self', auto: false, settings: { chatPermissions: 'ask' } },
+    new AbortController().signal,
+  )
+  assert.deepEqual(
+    (await ask.list(true)).agents.map((row) => row.modes),
+    [['ask'], ['ask', 'plan'], ['text', 'read']],
+  )
+  await assert.rejects(ask.select({ agent: 'codex', execution: 'auto' }), /Device policy/)
+  await assert.rejects(ask.select({ ...pi, execution: 'edit' }), /Device policy/)
+})
+
 test('the host rechecks the pinned scope and device at claim without starting a local turn', async (t) => {
   const { ws, agent, prompts, finish, saved } = setup(t)
   const { deviceRegistry } = await import('../src/devices/registry.ts')
@@ -2231,6 +2317,19 @@ test('an authorized Workers reply starts exactly one linked Auto Run without a v
     vendors: ['anthropic'],
   })
   const ordinary = repo.issue(target, ['chat', 'create'])
+  const device = async (action: import('../src/runtime/conversations/device.ts').DeviceAction) =>
+    (
+      await callRuntime({
+        method: 'conversation',
+        workspace: ws,
+        wakeEnv: process.env,
+        args: { op: 'device', grant: ordinary.grant, action },
+      })
+    ).value
+  const bot = crypto.randomUUID()
+  await device({ op: 'createBot', agent: 'claude', execution: 'ask', name: 'Guide', role: 'Guide the user', id: bot })
+  const { bots } = (await device({ op: 'agents', options: true })) as { bots: { agent: { execution: string } }[] }
+  assert.equal(bots[0].agent.execution, 'ask')
   const send = async (grant: typeof trusted.grant, body: string) => {
     const action = { op: 'create' as const, agent: 'claude', body, requestId: crypto.randomUUID() }
     const { value } = await callRuntime({

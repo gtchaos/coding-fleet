@@ -2,10 +2,30 @@ import { spawnSync } from 'node:child_process'
 import path from 'node:path'
 import type { Adapter, Fields, Installed } from '../types.ts'
 
+// Project files and extensions can enable more tools. Require the native
+// switches on the installed binary, including when resuming a saved chat.
+const isolatedPi = [
+  '--no-extensions',
+  '--no-mcp',
+  '--no-skills',
+  '--no-prompt-templates',
+  '--no-themes',
+  '--no-context-files',
+  '--no-approve',
+]
+
+export const textOnly = ['--no-tools', ...isolatedPi]
+const readTools = 'read,grep,find,ls'
+
+export function supportsTextOnly(help: string) {
+  const flags = new Set(help.match(/^\s*--[\w-]+(?=[,\s])/gm)?.map((flag) => flag.trim()))
+  return [...textOnly, '--tools', '--session-id', '--list-models'].every((flag) => flags.has(flag))
+}
+
 export function piArgs({ binary, provider, model, effort }: Installed, review: boolean) {
   const args = [binary, '--print', '--provider', provider, '--model', model!, '--mode', 'json']
   if (effort) args.push('--thinking', effort)
-  if (review) args.push('--no-session', '--tools', 'read,grep,find,ls', '--no-mcp')
+  if (review) args.push('--no-session', '--tools', readTools, '--no-mcp')
   return args
 }
 
@@ -45,6 +65,22 @@ export const pi: Adapter = {
   terminal: true,
   launch(agent, old, session, review) {
     const args = piArgs(agent, review)
+    if (agent.restricted || agent.deviceMode === 'auto') {
+      const help = spawnSync(agent.binary, ['--help'], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+        timeout: 2500,
+        killSignal: 'SIGKILL',
+      })
+      if (review || help.status !== 0 || !supportsTextOnly(help.stdout)) throw Error('Pi tool controls unavailable')
+      const tools = agent.deviceMode
+      if (!tools) args.push(...textOnly)
+      else {
+        const editable = readTools + ',edit,write'
+        const allow = tools === 'auto' ? editable + ',bash' : tools === 'edit' ? editable : readTools
+        args.push(...isolatedPi, '--tools', allow)
+      }
+    }
     if (!review) args.push(old ? '--session' : '--session-id', session!)
     return args
   },
