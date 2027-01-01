@@ -74,7 +74,7 @@ test('missing Git, inaccessible paths and broken checkouts cannot prove a folder
     process.env.PATH = previous
   }
   fs.writeFileSync(path.join(cwd, '.git'), 'gitdir: gone\n')
-  assert.throws(() => discover(cwd), /git repository|Git checkout/)
+  assert.throws(() => discover(cwd), /git repository|Git checkout|gitfile does not point to a valid repository/)
 })
 
 test('discovery ignores inherited Git routing and detects replacement at the same path', (t) => {

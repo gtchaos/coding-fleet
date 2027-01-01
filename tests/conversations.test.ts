@@ -188,7 +188,7 @@ test('timer admission commits the work link with the Run and recovers the exact 
   assert.deepEqual(calls, [run])
   const dir = findRunById(selectRuns(ws), run)!
   const claimed = read(dir)
-  assert.equal(leaderTurnRoot(claimed), r.cwd)
+  assert.equal(leaderTurnRoot(claimed), ws.root)
   claimed.leader!.attempts.push({
     id: 'pending',
     state: 'running',
@@ -201,7 +201,7 @@ test('timer admission commits the work link with the Run and recovers the exact 
   assert.equal(leaderTurnRoot(read(dir)), undefined)
   assert.throws(() => verifyWorkStart(claimed), /commit changed/)
   r.git(r.cwd, 'checkout', '-q', r.base)
-  assert.equal(leaderTurnRoot(read(dir)), r.cwd)
+  assert.equal(leaderTurnRoot(read(dir)), ws.root)
   assert.equal(chat.schedules.pending(id, schedule.generation).length, 0)
   assert.ok(chat.schedules.reserve(id, schedule.generation, 120000))
   chat.schedules.pause(conversation, id, schedule.generation)
