@@ -6,7 +6,7 @@ import path from 'node:path'
 import { runId } from '../src/store/db/runs/run-store.ts'
 import { randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { repo, sid, task, until } from './helpers.ts'
+import { codexPolicy, repo, sid, task, until } from './helpers.ts'
 import type { Fields, Run, Attempt } from '../src/types.ts'
 import { stalled } from '../src/agents/agents.ts'
 import { classifyFailure } from '../src/agents/stream.ts'
@@ -62,8 +62,8 @@ if(args[2]==='app-server'){
   require('readline').createInterface({input:process.stdin}).on('line',line=>{
     const m=JSON.parse(line)
     if(m.method==='initialize')send({id:m.id,result:{userAgent:'x'}})
-    if(m.method==='thread/resume')send({id:m.id,result:{thread:{id:m.params.threadId}}})
-    if(m.method==='thread/start')send({id:m.id,result:{thread:{id:'${sid}'}}})
+    if(m.method==='thread/resume')send({id:m.id,result:{${codexPolicy('m.params')},thread:{id:m.params.threadId}}})
+    if(m.method==='thread/start')send({id:m.id,result:{${codexPolicy('m.params')},thread:{id:'${sid}'}}})
     if(m.method==='turn/interrupt')send({method:'turn/completed',params:{turn:{id:m.params.turnId,status:'interrupted'}}})
     if(m.method==='turn/start'){
       const id='t'+(++n)

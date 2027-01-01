@@ -13,7 +13,7 @@ import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import fs from 'node:fs'
 import net from 'node:net'
-import { workersPolicy, pullRequest, readManaged, cli, repo, task, until, sid } from './helpers.ts'
+import { codexPolicy, workersPolicy, pullRequest, readManaged, cli, repo, task, until, sid } from './helpers.ts'
 import { registry } from '../src/server/devices.ts'
 import { workspace } from '../src/store/workspace.ts'
 import { watched } from '../src/store/presence.ts'
@@ -733,7 +733,7 @@ test('an approval-capable phone starts a live leader, reconnects and answers onl
  require('readline').createInterface({input:process.stdin}).on('line',line=>{
  const msg=JSON.parse(line)
  if(msg.method==='initialize') return send({id:msg.id,result:{}})
- if(msg.method==='thread/start') return send({id:msg.id,result:{thread:{id:'${sid}'}}})
+ if(msg.method==='thread/start') return send({id:msg.id,result:{${codexPolicy()},thread:{id:'${sid}'}}})
  if(msg.method==='turn/start'){
  send({id:msg.id,result:{turn:{id:'t1'}}})
  send({method:'turn/started',params:{turn:{id:'t1'}}})

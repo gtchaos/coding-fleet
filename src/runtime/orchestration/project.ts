@@ -101,6 +101,7 @@ export async function createTask(parent: string, members: string, run: string, a
     const { root, source } = sourceRoot(parent, name)
     return { name, root, source, base: commit(root, 'HEAD') }
   })
+  authorize()
   const home = taskFolderHome()
   fs.mkdirSync(home, { recursive: true, mode: 0o700 })
   identity(home)

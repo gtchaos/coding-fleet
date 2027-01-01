@@ -61,7 +61,10 @@ export function conversationHost(
   const store = conversations(ws, owner, { route, storage: scope }, admission(ws, agent, remoteOnly))
   const logs = path.join(path.dirname(databaseFile()), 'chat-logs')
   const log = (attempt: string) => path.join(logs, attempt + '.log')
-  const sessions = new Map<string, { live: LiveSession; writer: NonNullable<ReturnType<typeof claimSession>> }>()
+  const sessions = new Map<
+    string,
+    { live: LiveSession; writer: NonNullable<ReturnType<typeof claimSession>>; auto: boolean; workers: boolean }
+  >()
 
   const previews = new Map<string, ReturnType<typeof previewWriter>>()
   const background = new Map<string, AbortController>()
@@ -96,7 +99,10 @@ export function conversationHost(
   async function open(conversation: string, auto: boolean, workers: boolean, old?: string) {
     need(scope === storage(), 'Native storage changed')
     const current = sessions.get(conversation)
-    if (current && !current.live.closed && old && current.live.sessionId === old) return current.live
+    if (current && !current.live.closed && old && current.live.sessionId === old) {
+      need(current.auto === auto && current.workers === workers, 'Chat session policy changed')
+      return current.live
+    }
     close(conversation)
     const controller = new AbortController()
     opening.set(conversation, controller)
@@ -142,7 +148,7 @@ export function conversationHost(
       writer ??= claimSession(conversation, 'chat', agent, id, { live: true, fresh: true })
       need(writer, 'Missing session writer')
       if (live.pid && !old) writer.track(live.pid)
-      sessions.set(conversation, { live, writer })
+      sessions.set(conversation, { live, writer, auto, workers })
       return live
     } catch (error) {
       try {
@@ -382,7 +388,24 @@ export function conversationHost(
             if (claim.workMode === 'workers' || stopped() || !identified(attempt) || withdrawn.aborted) return
             const automatic = claim.auto ? autoAllow(request) : undefined
             const choice = automatic ?? (await view?.permit?.(request, withdrawn))
-            if (!stopped() && identified(attempt) && !withdrawn.aborted) return choice
+            if (
+              choice === undefined ||
+              stopped() ||
+              !identified(attempt) ||
+              withdrawn.aborted ||
+              !attempt.session ||
+              live.closed ||
+              sessions.get(conversation)?.live !== live ||
+              scope !== storage()
+            )
+              return
+            try {
+              store.checkPermission(claim, attempt.session)
+              return choice
+            } catch {
+              // A stale or unverifiable offer is a refusal, never a new prompt.
+              return
+            }
           },
           onPhase: shown(view?.onPhase),
           onProgress: shown(view?.onProgress),

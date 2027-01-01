@@ -14,7 +14,7 @@ import { queuedRuns, schedules, scheduleStatus, retireCheck, type ScheduledRule 
 import { threadTitle } from '../title.ts'
 import { createHash } from 'node:crypto'
 import { imageType, type DraftImage } from '../images.ts'
-import type { DatabaseSync } from 'node:sqlite'
+import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
 import type { Run, WorkPublication } from '../../types.ts'
 import { alive } from '../../agents/agents.ts'
 import { need, text } from '../../governance/git.ts'
@@ -889,6 +889,21 @@ export function conversations(
     // change. Hold genuine folder inputs until their own scope is available.
     return remote.workspace === deviceScope(ws, remote.origin) ? 'denied' : 'unavailable'
   }
+  function checkInput(db: DatabaseSync, conversation: string, input: SQLInputValue) {
+    const item = db
+      .prepare(
+        `SELECT kind,i.remote_source,i.request_id,(${eligible}) AS eligible FROM conversation_items i WHERE i.id=?`,
+      )
+      .get(input)
+    if (item?.kind === 'automation' && !item.eligible) throw new AutomationRevoked()
+    need(item?.eligible, 'Work input removed or stale')
+    const remote = readSource(item.request_id, item.remote_source)
+    need(
+      remote ? permissionFor(db, conversation, remote) === 'allowed' : !authority?.remoteOnly,
+      'Remote access unavailable',
+    )
+  }
+
   function claim(conversation: string) {
     return transaction((db) => {
       checkWorkspace()
@@ -1427,23 +1442,34 @@ export function conversations(
     held,
     abandon,
     resume,
+    // While an offer waits, the input's Device can lose access independently
+    // of the viewer answering it. Recheck the exact submitting turn.
+    checkPermission(turn: NonNullable<ReturnType<typeof claim>>, session: string) {
+      checkWorkspace()
+      const current = query((db) => {
+        const saved = recipient(db, turn.conversation, false)
+        const active = db
+          .prepare(`SELECT input_id FROM conversation_attempts
+          WHERE conversation_id=? AND id=? AND phase='submitting' AND controller_pid=?`)
+          .get(turn.conversation, turn.attempt, process.pid)
+        need(
+          active?.input_id === turn.input &&
+            saved.session === session &&
+            saved.workMode === turn.workMode &&
+            (saved.permissions === 'auto') === turn.auto,
+          'Stale permission request',
+        )
+        checkInput(db, turn.conversation, turn.input)
+        return true
+      })
+      need(current, 'Stale permission request')
+    },
     // Commit before invoking the adapter. A crash from here on is not proof of rejection.
     submitting(turn: Turn, session?: string | null) {
       transaction((db) => {
         checkWorkspace()
         const input = advance(db, turn, 'claimed', 'submitting')
-        const item = db
-          .prepare(
-            `SELECT kind,i.remote_source,i.request_id,(${eligible}) AS eligible FROM conversation_items i WHERE i.id=?`,
-          )
-          .get(input)
-        if (item?.kind === 'automation' && !item.eligible) throw new AutomationRevoked()
-        need(item?.eligible, 'Work input removed or stale')
-        const remote = readSource(item.request_id, item.remote_source)
-        need(
-          remote ? permissionFor(db, turn.conversation, remote) === 'allowed' : !authority?.remoteOnly,
-          'Remote access unavailable',
-        )
+        checkInput(db, turn.conversation, input)
         // A fresh one-shot CLI only names its session in its output. Bind it with the confirmed reply.
         if (native) {
           if (session === null) need(!recipient(db, turn.conversation).session, 'Conversation session changed')

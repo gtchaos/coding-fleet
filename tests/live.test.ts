@@ -7,7 +7,18 @@ import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as wait } from 'node:timers/promises'
-import { readManaged, repo, testFolder, sid, cli, typesKeys, openTerminal, openScreen, until } from './helpers.ts'
+import {
+  codexPolicy,
+  readManaged,
+  repo,
+  testFolder,
+  sid,
+  cli,
+  typesKeys,
+  openTerminal,
+  openScreen,
+  until,
+} from './helpers.ts'
 import { conversationHost } from '../src/runtime/conversations/conversation.ts'
 import { claimSession } from '../src/runtime/agent-session/session.ts'
 import { workspace } from '../src/store/workspace.ts'
@@ -47,9 +58,9 @@ test('codex app-server live session stays warm across two turns and streams toke
       if(msg.method==='thread/resume') {
         base=1000
         send({method:'thread/tokenUsage/updated',params:{turnId:'before-resume',tokenUsage:{total:{totalTokens:base}}}})
-        return send({id:msg.id,result:{thread:{id:msg.params.threadId}}})
+        return send({id:msg.id,result:{${codexPolicy()},thread:{id:msg.params.threadId}}})
       }
-      if(msg.method==='thread/start') return send({id:msg.id,result:{thread:{id:${JSON.stringify(sid)}}}})
+      if(msg.method==='thread/start') return send({id:msg.id,result:{${codexPolicy()},thread:{id:${JSON.stringify(sid)}}}})
       if(msg.method==='turn/start'){
         const id='turn-'+(++turn), text=msg.params.input[0].text
         send({id:msg.id,result:{turn:{id,status:'inProgress'}}})
@@ -401,7 +412,7 @@ test('fleet --resume opens a user-stopped leader directly in editable chat and c
       rl.createInterface({input:process.stdin}).on('line',line=>{
         const msg=JSON.parse(line)
         if(msg.method==='initialize') return send({id:msg.id,result:{userAgent:'codex-test'}})
-        if(msg.method==='thread/resume' || msg.method==='thread/start') return send({id:msg.id,result:{thread:{id:${JSON.stringify(sid)}}}})
+        if(msg.method==='thread/resume' || msg.method==='thread/start') return send({id:msg.id,result:{${codexPolicy()},thread:{id:${JSON.stringify(sid)}}}})
         if(msg.method==='turn/start'){
           const id='t1', text=msg.params.input[0].text
           send({id:msg.id,result:{turn:{id,status:'inProgress'}}})
@@ -483,7 +494,7 @@ const slowCodex = (
     }
     if(msg.method==='thread/start'||msg.method==='thread/resume') {
       if(${resumeOnly} && (msg.method!=='thread/resume'||msg.params.threadId!==${JSON.stringify(sid)})) process.exit(7)
-      return send({id:msg.id,result:{thread:{id:${JSON.stringify(session)}}}})
+      return send({id:msg.id,result:{${codexPolicy()},thread:{id:${JSON.stringify(session)}}}})
     }
     if(msg.method==='turn/interrupt') return send({method:'turn/completed',params:{turn:{id:msg.params.turnId,status:'interrupted'}}})
     if(msg.method!=='turn/start') return
@@ -1455,7 +1466,7 @@ test('a live turn asks before it acts, on a clock that stops while a person deci
     require('readline').createInterface({input:process.stdin}).on('line',line=>{
       const msg=JSON.parse(line)
       if(msg.method==='initialize') return send({id:msg.id,result:{}})
-      if(msg.method==='thread/start') return send({id:msg.id,result:{thread:{id:${JSON.stringify(sid)}}}})
+      if(msg.method==='thread/start') return send({id:msg.id,result:{${codexPolicy()},thread:{id:${JSON.stringify(sid)}}}})
       if(msg.method==='turn/start') {
         send({id:msg.id,result:{turn:{id:'t1'}}})
         send({method:'turn/started',params:{turn:{id:'t1'}}})
@@ -1605,7 +1616,7 @@ test('a live turn that runs out of time is over before the session takes another
     require('readline').createInterface({input:process.stdin}).on('line',line=>{
       const msg=JSON.parse(line)
       if(msg.method==='initialize') return send({id:msg.id,result:{}})
-      if(msg.method==='thread/start') return send({id:msg.id,result:{thread:{id:${JSON.stringify(sid)}}}})
+      if(msg.method==='thread/start') return send({id:msg.id,result:{${codexPolicy()},thread:{id:${JSON.stringify(sid)}}}})
       if(msg.method==='turn/start') {
         send({id:msg.id,result:{turn:{id:'t'+(++turn)}}})
         send({method:'turn/started',params:{turn:{id:'t'+turn}}})
@@ -1661,7 +1672,7 @@ function permissionRun(t: import('node:test').TestContext) {
     require('readline').createInterface({input:process.stdin}).on('line',line=>{
       const msg=JSON.parse(line)
       if(msg.method==='initialize') return send({id:msg.id,result:{}})
-      if(msg.method==='thread/resume') return send({id:msg.id,result:{thread:{id:${JSON.stringify(sid)}}}})
+      if(msg.method==='thread/resume') return send({id:msg.id,result:{${codexPolicy()},thread:{id:${JSON.stringify(sid)}}}})
       if(msg.method==='turn/start') {
         send({id:msg.id,result:{turn:{id:'t'+(++turn)}}})
         send({method:'turn/started',params:{turn:{id:'t'+turn}}})

@@ -15,6 +15,11 @@ import headless from '@xterm/headless'
 process.env.FLEET_NOTIFY = 'off'
 export const root = fileURLToPath(new URL('../', import.meta.url))
 export { cli }
+
+// A Codex app-server fixture confirms the effective policy alongside the thread.
+export function codexPolicy(params = 'msg.params') {
+  return `cwd:${params}.cwd,approvalPolicy:${params}.approvalPolicy,sandbox:{type:${params}.sandbox==='danger-full-access'?'dangerFullAccess':'workspaceWrite'}`
+}
 // A busy fake must stay active until the test has actually queued its messages.
 export const waitForMail =
   "const timer=setInterval(()=>{if(require('fs').existsSync('sent'))clearInterval(timer)},50);setTimeout(()=>process.exit(3),15000).unref()"

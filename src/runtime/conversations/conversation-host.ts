@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import type { Permit } from '../../agents/stream.ts'
 import { authorizeDevice } from './access.ts'
 import type { GrantRef } from '../../devices/registry.ts'
-import { permissionPrompt } from '../orchestration/protocol.ts'
+import { mobileChoices, permissionPrompt } from '../orchestration/protocol.ts'
 import { fileURLToPath } from 'node:url'
 import { need } from '../../governance/git.ts'
 import { conversations } from '../../store/db/conversations.ts'
@@ -88,6 +88,7 @@ function host(root: string, owner: string, conversation: string, remoteOnly: boo
     const { offered, title, labels } = prompt
     // Run gates can fall back to native IDs. Never substitute them for missing or ambiguous names here.
     if (offered.some((option, index) => option.name !== labels[index])) return
+    const choices = mobileChoices(request, prompt)
     const options = offered.map((option) => option.optionId)
     if (new Set(options).size !== options.length) return
     return new Promise<string | undefined>((resolve) => {
@@ -105,7 +106,7 @@ function host(root: string, owner: string, conversation: string, remoteOnly: boo
         id: randomUUID(),
         title,
         labels,
-        once: offered.flatMap((o, i) => (o.kind === 'allow_once' || o.kind === 'reject_once' ? [i] : [])),
+        once: choices ? [choices.allow_once, choices.reject_once] : undefined,
       }
       report(true)
     })
@@ -210,6 +211,12 @@ function host(root: string, owner: string, conversation: string, remoteOnly: boo
             )
               return
           } catch {
+            // The Runtime already consumed this offer. If the answering
+            // Device lost access in transit, let a current viewer answer it.
+            if (pending && stream.permission && answersPermission(stream, command)) {
+              stream.permission.id = randomUUID()
+              report(true)
+            }
             return
           }
         }

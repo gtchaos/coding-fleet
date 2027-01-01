@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { need } from '../../../governance/git.ts'
+import { query } from '../orchestration-connection.ts'
 import { directory, type RunLocation } from '../runs/home.ts'
 import { ensureSource, findRoot, rootId, singleWorkspace, type Location } from './catalog.ts'
 
@@ -53,4 +54,16 @@ export function checkLaunch(db: DatabaseSync, workspace: string | null, location
     WHERE (workspace_id=? OR origin_root_id=?) AND launch_key=?`)
     .get(workspace, rootId(location), key)
   need(!deleted, 'Conversation deleted')
+}
+
+// A linked folder keeps its own root. Project membership does not widen file access.
+export function registeredRoots() {
+  return (
+    query((db) =>
+      db
+        .prepare('SELECT DISTINCT path,identity FROM workspace_roots ORDER BY path,identity')
+        .all()
+        .map((row) => ({ path: String(row.path), identity: String(row.identity) })),
+    ) ?? []
+  )
 }

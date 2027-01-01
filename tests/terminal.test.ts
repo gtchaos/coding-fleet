@@ -1,3 +1,4 @@
+import { codexPolicy } from './helpers.ts'
 import { generateId } from '../src/store/db/generated-id.ts'
 import { settings, update as updateSettings } from '../src/store/settings.ts'
 import { databaseFile } from '../src/store/db/orchestration-connection.ts'
@@ -1452,9 +1453,9 @@ for (const width of [60, 120])
       `
       const send=m=>console.log(JSON.stringify(m))
       require('readline').createInterface({input:process.stdin}).on('line',line=>{
-        const {id,method}=JSON.parse(line)
+        const {id,method,params}=JSON.parse(line)
         if(method==='initialize') return send({id,result:{}})
-        if(method==='thread/start') return send({id,result:{thread:{id:'${sid}'}}})
+        if(method==='thread/start') return send({id,result:{${codexPolicy('params')},thread:{id:'${sid}'}}})
         if(method!=='turn/start') return
         send({id,result:{turn:{id:'t',status:'inProgress'}}})
         send({method:'item/completed',params:{turnId:'t',item:{type:'agentMessage',text:'**检查完成**'}}})

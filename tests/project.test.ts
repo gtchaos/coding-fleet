@@ -5,7 +5,17 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { workersPolicy, readManaged, testFolder, sid, openScreen, cli, typesKeys, until } from './helpers.ts'
+import {
+  codexPolicy,
+  workersPolicy,
+  readManaged,
+  testFolder,
+  sid,
+  openScreen,
+  cli,
+  typesKeys,
+  until,
+} from './helpers.ts'
 import { attachTarget } from '../src/runtime/orchestration/attach.ts'
 import { createTask, projectMembers, taskRoot } from '../src/runtime/orchestration/project.ts'
 import { remoteDirectory } from '../src/devices/scope.ts'
@@ -117,11 +127,18 @@ test('task creation rejects invalid members and cleans up a partial checkout wit
   assert.deepEqual(projectMembers(r.cwd), ['api', 'other', 'web'])
   for (const invalid of ['linked', '../api', 'web,web', 'web,unknown', '/api', 'web,'])
     await assert.rejects(createTask(r.cwd, invalid, generateId('run'), () => {}))
+  await assert.rejects(
+    createTask(r.cwd, 'web', generateId('run'), () => {
+      throw Error('No project access')
+    }),
+    /No project access/,
+  )
+  assert.equal(fs.existsSync(r.tmp + '/fleet-worktrees'), false)
   for (const dirty of [false, true]) {
     let count = 0
     await assert.rejects(
       createTask(r.cwd, 'web,api', generateId('run'), () => {
-        if (++count === 3) {
+        if (++count === 4) {
           const home = r.tmp + '/fleet-worktrees'
           const member = path.join(home, fs.readdirSync(home)[0], 'web')
           const chat = conversations(workspace(member), 'owner')
@@ -234,7 +251,7 @@ test('select repositories from a fresh chat and open the task folder in a local 
       if(method==='initialize')return send({id,result:{}})
       if(method==='thread/start'){
         if(params.cwd!==process.cwd() || !fs.existsSync('api/file') || !fs.existsSync('web/file'))process.exit(3)
-        return send({id,result:{thread:{id:'${sid}'}}})
+        return send({id,result:{${codexPolicy('params')},thread:{id:'${sid}'}}})
       }
       if(method==='turn/start'){
         fs.appendFileSync('calls','turn')
@@ -310,7 +327,7 @@ test('project creation stops if the parent becomes a repository during checkout'
   let calls = 0
   await assert.rejects(
     createTask(r.cwd, 'web', generateId('run'), () => {
-      if (++calls === 2) r.git(r.cwd, 'init', '-q')
+      if (++calls === 3) r.git(r.cwd, 'init', '-q')
     }),
     /Project folder changed/,
   )
@@ -329,7 +346,7 @@ test('a failed second checkout leaves no branch and never redirects writes to th
   let step = 0
   await assert.rejects(
     createTask(r.cwd, 'web', generateId('run'), () => {
-      if (++step !== 2) return
+      if (++step !== 3) return
       const home = r.tmp + '/fleet-worktrees'
       const dir = home + '/' + fs.readdirSync(home).find((p) => fs.existsSync(home + '/' + p + '/web')) + '/web'
       fs.renameSync(dir, dir + '-moved')
