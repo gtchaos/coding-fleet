@@ -17,7 +17,7 @@ import { observe, route } from '../src/agents/agents.ts'
 import { leaderPrompt, chatSendLeader, leaderBlockReason, send, wake } from '../src/runtime/orchestration/leader.ts'
 import { connectLeader } from '../src/runtime/orchestration/leader-host.ts'
 import { control } from '../src/runtime/orchestration/workers.ts'
-import { managedLeader, edit, read } from '../src/store/store.ts'
+import { managedLeader, edit, read, selectRuns } from '../src/store/store.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { databaseFile, transaction, query } from '../src/store/db/orchestration-connection.ts'
 import { updateActivity } from '../src/store/db/runs/activity.ts'
@@ -1839,17 +1839,15 @@ for (const mode of ['Run', 'Conversation'])
       assert.equal(messages[0].body, 'start earlier work')
       assert.equal(messages[1].from, 'agent')
     } else {
-      const home = path.join(r.cwd, '.git/fleet-node')
+      const ws = workspace(r.cwd)
       await until(
         () => {
-          const name = fs.readdirSync(home).find((f) => /^run_[a-f0-9]{24}$/.test(f))
+          const runs = selectRuns(ws)
+          const name = runs.list.find((name) => name !== 'demo')
           if (!name) return false
-          try {
-            const run = readManaged(path.join(home, name)).leader
-            return run.attempts.length === 1 && run.state === 'idle'
-          } catch {
-            return false
-          }
+          const leader = readManaged(runs.runDir(name)).leader
+          assert.equal(leader.goal, 'start earlier work')
+          return leader.attempts.length === 1 && leader.state === 'idle'
         },
         'background turn',
         Boolean,
