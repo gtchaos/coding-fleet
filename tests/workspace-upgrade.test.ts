@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { scope, remoteDirectory } from '../src/devices/scope.ts'
+import { remoteDirectory } from '../src/devices/scope.ts'
 import { registry } from '../src/server/devices.ts'
 import { remoteCode } from '../src/runtime/orchestration/remote-code.ts'
 import { post } from '../src/runtime/orchestration/protocol.ts'
@@ -157,8 +157,8 @@ test('v17 project backfill rolls back malformed evidence, retries in order and r
   // A phone may be the first reader after the upgrade. This must not consume the local notice.
   const origin = 'https://example.test'
   fs.mkdirSync(remoteDirectory(), { recursive: true, mode: 0o700 })
-  const devices = registry(scope(ws, origin), origin)
-  const device = devices.identify(devices.exchange(devices.invite(['projects', 'code']))!)
+  const devices = registry(ws, origin)
+  const device = devices.identify((await devices.exchange(devices.invite(['projects', 'code'])))!)
   const input = { kind: 'summary', runId: 'r' }
   assert.deepEqual(remoteCode({ origin, device, ws, input, action: 'repository' }), { members: ['web', 'api'] })
   assert.equal(hasWorkspaceHistory(), true)

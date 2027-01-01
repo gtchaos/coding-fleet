@@ -9,7 +9,7 @@ import type { Route } from '../../types.ts'
 
 type Workspace = ReturnType<typeof workspace>
 export function authorizeDevice(ws: Workspace, ref: GrantRef, access: Access) {
-  const evidence = deviceRegistry().evidence(ref)
+  const evidence = deviceRegistry(ws).evidence(ref)
   need(
     evidence.state === 'allowed' &&
       evidence.grant.revision === ref.revision &&
@@ -39,7 +39,7 @@ export function canSend(source: RemoteSource, agent: Route, { mode, auto, settin
 }
 
 export function admission(ws: Workspace, agent: Route, remoteOnly: () => boolean) {
-  const repository = deviceRegistry()
+  const repository = deviceRegistry(ws)
   return {
     get remoteOnly() {
       return remoteOnly()

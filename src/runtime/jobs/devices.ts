@@ -17,7 +17,7 @@ export async function recoverDevices(
   authorizeDevice(ws, grant, 'chat')
   const store = conversations(ws, localOwner)
   const work = store.deviceRecovery()
-  const repository = deviceRegistry()
+  const repository = deviceRegistry(ws)
   let waiting = 0,
     started = 0,
     held = 0,

@@ -1997,7 +1997,7 @@ test('the host rechecks the pinned scope and device at claim without starting a 
   const { sourceOf, requestKey } = await import('../src/devices/source.ts')
   const { canSend, authorizeDevice } = await import('../src/runtime/conversations/access.ts')
   const { update } = await import('../src/store/settings.ts')
-  const repo = deviceRegistry()
+  const repo = deviceRegistry(ws)
   const origin = 'https://example.test'
   const target = { origin, page: origin, host: repo.initialize(), workspace: scope(ws, origin) }
   const policy = { mode: 'self' as const, permissions: 'auto' as const, vendors: [agent.vendor] }
@@ -2060,7 +2060,7 @@ test('Device RPC persists the first reply without a viewer, shares one approval 
  send({type:'control_request',request_id:'tool',request:{subtype:'can_use_tool',tool_name:'Bash',input:{command:'pwd'}}})
  })`,
   )
-  const repo = deviceRegistry()
+  const repo = deviceRegistry(ws)
   const origin = 'https://example.test'
   const target = { origin, page: origin, host: repo.initialize(), workspace: scope(ws, origin) }
   const all = repo.issue(target, ['read', 'chat', 'create', 'decision', 'stop'])
@@ -2130,7 +2130,7 @@ test('an authorized Workers reply starts exactly one linked Auto Run without a v
   update((profile) => {
     profile.chatPermissions = 'auto'
   })
-  const repo = deviceRegistry()
+  const repo = deviceRegistry(ws)
   const origin = 'https://example.test'
   const target = { origin, page: origin, host: repo.initialize(), workspace: scope(ws, origin) }
   const trusted = repo.issue(target, ['chat', 'create'], {
@@ -2188,7 +2188,7 @@ test('Jobs recovers remote queue heads without a viewer and stops at local or re
   const { scope } = await import('../src/devices/scope.ts')
   const { sourceOf, requestKey } = await import('../src/devices/source.ts')
   const { update } = await import('../src/store/settings.ts')
-  const repo = deviceRegistry()
+  const repo = deviceRegistry(ws)
   const origin = 'https://example.test'
   const target = { origin, page: origin, host: repo.initialize(), workspace: scope(ws, origin) }
   const issue = () =>
@@ -2246,7 +2246,7 @@ test('Server coalesces admitted writes after Runtime loss and stops tracking onc
   update((p) => {
     p.chatPermissions = 'auto'
   })
-  const repo = deviceRegistry()
+  const repo = deviceRegistry(ws)
   const origin = 'https://example.test'
   const { grant } = repo.issue(
     { host: repo.initialize(), workspace: scope(ws, origin), origin, page: origin },
@@ -2268,11 +2268,14 @@ test('Server coalesces admitted writes after Runtime loss and stops tracking onc
     { body: 'Admitted', request: requestKey(grant, crypto.randomUUID()), options: { permissions: 'auto' } },
     sourceOf(grant),
   )
+  const answered = () => saved.history(conversation)?.at(-1)?.body === 'Re: Admitted'
   let probes = 0
+  let checkedAfterReply = false
   const watcher = monitorRecovery(
     ws,
     () => {
       probes++
+      checkedAfterReply ||= answered()
       return grant
     },
     () => true,
@@ -2281,14 +2284,10 @@ test('Server coalesces admitted writes after Runtime loss and stops tracking onc
   for (let n = 0; n < 20; n++) watcher.track()
   runtime.kill('SIGKILL')
   fs.writeFileSync(finish + '1', '')
-  await until(
-    () => saved.history(conversation)?.at(-1)?.body === 'Re: Admitted',
-    'recovered missed wake',
-    Boolean,
-    8000,
-  )
+  await until(answered, 'recovered missed wake', Boolean, 8000)
   await leaves(0, 'host done')
-  await until(() => probes >= 2, 'final probe')
+  // A busy host can still be answering when the second probe starts.
+  await until(() => checkedAfterReply && probes >= 2, 'probe after the queue drains', Boolean, 8000)
   const count = probes
   await new Promise((resolve) => setTimeout(resolve, 1350))
   assert.ok(count <= 4)

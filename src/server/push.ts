@@ -32,7 +32,7 @@ export function changeNotice(before: List, after: List) {
 export function notifications(
   ws: ReturnType<typeof workspace>,
   scope: string,
-  active: (id: string) => boolean,
+  active: (id: string) => boolean | undefined,
   switching = () => false,
 ) {
   const file = path.join(remoteDirectory(), scope + '.push.json')
@@ -59,12 +59,16 @@ export function notifications(
     if (stopped || timer || !subscriptions.size) return
     timer = setTimeout(async () => {
       try {
-        for (const device of subscriptions.keys())
-          if (!active(device)) {
+        let ready = false
+        for (const device of subscriptions.keys()) {
+          const enabled = active(device)
+          if (enabled) ready = true
+          if (enabled === false) {
             subscriptions.delete(device)
             save()
           }
-        if (!subscriptions.size || switching()) return
+        }
+        if (!ready || switching()) return
         const { value } = await previewRuns(ws, { op: 'observe' })
         const current = (value as { runs: List }).runs
         const notice = changeNotice(previous ?? [], current)

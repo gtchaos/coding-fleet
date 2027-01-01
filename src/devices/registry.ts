@@ -6,6 +6,7 @@ import path from 'node:path'
 import { need } from '../governance/git.ts'
 import { capabilities, type Capability } from '../shared/protocol/actions.ts'
 import { locked } from '../store/lock.ts'
+import { gitDirectory, scope, type Workspace, type GitDirectory } from './target.ts'
 import { hash, remoteDirectory, deviceFile } from './location.ts'
 
 export type Access = Capability
@@ -31,11 +32,11 @@ export interface Grant extends GrantRef {
   expires: number
   revoked?: number
 }
-type Stored = Grant & { digest?: string }
-// The record format is unchanged. Older Daemons can only observe the previous path.
+type Stored = Grant & { digest?: string; scopeVersion?: 1 | 2; gitDir?: GitDirectory }
+// Terminal compatibility is independent of the on-disk format.
 export const grantReaderVersion = 2
-const grantVersion = 1
-type Registry = { version: typeof grantVersion; host: string; devices: Stored[] }
+const grantVersion = 2
+type Registry = { version: 1 | 2; host: string; devices: Stored[] }
 const lifetime = 30 * 86400000
 const idPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const digest = /^[0-9a-f]{64}$/
@@ -67,6 +68,20 @@ export function validScope(allow: Access[], policy?: AgentPolicy) {
   )
 }
 
+function validEvidence(record: Stored, version: Registry['version']) {
+  if (version === 1) return record.scopeVersion === undefined && record.gitDir === undefined
+  if (record.scopeVersion === 1) return record.gitDir === undefined
+  const git = record.gitDir
+  return (
+    record.scopeVersion === 2 &&
+    git &&
+    typeof git.path === 'string' &&
+    path.isAbsolute(git.path) &&
+    typeof git.identity === 'string' &&
+    /^-?\d+:\d+:-?\d+$/.test(git.identity)
+  )
+}
+
 function validRecord(record: Stored, host: string) {
   return (
     record.host === host &&
@@ -90,7 +105,7 @@ function validRecord(record: Stored, host: string) {
     validScope(record.allow, record.policy)
   )
 }
-function exposed({ digest: _, ...grant }: Stored): Grant {
+function exposed({ digest: _, gitDir: _dir, scopeVersion: _version, ...grant }: Stored): Grant {
   return grant
 }
 function active(record: Stored, now: number) {
@@ -117,7 +132,31 @@ function checkFolder(dir: string, privateDir: boolean) {
   )
 }
 
-export function deviceRegistry(now = () => Date.now()) {
+function sameDirectory(saved: GitDirectory | undefined, current: GitDirectory) {
+  return saved?.path === current.path && saved.identity === current.identity
+}
+
+function bind(data: Registry, record: Stored, git?: GitDirectory) {
+  if (git && data.version === 1) {
+    // Preserve folder grants. Pending Git grants need their own authenticated request.
+    for (const other of data.devices) other.scopeVersion = 1
+    data.version = grantVersion
+  }
+  if (data.version === 2) record.scopeVersion = git ? 2 : 1
+  if (git) record.gitDir = git
+}
+
+export function deviceRegistry(ws?: Workspace, now = () => Date.now()) {
+  function currentDirectory(target: Target) {
+    need(ws && scope(ws, target.origin) === target.workspace, 'Device workspace changed')
+    return ws.repository ? gitDirectory(ws) : undefined
+  }
+  function verified(record: Stored, cached?: GitDirectory) {
+    if (!ws || ws.repository !== (record.scopeVersion === 2)) return false
+    if (scope(ws, record.origin) !== record.workspace) return false
+    return !ws.repository || sameDirectory(record.gitDir, cached ?? gitDirectory(ws))
+  }
+
   const dir = remoteDirectory()
   const current = deviceFile()
   const previous = path.join(dir, 'grants.json')
@@ -134,11 +173,11 @@ export function deviceRegistry(now = () => Date.now()) {
     need(info.isFile() && info.uid === process.getuid?.() && !(info.mode & 0o077), 'Unsafe Fleet grants')
     const data: Registry = JSON.parse(fs.readFileSync(file, 'utf8'))
     need(
-      data.version === grantVersion &&
+      (data.version === 1 || data.version === grantVersion) &&
         typeof data.host === 'string' &&
         idPattern.test(data.host) &&
         Array.isArray(data.devices) &&
-        data.devices.every((d) => validRecord(d, data.host)) &&
+        data.devices.every((d) => validRecord(d, data.host) && validEvidence(d, data.version)) &&
         new Set(data.devices.map((d) => d.id)).size === data.devices.length,
       'Unsupported Fleet grants',
     )
@@ -153,7 +192,7 @@ export function deviceRegistry(now = () => Date.now()) {
       fs.rmSync(tmp, { force: true })
     }
   }
-  function change<T>(edit: (data: Registry) => T) {
+  function access<T>(use: (data: Registry, commit: () => void) => T, wait = true) {
     checkFolder(path.dirname(current), false)
     checkFolder(dir, true)
     return locked(
@@ -161,12 +200,18 @@ export function deviceRegistry(now = () => Date.now()) {
       () => {
         const file = existing() ?? current
         const data = load(file)
-        const value = edit(data)
-        save(file, data)
-        return value
+        return use(data, () => save(file, data))
       },
       'grants.lock',
+      wait,
     )
+  }
+  function change<T>(edit: (data: Registry) => T, wait = true) {
+    return access((data, commit) => {
+      const value = edit(data)
+      commit()
+      return value
+    }, wait)
   }
   return {
     initialize(fence?: () => (() => void) | undefined) {
@@ -198,15 +243,28 @@ export function deviceRegistry(now = () => Date.now()) {
         'grants.lock',
       )
     },
-    list({ allowMissing = false } = {}) {
+    needsUpgrade() {
+      return ws?.repository && load().version === 1
+    },
+    list({ allowMissing = false, id }: { allowMissing?: boolean; id?: string } = {}) {
       const file = existing()
       if (!file && allowMissing) return []
-      return load(file)
-        .devices.filter((d) => active(d, now()))
-        .map(exposed)
+      const records = load(file).devices.filter((d) => (id === undefined || d.id === id) && active(d, now()))
+      if (!ws) return records.map(exposed)
+      const git = ws.repository && records.length ? gitDirectory(ws) : undefined
+      return records.filter((d) => verified(d, git)).map(exposed)
     },
-    issue(target: Target, allow: Access[], policy?: AgentPolicy, replace?: GrantRef) {
+    issue(
+      target: Target,
+      allow: Access[],
+      policy?: AgentPolicy,
+      replace?: GrantRef,
+      { fenced = false, expected }: { fenced?: boolean; expected?: GitDirectory } = {},
+    ) {
       return change((data) => {
+        const git = currentDirectory(target)
+        need(!expected || (git && sameDirectory(expected, git)), 'Device workspace changed')
+        need(!git || data.version === 2 || fenced, 'Device registry upgrade required')
         const issued = now()
         if (replace) {
           const old = data.devices.find((d) => d.id === replace.id)
@@ -215,6 +273,7 @@ export function deviceRegistry(now = () => Date.now()) {
               sameTarget(old, target) &&
               sameTarget(old, replace) &&
               active(old, issued) &&
+              verified(old) &&
               old.revision === replace.revision,
             'Device changed',
           )
@@ -234,14 +293,49 @@ export function deviceRegistry(now = () => Date.now()) {
           expires: issued + lifetime,
           digest: hash(token),
         }
-        need(validRecord(record, data.host), 'Invalid Device scope')
+        bind(data, record, git)
+        need(validRecord(record, data.host) && validEvidence(record, data.version), 'Invalid Device scope')
         data.devices.push(record)
         return { grant: exposed(record), token }
-      })
+      }, !fenced)
     },
     authenticate(target: Target, token: string) {
       const record = load().devices.find((d) => active(d, now()) && sameTarget(d, target) && matches(d, token))
-      if (record) return exposed(record)
+      if (record && verified(record)) return exposed(record)
+    },
+    async admit(target: Target, token: string, fence: <T>(write: () => T) => Promise<T>, upgraded?: () => void) {
+      const snapshot = load()
+      const prior = snapshot.devices.find((d) => active(d, now()) && sameTarget(d, target) && matches(d, token))
+      if (!prior) return
+      if (!ws?.repository || prior.scopeVersion === 2) return verified(prior) ? exposed(prior) : undefined
+      const expected = currentDirectory(target)
+      let changed = false
+      const upgrade = () =>
+        access((data, commit) => {
+          need(data.version >= snapshot.version, 'Device registry changed')
+          const record = data.devices.find((d) => d.id === prior.id)
+          need(
+            record &&
+              active(record, now()) &&
+              sameTarget(record, target) &&
+              record.revision === prior.revision &&
+              matches(record, token),
+            'Device changed',
+          )
+          const git = currentDirectory(target)
+          need(git && sameDirectory(expected, git), 'Device workspace changed')
+          if (record.scopeVersion === 2) {
+            need(sameDirectory(record.gitDir, git), 'Device workspace changed')
+          } else {
+            bind(data, record, git)
+            commit()
+            changed = true
+          }
+          return exposed(record)
+        }, false)
+      const grant = snapshot.version === 1 ? await fence(upgrade) : upgrade()
+      if (changed && permits(grant, 'chat')) upgraded?.()
+      return grant
     },
     renew(ref: GrantRef, token: string) {
       return change((data) => {
@@ -251,6 +345,7 @@ export function deviceRegistry(now = () => Date.now()) {
           record &&
             record.revision === ref.revision &&
             sameTarget(record, ref) &&
+            verified(record) &&
             active(record, issued) &&
             matches(record, token),
           'Device changed',
@@ -279,6 +374,7 @@ export function deviceRegistry(now = () => Date.now()) {
           return { state: 'unavailable' } as const
         const grant = exposed(record)
         if (!active(record, now())) return { state: 'denied', grant } as const
+        if (!verified(record)) return { state: 'unavailable' } as const
         return { state: 'allowed', grant } as const
       } catch {
         return { state: 'unavailable' } as const

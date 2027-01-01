@@ -1,4 +1,4 @@
-import { createServer, type ServerResponse } from 'node:http'
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { readFileSync, readdirSync } from 'node:fs'
 import { basename } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -20,7 +20,7 @@ import type { workspace } from '../store/workspace.ts'
 import { notifications } from './push.ts'
 import { hostActions } from './host.ts'
 import type { maintenance } from './maintenance.ts'
-import { scope } from '../devices/scope.ts'
+import { scope, UnsafeRunHome } from '../devices/target.ts'
 import type { registry } from './devices.ts'
 
 const assets = new Map([
@@ -89,13 +89,6 @@ export function gateway(
   previews: string[] = [],
 ) {
   const key = scope(ws, origin.origin)
-  function active(device: string) {
-    try {
-      return devices.active(device) && key === scope(ws, origin.origin)
-    } catch {
-      return false
-    }
-  }
   const recovery = monitorRecovery(
     ws,
     () => {
@@ -107,9 +100,9 @@ export function gateway(
   const probe = passiveProbe()
   const routes = resources(ws, recovery.track, probe)
   function canRead(id: string) {
-    if (!active(id)) return false
     const grant = devices.grant(id)
-    return !!grant && permits(grant, 'read')
+    if (grant) return permits(grant, 'read')
+    return devices.registered(id) ? undefined : false
   }
   const push = notifications(ws, key, canRead, host?.switching)
   const actions = hostActions(ws, origin.origin, push, agents, host)
@@ -129,7 +122,8 @@ export function gateway(
     let previous = ''
     let previousPreview = ''
     while (!signal.aborted) {
-      if (!canRead(id) || devices.grant(id)?.revision !== revision) return res.end('event: expired\ndata: {}\n\n')
+      const before = devices.grant(id)
+      if (before?.revision !== revision || !permits(before, 'read')) return res.end('event: expired\ndata: {}\n\n')
       if (host?.switching()) return res.end()
       const result = await probe(
         () =>
@@ -139,7 +133,7 @@ export function gateway(
               op: 'observe',
               selected,
               checkHead: noHead === undefined,
-              toolPath: devices.permissions(id).includes('create') ? process.env.PATH : undefined,
+              toolPath: before.allow.includes('create') ? process.env.PATH : undefined,
               approval: { device: id, origin: origin.origin, revision },
             },
             signal,
@@ -156,7 +150,8 @@ export function gateway(
       }
       const { value } = result
       if (signal.aborted || streams.get(res) !== id) return
-      if (!canRead(id) || devices.grant(id)?.revision !== revision) return res.end('event: expired\ndata: {}\n\n')
+      const after = devices.grant(id)
+      if (after?.revision !== revision || !permits(after, 'read')) return res.end('event: expired\ndata: {}\n\n')
       const { current, agents: tools, noHead: missingHead, ...outline } = value as RunObservation
       noHead ??= missingHead ?? false
       const { preview, ...detail } = current ?? {}
@@ -164,11 +159,11 @@ export function gateway(
         workspace: basename(ws.root),
         folder: !ws.repository,
         noHead,
-        previews: devices.permissions(id).includes('projects') ? previews : undefined,
+        previews: after.allow.includes('projects') ? previews : undefined,
         device: id,
-        allow: devices.permissions(id),
-        uploads: devices.permissions(id).includes('chat') ? { count: uploadCount, bytes: uploadLimit } : undefined,
-        agents: devices.permissions(id).includes('create') ? tools : undefined,
+        allow: after.allow,
+        uploads: after.allow.includes('chat') ? { count: uploadCount, bytes: uploadLimit } : undefined,
+        agents: after.allow.includes('create') ? tools : undefined,
         snapshot: { ...outline, current: current ? detail : undefined },
       }
       const frame = JSON.stringify(snapshot)
@@ -187,6 +182,12 @@ export function gateway(
     }
   }
   const server = createServer({ requestTimeout: 10000, headersTimeout: 10000 }, (req, res) => {
+    void handle(req, res).catch((error) => {
+      if (res.headersSent) res.destroy()
+      else res.writeHead(error instanceof UnsafeRunHome ? 403 : 503).end()
+    })
+  })
+  async function handle(req: IncomingMessage, res: ServerResponse) {
     res.setHeader('Cache-Control', 'no-store')
     res.setHeader(
       'Content-Security-Policy',
@@ -204,9 +205,9 @@ export function gateway(
       expectedWorkspace = req.headers['x-fleet-workspace']
     if (expectedHost !== undefined || expectedWorkspace !== undefined)
       if (expectedHost !== devices.target.host || expectedWorkspace !== key) return deny(403)
-    const identify = () => {
+    const authenticate = () => {
       const token = /^Bearer ([a-zA-Z0-9_-]{43})$/.exec(req.headers.authorization ?? '')?.[1]
-      return devices.identify(token ?? '')
+      return devices.authenticate(token ?? '', recovery.start)
     }
     if (req.method === 'POST' && url === '/pair') {
       if (Number(req.headers['content-length']) !== 16) return deny(400)
@@ -216,15 +217,15 @@ export function gateway(
       req.on('data', (chunk) => {
         code = (code + chunk).slice(0, 17)
       })
-      req.on('end', () => {
+      req.on('end', async () => {
         try {
           if (!server.listening || host?.switching()) return deny(503)
-          const replace = req.headers.authorization ? identify() : undefined
+          const replace = req.headers.authorization ? (await authenticate())?.id : undefined
           if (req.headers.authorization && !replace) {
             res.setHeader('X-Fleet-Device', 'expired')
             return deny(401)
           }
-          const token = devices.exchange(code, replace, req.headers.authorization?.slice(7))
+          const token = await devices.exchange(code, replace, req.headers.authorization?.slice(7))
           if (!token) return deny(401)
           if (replace) disconnect(replace)
           res.writeHead(200, { 'Content-Type': 'text/plain' }).end(token)
@@ -235,14 +236,9 @@ export function gateway(
       return
     }
     if (/^\/(?:descriptor|conversations|terminals|runs)(?:\/|$)/.test(url)) {
-      const token = req.headers.authorization?.startsWith('Bearer ') ? req.headers.authorization.slice(7) : ''
-      const grant = devices.authenticate(token)
-      if (!grant || !active(grant.id)) return deny(401)
-      const valid = () =>
-        server.listening &&
-        !host?.switching() &&
-        active(grant.id) &&
-        devices.grant(grant.id)?.revision === grant.revision
+      const grant = await authenticate()
+      if (!grant) return deny(401)
+      const valid = () => server.listening && !host?.switching() && devices.grant(grant.id)?.revision === grant.revision
       if (url === '/descriptor' && req.method === 'GET') {
         const data = {
           ...reference(grant),
@@ -284,11 +280,9 @@ export function gateway(
       const action = url.slice('/actions/'.length)
       const permission = phonePermission(action)
       if (!permission) return deny(404)
-      const device = identify()
-      if (!device) return deny(401)
-      const current = devices.grant(device)
-      if (!current || !active(device)) return deny(401)
-      const revision = current.revision
+      const current = await authenticate()
+      if (!current) return deny(401)
+      const { id: device, revision } = current
       if (!req.headers.origin || (permission !== 'observe' && !permits(current, permission))) return deny(403)
       const size = Number(req.headers['content-length'])
       const limit = action === 'chat' || action === 'create' ? Math.ceil(uploadLimit / 3) * 4 + 49152 : 24576
@@ -308,11 +302,13 @@ export function gateway(
         }
         if (!isAction(action)) {
           if (['merge', 'publish', 'repository', 'agents'].includes(action)) res.setTimeout(95000)
-          const authorized = () =>
-            server.listening &&
-            active(device) &&
-            devices.grant(device)?.revision === revision &&
-            (permission === 'observe' || permits(current, permission))
+          const authorized = () => {
+            try {
+              return server.listening && devices.grant(device)?.revision === revision
+            } catch {
+              return false
+            }
+          }
           try {
             const result = await actions.execute(action, input, device, authorized, revision)
             if (!authorized()) return deny(403)
@@ -327,8 +323,7 @@ export function gateway(
         try {
           if (
             devices.grant(device)?.revision !== revision ||
-            !active(device) ||
-            (input.members !== undefined && !devices.permissions(device).includes('projects'))
+            (input.members !== undefined && !current.allow.includes('projects'))
           )
             return deny(403)
           if (host?.switching()) return res.end()
@@ -344,7 +339,7 @@ export function gateway(
                 ? cleanEnv()
                 : undefined,
           })
-          if (!active(device) || devices.grant(device)?.revision !== revision) return deny(403)
+          if (devices.grant(device)?.revision !== revision) return deny(403)
           res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(value))
         } catch (error) {
           // Never echo Runtime diagnostics, paths or native output to a phone.
@@ -389,10 +384,10 @@ export function gateway(
     const history =
       /^\/history\/(run_[a-f0-9]{24})\/(before|message)\/([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/.exec(url)
     if (history) {
-      const device = identify()
-      if (!device) return deny(401)
-      if (!canRead(device)) return deny(403)
-      const revision = devices.grant(device)?.revision
+      const grant = await authenticate()
+      if (!grant) return deny(401)
+      if (!permits(grant, 'read')) return deny(403)
+      const { id: device, revision } = grant
       const [, selected, mode, cursor] = history
       if (mode !== 'message' && mode !== 'before') return deny(400)
       const abort = new AbortController()
@@ -403,7 +398,7 @@ export function gateway(
         abort.signal,
       )
         .then(({ value }) => {
-          if (!canRead(device) || devices.grant(device)?.revision !== revision) return deny(403)
+          if (devices.grant(device)?.revision !== revision) return deny(403)
           if (!value) return deny(404)
           res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(value))
         })
@@ -412,12 +407,11 @@ export function gateway(
     }
     const route = /^\/events(?:\/(run_[a-f0-9]{24}))?$/.exec(url)
     if (!route) return deny(404)
-    const id = identify()
-    if (!id) return deny(401)
-    const grant = devices.grant(id)
-    if (!grant || !canRead(id)) return deny(403)
-    void stream(res, id, grant.revision, route[1]).catch(() => res.destroy())
-  })
+    const grant = await authenticate()
+    if (!grant) return deny(401)
+    if (!permits(grant, 'read')) return deny(403)
+    void stream(res, grant.id, grant.revision, route[1]).catch(() => res.destroy())
+  }
   server.once('close', recovery.close)
   server.once('close', push.close)
   server.maxConnections = 48

@@ -1087,7 +1087,7 @@ test('phone merge rechecks publication grant, commit, independent review and CI 
   const r = fixture(t)
   r.audit()
   r.call('pr', 'create')
-  const { remoteDirectory, scope } = await import('../src/devices/scope.ts')
+  const { remoteDirectory } = await import('../src/devices/scope.ts')
   const { registry } = await import('../src/server/devices.ts')
   const { workspace } = await import('../src/store/workspace.ts')
   const { runId } = await import('../src/store/db/runs/run-store.ts')
@@ -1095,8 +1095,8 @@ test('phone merge rechecks publication grant, commit, independent review and CI 
   const id = runId(r.runDir())
   const origin = 'https://phone.example'
   fs.mkdirSync(remoteDirectory(), { recursive: true, mode: 0o700 })
-  const devices = registry(scope(ws, origin), origin)
-  devices.exchange(devices.invite(['code', 'publish']))
+  const devices = registry(ws, origin)
+  await devices.exchange(devices.invite(['code', 'publish']))
   const device = devices.list()[0].id
   const mod = new URL('../src/runtime/orchestration/remote-code.ts', import.meta.url).href
   const invoke = (action: string, input: object) =>

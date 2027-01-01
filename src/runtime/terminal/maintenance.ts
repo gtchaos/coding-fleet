@@ -1,6 +1,7 @@
 import { acquire } from '../../store/lock.ts'
 import { need } from '../../governance/git.ts'
-import { discover, terminalDirectory } from './endpoint.ts'
+import { terminalInventory } from './client.ts'
+import { discover, election, terminalDirectory } from './endpoint.ts'
 
 // Hold while draining. Existing controllers, stop and idle retirement
 // must remain usable until the last child and its receipts have gone.
@@ -23,4 +24,13 @@ export function fenceTerminalSwitch() {
     release()
     throw error
   }
+}
+
+// An older Daemon reads grants directly. Keep election closed from the
+// protocol probe through the first atomic registry replacement.
+export function withGrantUpgrade<T>(write: () => T) {
+  return election(terminalDirectory(), async () => {
+    await terminalInventory()
+    return write()
+  })
 }

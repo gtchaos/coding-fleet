@@ -1,32 +1,12 @@
 import { deviceRegistry } from './registry.ts'
-import { hash } from './location.ts'
+import { scope, type Workspace } from './target.ts'
+export { scope } from './target.ts'
 export { remoteDirectory } from './location.ts'
-import fs from 'node:fs'
-import path from 'node:path'
-import { need } from '../governance/git.ts'
-import { directory } from '../store/db/runs/home.ts'
-import { folderHome, type workspace } from '../store/workspace.ts'
 
-export function scope(ws: ReturnType<typeof workspace>, origin: string) {
-  for (const home of new Set([ws.home, folderHome(ws.root)])) {
-    if (fs.lstatSync(home, { throwIfNoEntry: false }))
-      need(fs.realpathSync(home) === home && fs.lstatSync(home).isDirectory(), 'Unsafe Run home')
-  }
-  return hash(
-    JSON.stringify([
-      origin,
-      ws.root,
-      directory(ws.root),
-      ws.home,
-      ws.repository ? directory(path.dirname(ws.home)) : null,
-    ]),
-  )
-}
-
-export function deviceGrant(ws: ReturnType<typeof workspace>, origin: string, id: string, revision = 1) {
+export function deviceGrant(ws: Workspace, origin: string, id: string, revision = 1) {
   const key = scope(ws, origin)
-  return deviceRegistry()
-    .list()
+  return deviceRegistry(ws)
+    .list({ id })
     .find(
       (d) => d.id === id && d.origin === origin && d.page === origin && d.workspace === key && d.revision === revision,
     )

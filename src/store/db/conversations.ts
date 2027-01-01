@@ -17,7 +17,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { Run, WorkPublication } from '../../types.ts'
 import { alive } from '../../agents/agents.ts'
 import { need, text } from '../../governance/git.ts'
-import { folderHome, type workspace } from '../workspace.ts'
+import { folderHome, workspace } from '../workspace.ts'
 import { generateId } from './generated-id.ts'
 import { query, transaction } from './orchestration-connection.ts'
 import { directory } from './runs/home.ts'
@@ -306,7 +306,7 @@ export function linkWork(db: DatabaseSync, origin: WorkOrigin, run: string, stat
         !state.autoPublish &&
         (state.vendors ?? []).join(',') === proposed.remote.policy?.vendors.join(',') &&
         encodedSource(request, origin.remote) === encodedSource(request, proposed.remote) &&
-        checkSource(deviceRegistry(), proposed.remote) === 'allowed',
+        checkSource(deviceRegistry(workspace(state.root)), proposed.remote) === 'allowed',
       'Work proposal changed',
     )
   }
@@ -637,7 +637,7 @@ export function conversations(
     const kind = conversation === undefined ? 'first' : 'send'
     return transaction((db) => {
       checkWorkspace()
-      if (remote) need(checkSource(deviceRegistry(), remote, true) === 'allowed', 'Device access denied')
+      if (remote) need(checkSource(deviceRegistry(ws), remote, true) === 'allowed', 'Device access denied')
       const prior = spent(db, owner, request, remote)
       if (prior) {
         const id = String(prior.conversation_id)
