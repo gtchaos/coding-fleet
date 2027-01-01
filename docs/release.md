@@ -1,19 +1,19 @@
-## Coding Fleet v0.8.0
+## Coding Fleet v1.0.0
 
 ### Before you upgrade
 
-**Upgrading from v0.6.x or v0.7.0?** The existing SQLite profile (schema 1) cannot be opened or imported by v0.8.0. Finish active work. On v0.7.0, run `fleet storage backup`. Stop Fleet processes and preserve `~/.coding-fleet` and backups with the old build. Start with a fresh profile, for example in a separate OS account. Running `fleet update` alone will leave the old database unreadable by the new build.
+**Start with a fresh Fleet profile.** Version 1.0.0 requires SQLite schema 20. It cannot open the v0.8.0 database (schema 18), import earlier profiles or restore their snapshots. `fleet update` replaces the program and leaves the old database in place.
 
-**Development profiles on schemas 13–17** upgrade to schema 18 on first open. Finish shells and native panes with their original build, close older Fleet processes and make sure `lsof` is available. Keep a backup with the matching build. Older builds cannot open upgraded profiles. Run `fleet doctor` after upgrading to preview workspace changes.
+Finish active work. On v0.8.0, run `fleet storage backup` before stopping Fleet processes. Keep the old build, `~/.coding-fleet`, backups and checkouts together so you can return to them. Use a separate OS account to try v1.0.0 without changing the old profile.
 
-Review Device grants first. Terminal access now includes every independent shell in the workspace. New `fleet pair --allow-all` invitations include full OS account access. Use `--allow read,chat,create,decision,stop` for the previous scope.
+Pair Devices again on a fresh profile. If you retain a Device registry, the first new or upgraded Git grant converts it to format 2. Older Servers cannot read that format. Existing shells on a Daemon without root checks remain available locally. Remote shell access waits for that Daemon to exit. See the [Server upgrade notes](https://github.com/gtchaos/coding-fleet/blob/v1.0.0/docs/remote.md).
 
 ### What's new
 
-- Start a Conversation, resume it with `/resume` and delegate work to linked Runs. Automations can start work manually or on a schedule.
-- Fleet Server replaces `fleet remote`. Run `fleet serve` and pair each old Device again with `fleet pair --qr --allow read` for observation. Open each Host's own Web page and remove `--allow-page-origin` and `--page-origin` from old commands.
-- Reconnect to running shells and native panes through `/ps`. Disconnecting a Device leaves the shell running.
-- Use `/doctor` or `fleet doctor --json` to check pending work, retained checkouts and conflicting Git locations before the next workspace upgrade. Workspace ownership has not changed in this release.
+- Switch workspaces with `/workspace` or Ctrl+X W. Keep drafts in this window, browse sessions by tool and find pending decisions with `/activity`.
+- Use Tab in `/resume` to search the current workspace, its Project or the entire local profile.
+- Reuse Run names in different workspaces. Fleet uses the Run ID for storage and default branch names. Find exact paths and branches in `fleet history --json`.
+- Web identifies the paired root. A checkout pairing excludes other worktrees, joint Runs and their linked replies. Saving a workspace keeps active shells running.
 
 ### First install
 
@@ -25,4 +25,4 @@ fleet --version
 fleet doctor
 ```
 
-[Guide](https://github.com/gtchaos/coding-fleet/blob/v0.8.0/docs/guide.md) · [Changelog](https://github.com/gtchaos/coding-fleet/blob/v0.8.0/CHANGELOG.md)
+[Guide](https://github.com/gtchaos/coding-fleet/blob/v1.0.0/docs/guide.md) · [Changelog](https://github.com/gtchaos/coding-fleet/blob/v1.0.0/CHANGELOG.md)

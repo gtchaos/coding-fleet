@@ -1,6 +1,8 @@
 # Coding Fleet changelog
 
-## Unreleased
+## v1.0.0 — 2027-01-01
+
+- **Breaking upgrade from v0.8.0 and earlier.** Start with a fresh Fleet profile. Schema 20 cannot open earlier databases or restore their snapshots. Keep your previous profile and backups with the matching build. See the [upgrade instructions](README.md#install).
 
 - Switch workspaces with `/workspace` or Ctrl+X W. Keep drafts in this window, browse sessions by tool and find pending decisions in `/activity`. Tab in `/resume` searches the current workspace, its Project when available or the whole local profile.
 
@@ -8,9 +10,12 @@
 
 - Run lists, lookups and launch retries now respect the checkout that started the Run. Use `--repo PATH` to select that checkout. Separate workspaces can reuse Run names and launch keys.
 
-- **Device registry format 2.** New Git pairings and the first authenticated request from an existing Git Device pin its checkout’s Git directory. Existing permissions and expiry stay unchanged. Reconnect each Git Device to resume its queued work. Older builds cannot read the converted registry. See the [Server upgrade notes](docs/remote.md).
+- **Device registry format 2.** New Git pairings and the first authenticated request from an existing Git Device pin its checkout’s Git directory. Existing permissions and expiry stay unchanged. Reconnect each Git Device to resume its queued work. Older builds cannot read the converted registry. Pair again on a fresh profile. See the [Server upgrade notes](docs/remote.md).
 
-- **Store schema 20 requires a fresh profile.** Keep older profiles and backups with the matching build. Runs store their files under the global Run ID. Keep using `--run NAME` or `-f NAME` to select a Run.
+- Web shows the paired checkout. A Device sees only the Runs and linked chat items available to that root. Saving a workspace keeps the same running shells. Older Daemons without root checks keep local access until they exit.
+
+- Runs store their files under the global Run ID. Keep using `--run NAME` or `-f NAME` to select a Run.
+
 - Plans can omit `branch` for an independent `fleet/<run-id>/integration` branch. An explicit integration branch cannot be claimed by another Run.
 
 - New worker branches use `fleet/<run-id>/tasks/<task-id>` and new multi-repository task branches use `fleet/<run-id>/project`. Fleet also uses the Run ID for new worker checkout parents and independent forks. Existing branches and checkouts stay in place. Use the recorded branch and path in `fleet history --json` instead of constructing them from a Run name.
