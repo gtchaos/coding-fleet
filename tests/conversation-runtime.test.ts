@@ -2294,3 +2294,51 @@ test('Server coalesces admitted writes after Runtime loss and stops tracking onc
   assert.equal(probes, count)
   assert.deepEqual(prompts(), ['Admitted'])
 })
+
+test('Git Devices cannot list, stream or operate a Conversation saved before git init', async (t) => {
+  const r = testFolder(t)
+  const folder = workspace(r.cwd)
+  const initial = conversations(folder, 'owner')
+  const { conversation, input } = initial.send({ request: 'before', body: 'folder private' })
+  r.git(r.cwd, 'init', '-q')
+  const ws = workspace(r.cwd)
+  const local = conversations(ws, 'owner')
+  const current = local.send({ request: 'after', body: 'Git chat' })
+  assert.equal(local.list().length, 2)
+  const { deviceRegistry } = await import('../src/devices/registry.ts')
+  const { scope } = await import('../src/devices/scope.ts')
+  const devices = deviceRegistry(ws)
+  const origin = 'https://example.test'
+  const { grant } = devices.issue({ origin, page: origin, host: devices.initialize(), workspace: scope(ws, origin) }, [
+    'read',
+    'chat',
+    'stop',
+  ])
+  const call = async (action: import('../src/runtime/conversations/device.ts').DeviceAction) =>
+    (
+      await callRuntime({
+        method: 'conversation',
+        workspace: ws,
+        wakeEnv: r.env,
+        args: { op: 'device', grant, action },
+      })
+    ).value
+  const rows = (await call({ op: 'list' })) as { conversation: string }[]
+  assert.deepEqual(
+    rows.map((row) => row.conversation),
+    [current.conversation],
+  )
+  assert.match(JSON.stringify(await call({ op: 'history', conversation: current.conversation })), /Git chat/)
+  await assert.rejects(call({ op: 'history', conversation }), /Unknown conversation/)
+  await assert.rejects(call({ op: 'preview', conversation }), /Unknown conversation/)
+  await assert.rejects(call({ op: 'markRead', conversation, item: input }), /Unknown conversation/)
+  await assert.rejects(call({ op: 'stop', conversation, attempt: 'stale' }), /Unknown conversation/)
+  await assert.rejects(
+    call({ op: 'send', conversation, requestId: crypto.randomUUID(), body: 'wrong' }),
+    /Unknown conversation/,
+  )
+  assert.deepEqual(
+    local.history(conversation)?.map((item) => item.body),
+    ['folder private'],
+  )
+})
