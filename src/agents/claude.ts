@@ -59,7 +59,7 @@ export function toolLabel(name: string, input: Fields | undefined) {
 
 // Tool availability is fixed at process startup, including resume. A structured reply
 // is only a proposal. No tool request can widen this set or authorize a Run.
-const isolated = ['--strict-mcp-config', '--disable-slash-commands', '--setting-sources', '']
+export const isolated = ['--strict-mcp-config', '--disable-slash-commands', '--setting-sources', '']
 const workersArgs = [
   '--tools',
   'Read,Grep,Glob',

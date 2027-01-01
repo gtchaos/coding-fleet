@@ -950,12 +950,21 @@ test('Server cutover separates status, renews the same Device and reattaches sur
   r.stub(
     'claude',
     `const args=process.argv,send=x=>console.log(JSON.stringify(x))
+  if(args.includes('auth')){
+    const signedOut=require('node:fs').existsSync('signed-out')
+    send({loggedIn:!signedOut})
+    process.exit(signedOut?1:0)
+  }
   const session_id=args[args.indexOf(args.includes('--resume')?'--resume':'--session-id')+1]
   require('readline').createInterface({input:process.stdin}).on('line',line=>{
    const m=JSON.parse(line)
    if(m.type==='control_request')return send({type:'control_response',response:{subtype:'success'}})
    send({type:'system',subtype:'init',session_id})
    if(line.includes('hold the turn'))return send({type:'stream_event',session_id,event:{type:'content_block_delta',delta:{type:'text_delta',text:'working'}}})
+   if(line.includes('You are Lin.')){
+    const correct=args[args.indexOf('--model')+1]==='sonnet' && line.includes('image/jpeg')
+    return send({type:'result',session_id,result:correct?'Bot received image':'Incorrect Bot target'})
+   }
    send({type:'result',session_id,result:'Hello from a stub'})
   })`,
   )
@@ -1065,6 +1074,57 @@ test('Server cutover separates status, renews the same Device and reattaches sur
   assert.deepEqual(await value(limited, '/descriptor'), descriptor)
   assert.equal((await call(limited, '/terminals')).status, 403)
   assert.deepEqual(await value(limited, '/conversations/agents'), ['claude'])
+  const options = await value(limited, '/conversations/options')
+  assert.deepEqual(options.agents, [{ tool: 'claude', models: ['sonnet', 'opus', 'haiku'], images: true }])
+  const bot = { id: randomUUID(), name: 'Lin', role: 'Check code.', agent: 'claude', model: 'sonnet' }
+  const bots = '/conversations/bots'
+  assert.equal((await call(status, bots, bot)).status, 403)
+  assert.deepEqual(await value(limited, bots, bot), { id: bot.id })
+  assert.deepEqual(await value(limited, bots, bot), { id: bot.id })
+  assert.equal((await call(limited, bots, { ...bot, role: 'Other role' })).status, 409)
+  assert.deepEqual(await value(limited, '/conversations'), [])
+  assert.deepEqual((await value(scoped, '/conversations/inbox')).bots, [])
+  const photo = { name: 'photo.jpg', bytes: '/9j/AQ==' }
+  const opening = {
+    requestId: randomUUID(),
+    bot: bot.id,
+    agent: 'claude',
+    model: 'sonnet',
+    body: 'Check image',
+    attachments: [photo],
+  }
+  assert.equal((await call(scoped, '/conversations', opening)).status, 409)
+  assert.equal((await call(limited, '/conversations', { ...opening, model: 'arbitrary' })).status, 400)
+  assert.equal((await call(limited, '/conversations', { ...opening, model: 'opus' })).status, 409)
+  for (const attachments of [[{ ...photo, bytes: 'YWJj' }], Array(7).fill(photo), [{ ...photo, path: '/tmp/other' }]]) {
+    assert.equal((await call(limited, '/conversations', { ...opening, attachments })).status, 400)
+  }
+  const signedOut = r.cwd + '/signed-out'
+  fs.writeFileSync(signedOut, '')
+  assert.equal((await call(limited, '/conversations', opening)).status, 422)
+  fs.unlinkSync(signedOut)
+  assert.deepEqual(await value(limited, '/conversations'), [])
+  const home = await value(limited, '/conversations', opening)
+  assert.deepEqual(await value(limited, '/conversations', opening), home)
+  assert.equal((await call(limited, '/conversations', { ...opening, requestId: randomUUID() })).status, 409)
+  const inbox = await value(limited, '/conversations/inbox')
+  assert.equal(inbox.bots[0].home, home.conversation)
+  const base = '/conversations/' + home.conversation
+  assert.deepEqual(await value(limited, base + '/attachments/' + home.input + '/1'), {
+    mimeType: 'image/jpeg',
+    data: photo.bytes,
+  })
+  assert.equal(
+    (await call(limited, base + '/messages', { body: 'next', requestId: randomUUID(), model: 'opus' })).status,
+    400,
+  )
+  for (let i = 0; ; i++) {
+    const history = await value(limited, base + '/history')
+    assert.equal(history.agent.model, 'sonnet')
+    if (history.items.at(-1).body === 'Bot received image') break
+    assert.ok(i < 100, JSON.stringify(history))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
   const requestId = randomUUID()
   const receipt = await value(limited, '/conversations', { requestId, agent: 'claude', body: 'Hi' })
   assert.deepEqual(await value(limited, '/conversations/receipts/' + requestId), receipt)

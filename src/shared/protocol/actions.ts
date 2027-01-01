@@ -28,14 +28,15 @@ export const methods = {
 // Device conversation effects are closed over the paired target. A launch
 // cannot carry a second target, a catalog edit or a native policy override.
 export const conversationMethods = {
-  list: { permission: 'read', fields: [] },
-  agents: { permission: 'create', fields: [] },
+  list: { permission: 'read', fields: ['inbox'] },
+  agents: { permission: 'create', fields: ['options'] },
+  createBot: { permission: 'create', fields: ['id', 'name', 'role', 'agent', 'model'] },
   preview: { permission: 'read', fields: ['conversation'] },
   history: { permission: 'read', fields: ['conversation', 'before', 'limit'] },
   attachment: { permission: 'read', fields: ['conversation', 'item', 'marker'] },
   receipt: { permission: 'chat', fields: ['requestId'] },
-  send: { permission: 'chat', fields: ['conversation', 'requestId', 'body'] },
-  create: { permission: 'create', fields: ['requestId', 'body', 'agent'] },
+  send: { permission: 'chat', fields: ['conversation', 'requestId', 'body', 'attachments'] },
+  create: { permission: 'create', fields: ['requestId', 'body', 'agent', 'model', 'attachments', 'bot'] },
   markRead: { permission: 'chat', fields: ['conversation', 'item'] },
   stop: { permission: 'stop', fields: ['conversation', 'attempt'] },
   answer: { permission: 'approval', fields: ['conversation', 'attempt', 'request', 'choice'] },
@@ -61,11 +62,11 @@ export function isAction(value: string): value is Action {
 }
 export const uploadLimit = 8 * 1024 * 1024
 export const uploadCount = 6
-interface Upload {
+export interface Upload {
   name: string
   bytes: string
 }
-function validUploads(files: unknown): files is Upload[] {
+export function validUploads(files: unknown): files is Upload[] {
   if (!Array.isArray(files) || !files.length || files.length > uploadCount) return false
   let size = 0
   for (const file of files) {

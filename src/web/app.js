@@ -94,7 +94,7 @@ function pair(renew = false) {
   replyPreview = undefined
   content.replaceChildren()
   back.hidden = true
-  nav.hidden = true
+  quick.hidden = nav.hidden = true
   search.hidden = true
   filter.value = ''
   filter.hidden = true
@@ -293,6 +293,9 @@ function add(parent, tag, text, cls = '') {
   return el
 }
 const icons = {
+  feed: 'M3 15 6 5h12l3 10v5H3zM3 14h5l2 3h4l2-3h5',
+  bots: 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M9 11v2m6-2v2',
+  refine: 'M3 6h18M6 12h12M10 18h4',
   plus: 'M5 12h14M12 5v14',
   photo:
     'M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM3 17l6-6 4 4 3-3 5 5M16 7a1.5 1.5 0 1 0 0 3 1.5 1.5 0 1 0 0-3',
@@ -365,8 +368,31 @@ function openTool(page, runId = '') {
   history.pushState(fleetTarget.state({ page, child: true, ...(page === 3 ? { codeRun: runId } : {}) }), '')
   go(page)
 }
-Array.from(nav.children).forEach((button, index) => {
-  icon(button, ['runs', 'bell', 'more'][index])
+const quick = document.querySelector('#quick')
+const lookup = document.querySelector('#lookup')
+const startChat = document.querySelector('#start')
+const narrow = document.querySelector('#narrow')
+icon(document.querySelector('#quick label'), 'search')
+icon(narrow, 'refine')
+icon(startChat, 'plus')
+const pages = [0, 1, 2, 7, 8]
+const headings = [
+  fleetLabel('Chats', '对话'),
+  fleetLabel('Activity', '活动'),
+  fleetLabel('More', '更多'),
+  'Code',
+  'Terminal',
+  'Host',
+  '',
+  fleetLabel('Updates', '动态'),
+  'Bots',
+]
+add(nav, 'button', '', 'feed-tab').hidden = true
+add(nav, 'button', '', 'bots-tab').hidden = true
+Array.from(nav.children).forEach((button, slot) => {
+  const index = pages[slot]
+  button.textContent = headings[index]
+  icon(button, ['runs', 'bell', 'more', 'feed', 'bots'][slot])
   button.onclick = () => {
     if (selected && history.state?.run) {
       returnTab = index
@@ -393,8 +419,13 @@ function go(index, id = '') {
   const restoring = selected && !id && tab === index
   if (id && !selected) listOffset = main.scrollTop
   hiddenOffset = undefined
-  if (tab !== index) filter.value = ''
-  if (!id && index < 3) history.replaceState(fleetTarget.state({ page: index }), '')
+  if (tab !== index) {
+    filter.value = lookup.value = ''
+    narrow.dataset.unread = 'false'
+    narrow.setAttribute('aria-pressed', 'false')
+  }
+  quick.hidden = true
+  if (!id && pages.includes(index)) history.replaceState(fleetTarget.state({ page: index }), '')
   tab = index
   selected = id
   replyPreview = undefined
@@ -724,6 +755,11 @@ function refreshApprovals() {
   updateJumps()
 }
 function updateJumps() {
+  if (tab === 6) {
+    latest.hidden = atBottom() || !content.querySelector('article')
+    latest.textContent = '↓ Latest'
+    return
+  }
   if (!selected || !data || !thread?.keys) return
   const pinned = atBottom()
   latest.hidden = pinned || !content.querySelector('article')
@@ -854,12 +890,12 @@ function conversation(run, current) {
     replyStatus.setAttribute('role', 'status')
   }
 }
-function messageRow(label, at, mine = false, tool) {
-  const row = add(content, 'article', '', mine ? 'mine' : 'reply')
+function messageRow(label, at, mine = false, tool, parent = content) {
+  const row = add(parent, 'article', '', mine ? 'mine' : 'reply')
   if (!mine) avatar(row, tool)
   const block = add(row, 'div', '')
   const meta = add(block, 'small', label)
-  add(meta, 'time', stamp(at))
+  if (at) add(meta, 'time', stamp(at))
   return { row, block }
 }
 function atBottom(view = main, height = view.clientHeight) {
@@ -945,14 +981,15 @@ function render({ position } = {}) {
   content.replaceChildren()
   replyView = replyStatus = undefined
   Array.from(nav.children).forEach((button, i) => {
-    button.setAttribute('aria-current', String(i === tab))
+    if (i >= 3) button.hidden = !conversations || (pages[i] === 8 && !data.allow.includes('create'))
+    button.setAttribute('aria-current', String(pages[i] === tab))
   })
-  nav.hidden = tab >= 3
+  nav.hidden = !pages.includes(tab)
   search.hidden = !!selected || tab >= 2 || (!conversations && !runs.length)
   search.setAttribute('aria-label', tab === 1 ? 'Search activity' : 'Search chats')
   filter.placeholder = tab === 1 ? 'Search activity' : 'Search chats'
   if (!search.hidden && filter.value) filter.hidden = false
-  back.hidden = !selected && tab < 3
+  back.hidden = !selected && pages.includes(tab)
   back.setAttribute('aria-label', tab >= 3 ? 'Back' : 'Back to list')
   if (!selected && tab === 3) return fleetWorkbench.projectCode(add(content, 'div', '', 'workbench repository'))
   if (selected) {
@@ -978,7 +1015,17 @@ function render({ position } = {}) {
     compose('create', {}, undefined, add(start, 'div', '', 'first-message'))
     return
   }
-  const heading = add(content, 'h1', ['Chats', 'Activity', 'More', 'Code', 'Terminal', 'Host'][tab])
+  let heading = add(content, 'h1', headings[tab])
+  if (conversations && pages.includes(tab)) {
+    heading.className = 'phone-title'
+    search.hidden = filter.hidden = true
+    if (tab !== 2) {
+      if (tab === 1) fleetInbox.outboxView()
+      void fleetIndex.list(add(content, 'div', '', 'conversation-list'), heading, tab, fleetChats.select)
+      if (tab >= 7 || (!runs.length && !(tab === 0 && managed))) return
+      heading = add(content, 'h2', 'Runs', 'activity-group')
+    }
+  }
   if (tab === 4) return fleetWorkbench.terminalView(add(content, 'div', '', 'workbench'))
   if (tab === 2) {
     const list = add(content, 'section', '', 'list')
@@ -994,18 +1041,15 @@ function render({ position } = {}) {
     if (data.allow.includes('terminal')) tool(4, 'Terminal', 'terminal', 'Open a shell on this host')
     tool(
       5,
-      'Host',
+      fleetLabel('Host', '电脑'),
       'device',
-      data.allow.includes('maintain') ? 'Updates, restart and device access' : 'Connection and device access',
+      data.allow.includes('maintain')
+        ? fleetLabel('Updates, restart and device access', '更新、重启和设备访问')
+        : fleetLabel('Connection and device access', '连接和设备访问'),
     )
     return
   }
-  if (tab === 1) fleetInbox.outboxView()
-  if (tab === 0 && conversations) {
-    void fleetChats.list(add(content, 'div', '', 'conversation-list'), filter.value.trim().toLowerCase())
-    if (!runs.length && !managed) return
-    add(content, 'h2', 'Runs', 'activity-group')
-  }
+  if (tab === 1 && !conversations) fleetInbox.outboxView()
   const canCreate = managed && tab === 0 && data.allow.includes('create')
   const pending = canCreate && sessionStorage.getItem(pendingKey(device, ''))
   const offline = canCreate && [...drafts.values()].some((d) => d.outbox?.body?.agent)
@@ -1088,6 +1132,7 @@ function render({ position } = {}) {
   }
   if (!tab && unavailable) add(content, 'p', unavailable + ' unavailable. Check Fleet on the host.')
   if (!visible.length) {
+    if (conversations) return
     const empty = add(content, 'div', '', 'empty')
     icon(empty, tab ? 'review' : 'runs')
     add(empty, 'strong', query ? 'No matches' : tab ? 'All caught up' : 'No chats yet')
@@ -1847,6 +1892,7 @@ document.addEventListener('visibilitychange', () => {
     extras.close()
     extras.replaceChildren()
     disconnect()
+    quick.hidden = true
     hideDock()
     content.replaceChildren()
     replyPreview = replyView = replyStatus = undefined
@@ -1884,7 +1930,7 @@ function restoreView() {
   if (credential && history.state?.run) go(history.state.page ?? tab, history.state.run)
   else if (credential && history.state?.codeRun !== undefined) go(3)
   else if (credential && history.state?.page !== undefined) go(history.state.page)
-  else if (saved && !tab && (saved.terminal || saved.run || [0, 1, 2, 3, 4, 5].includes(saved.page))) {
+  else if (saved && !tab && (saved.terminal || saved.run || [0, 1, 2, 3, 4, 5, 7, 8].includes(saved.page))) {
     const page = saved.terminal ? 4 : (saved.page ?? 0)
     history.replaceState(
       fleetTarget.state({ page, run: saved.run, codeRun: saved.codeRun, codeMember: saved.codeMember }),
