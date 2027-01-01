@@ -431,19 +431,24 @@ test('dashboard launches a ready worker with its native environment and an atomi
   }
 })
 
-test('first message resolves the workspace again if Git was initialized while the dashboard was open', async (t) => {
+test('a first Run draft stays in the selected folder when Git is initialized in an open dashboard', async (t) => {
   const r = repo(t)
   const { runClient } = await import('../src/runtime/rpc/run.ts')
   const folder = path.join(r.tmp, 'empty')
   fs.mkdirSync(folder)
-  const client = runClient(workspace(folder))
+  const original = workspace(folder)
+  const draft = runClient(original)
+  const agent = { tool: 'codex' as const, vendor: 'openai', provider: 'openai' }
   r.git(folder, 'init', '-q')
-  const dir = await client.create(
-    'Hello',
-    { tool: 'codex', vendor: 'openai', provider: 'openai' },
-    { permissions: 'auto' },
-  )
-  assert.equal(path.dirname(dir), workspace(folder).home)
+  await assert.rejects(draft.create('Hello', agent, { permissions: 'auto' }), /Workspace changed/)
+  const checkout = workspace(folder)
+  assert.equal(fs.existsSync(original.home), false)
+  assert.equal(fs.existsSync(checkout.home), false)
+  assert.equal(fs.existsSync(databaseFile()), false)
+
+  const client = runClient(checkout)
+  const dir = await client.create('Hello', agent, { permissions: 'auto' })
+  assert.equal(path.dirname(dir), checkout.home)
   assert.equal((await client.snapshot(dir)).leader?.goal, 'Hello')
   assert.equal((await client.list()).length, 1)
 })

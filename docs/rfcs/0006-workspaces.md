@@ -101,7 +101,7 @@ Generate opaque IDs for workspaces and Runs. Derive the root ID from its physica
 | A shell changes its working directory | Keep its original root, terminal ID, Daemon epoch and child. |
 | A directory is unavailable | Show saved history locally. Disable execution there. A failed permission or I/O check proves no deletion. Keep the [Daemon's separate grace period](../../src/runtime/terminal/daemon/lifetime.ts) for ordinary shells. |
 | A different directory replaces a saved path | Keep the original record offline. Create a distinct workspace for the new directory. No inherited history, grants, queued input or session. |
-| Git is initialized in a folder | Retain the folder's history under its original root. Register the new Git source on first Git work. Show both contexts distinctly. A folder chat gains no Git authority. Let the local owner list and stop surviving folder shells by their original terminal IDs and epochs. A new grant cannot take them over. |
+| Git is initialized in a folder | Retain the folder's history under its original root. Register the new Git source on first Git work. Show both contexts distinctly. A folder chat gains no Git authority. If the folder becomes a Git checkout before a first send, require reopening Fleet to select the new target. Let the local owner list and stop surviving folder shells by their original terminal IDs and epochs. A new grant cannot take them over. |
 | A directory is copied or moved across filesystems | Start a new workspace. Keep the previous history locally accessible. |
 
 A changed canonical path requires a new root. Leave the previous history accessible locally. Identity-preserving relocation is deferred to §8.
