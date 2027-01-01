@@ -1,3 +1,4 @@
+import { binding, boundId } from '../../../store/db/runs/binding.ts'
 import { ensureWake } from '../../jobs/wake.ts'
 import { remoteAction, type RemoteMethod } from '../../../shared/protocol/actions.ts'
 import { withWriteSlot } from '../../../store/lock.ts'
@@ -25,6 +26,27 @@ export async function dispatch(
   signal: AbortSignal,
   shutdown: AbortSignal,
   emit: (line: string) => void | Promise<void> = () => {},
+): Promise<RuntimeResult> {
+  if ('workspace' in req && req.role && req.turn) need(req.runId, 'Stale sender or inbox. Missing Run ID')
+  if ('workspace' in req && req.role && req.runId) {
+    need(
+      req.method === 'inspect' || req.method === 'dispatch' || isMailbox(req) || req.method === 'answer',
+      'Invalid participant operation',
+    )
+    const { participantRun } = await import('../../orchestration/participant.ts')
+    const target = participantRun(req.runId, req.role, req.turn, req.workspace, req.run)
+    return binding.run({ dir: target.dir, id: req.runId }, () =>
+      dispatchResolved({ ...req, workspace: target.workspace, run: target.name }, signal, shutdown, emit),
+    )
+  }
+  return dispatchResolved(req, signal, shutdown, emit)
+}
+
+async function dispatchResolved(
+  req: RpcRequest,
+  signal: AbortSignal,
+  shutdown: AbortSignal,
+  emit: (line: string) => void | Promise<void>,
 ): Promise<RuntimeResult> {
   const wakeEnv = 'wakeEnv' in req ? req.wakeEnv : undefined
   if ('wakeEnv' in req) delete req.wakeEnv
@@ -108,7 +130,14 @@ async function route(
     shutdown.throwIfAborted()
     return { value: await storage(workspace, req.args, signal) }
   }
-  if (method === 'access' || method === 'catalog' || method === 'create' || method === 'list' || method === 'usage') {
+  if (
+    method === 'access' ||
+    method === 'catalog' ||
+    method === 'navigation' ||
+    method === 'create' ||
+    method === 'list' ||
+    method === 'usage'
+  ) {
     const { workspaceRequest } = await import('./runs/dashboard.ts')
     shutdown.throwIfAborted()
     return workspaceRequest(req, signal)
@@ -122,6 +151,7 @@ async function route(
   const selected = run ?? list[0]
   need(list.includes(selected), 'Unknown fleet')
   const dir = runDir(selected)
+  if (role) need(boundId(dir) === req.runId, 'Wrong Run')
   if (method === 'answer') {
     const { waitForAnswer } = await import('./messaging/mailbox.ts')
     shutdown.throwIfAborted()

@@ -7,7 +7,18 @@ import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as wait } from 'node:timers/promises'
-import { readManaged, repo, testFolder, sid, cli, typesKeys, openTerminal, openScreen, until } from './helpers.ts'
+import {
+  codexPolicy,
+  readManaged,
+  repo,
+  testFolder,
+  sid,
+  cli,
+  typesKeys,
+  openTerminal,
+  openScreen,
+  until,
+} from './helpers.ts'
 import { conversationHost } from '../src/runtime/conversations/conversation.ts'
 import { claimSession } from '../src/runtime/agent-session/session.ts'
 import { workspace } from '../src/store/workspace.ts'
@@ -17,7 +28,7 @@ import { observe, route } from '../src/agents/agents.ts'
 import { leaderPrompt, chatSendLeader, leaderBlockReason, send, wake } from '../src/runtime/orchestration/leader.ts'
 import { connectLeader } from '../src/runtime/orchestration/leader-host.ts'
 import { control } from '../src/runtime/orchestration/workers.ts'
-import { managedLeader, edit, read } from '../src/store/store.ts'
+import { managedLeader, edit, read, selectRuns } from '../src/store/store.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { databaseFile, transaction, query } from '../src/store/db/orchestration-connection.ts'
 import { updateActivity } from '../src/store/db/runs/activity.ts'
@@ -47,9 +58,9 @@ test('codex app-server live session stays warm across two turns and streams toke
       if(msg.method==='thread/resume') {
         base=1000
         send({method:'thread/tokenUsage/updated',params:{turnId:'before-resume',tokenUsage:{total:{totalTokens:base}}}})
-        return send({id:msg.id,result:{thread:{id:msg.params.threadId}}})
+        return send({id:msg.id,result:{${codexPolicy()},thread:{id:msg.params.threadId}}})
       }
-      if(msg.method==='thread/start') return send({id:msg.id,result:{thread:{id:${JSON.stringify(sid)}}}})
+      if(msg.method==='thread/start') return send({id:msg.id,result:{${codexPolicy()},thread:{id:${JSON.stringify(sid)}}}})
       if(msg.method==='turn/start'){
         const id='turn-'+(++turn), text=msg.params.input[0].text
         send({id:msg.id,result:{turn:{id,status:'inProgress'}}})
@@ -211,6 +222,56 @@ test('claude stream-json live session stays warm across two turns and streams pa
   assert.equal(fs.readFileSync(starts, 'utf8').trim().split('\n').length, 1)
 })
 
+test('Antigravity binds the exact CLI model and requires confirmation of the selected session mode', async (t) => {
+  const r = repo(t)
+  r.stub(
+    'agy',
+    `
+ let selected=false
+ const config=currentValue=>[
+  {id:'model',currentValue:'gemini-test',options:[{value:'gemini-test'}]},
+  {id:'mode',currentValue,options:['default','plan','accept-edits','auto'].map(value=>({value}))},
+ ]
+ require('readline').createInterface({input:process.stdin}).on('line',line=>{
+  const {id,method,params}=JSON.parse(line)
+  const reply=result=>console.log(JSON.stringify({jsonrpc:'2.0',id,result}))
+  if(method==='initialize')return reply({protocolVersion:1,agentCapabilities:{sessionCapabilities:{resume:{}}}})
+  if(method==='session/new'||method==='session/resume')return reply({sessionId:'demo',configOptions:config('other'),
+    models:{availableModels:[{modelId:'gemini-test-high'}]}})
+  if(method==='session/set_model'){
+    selected=params.modelId==='gemini-test-high'
+    return reply({})
+  }
+  if(method==='session/set_config_option'){
+   const ok=selected && params.configId==='mode' && process.env.EXPECT===params.value
+   return reply({configOptions:config(ok?params.value:'other')})
+  }
+ })`,
+  )
+  const previous = process.env.PATH
+  process.env.PATH = r.env.PATH
+  t.after(() => {
+    process.env.PATH = previous
+  })
+  const open = (deviceMode: 'plan' | 'ask' | 'auto' | 'edit', expected: string, old?: string) =>
+    openLiveSession(
+      { ...route({ tool: 'agy', model: 'gemini-test-high' }), deviceMode },
+      r.cwd,
+      { ...r.env, EXPECT: expected },
+      { token: 'test', auto: deviceMode === 'auto', old },
+    )
+  for (const [mode, expected] of [
+    ['ask', 'default'],
+    ['plan', 'plan'],
+    ['edit', 'accept-edits'],
+    ['auto', 'auto'],
+  ] as const) {
+    const session = await open(mode, expected, mode === 'edit' ? 'demo' : undefined)
+    session.close()
+  }
+  await assert.rejects(open('ask', 'auto'), /Unconfirmed ACP mode/)
+})
+
 test('live ACP sends image blocks only when the agent advertises image prompts', async (t) => {
   const r = repo(t),
     image = path.join(r.tmp, 'image.png')
@@ -275,7 +336,7 @@ test('observe keeps live session evidence confirmed and human chat seamlessly un
   `,
   )
   r.call('run', 'start goal', '--agent', 'codex', '-f', 'demo')
-  const dir = path.join(r.cwd, '.git/fleet-node/demo')
+  const dir = r.runDir()
 
   const initial = read(dir)
   assert.match(leaderPrompt(initial, [initial.mail[0]], ''), /"action":"ack"/)
@@ -401,7 +462,7 @@ test('fleet --resume opens a user-stopped leader directly in editable chat and c
       rl.createInterface({input:process.stdin}).on('line',line=>{
         const msg=JSON.parse(line)
         if(msg.method==='initialize') return send({id:msg.id,result:{userAgent:'codex-test'}})
-        if(msg.method==='thread/resume' || msg.method==='thread/start') return send({id:msg.id,result:{thread:{id:${JSON.stringify(sid)}}}})
+        if(msg.method==='thread/resume' || msg.method==='thread/start') return send({id:msg.id,result:{${codexPolicy()},thread:{id:${JSON.stringify(sid)}}}})
         if(msg.method==='turn/start'){
           const id='t1', text=msg.params.input[0].text
           send({id:msg.id,result:{turn:{id,status:'inProgress'}}})
@@ -417,7 +478,7 @@ test('fleet --resume opens a user-stopped leader directly in editable chat and c
   `,
   )
   r.call('run', 'first step', '--agent', 'codex', '-f', 'demo')
-  const dir = path.join(r.cwd, '.git/fleet-node/demo')
+  const dir = r.runDir()
   edit(dir, (s) => {
     assert.ok(s.leader)
     s.leader.state = 'blocked'
@@ -483,7 +544,7 @@ const slowCodex = (
     }
     if(msg.method==='thread/start'||msg.method==='thread/resume') {
       if(${resumeOnly} && (msg.method!=='thread/resume'||msg.params.threadId!==${JSON.stringify(sid)})) process.exit(7)
-      return send({id:msg.id,result:{thread:{id:${JSON.stringify(session)}}}})
+      return send({id:msg.id,result:{${codexPolicy()},thread:{id:${JSON.stringify(session)}}}})
     }
     if(msg.method==='turn/interrupt') return send({method:'turn/completed',params:{turn:{id:msg.params.turnId,status:'interrupted'}}})
     if(msg.method!=='turn/start') return
@@ -1203,7 +1264,7 @@ test('closing the dashboard leaves the leader working through its turn and the m
   assert.equal(await first.exited, 0)
   assert.match(first.raw(), /The leader keeps working/)
   const name = r.call('list')[0].run,
-    dir = path.join(r.cwd, '.git/fleet-node', name)
+    dir = r.runDir(name)
   const { owner, pid, id } = readManaged(dir).leader.attempts[0]
   assert.ok(owner && pid)
   assert.equal(readManaged(dir).leader.state, 'running')
@@ -1308,7 +1369,7 @@ test('fleet stop leader ends a turn with no dashboard open and the leader stays 
   await s.see('working on it')
   s.type('\x04')
   await s.exited
-  const dir = path.join(r.cwd, '.git/fleet-node', r.call('list')[0].run)
+  const dir = r.runDir(r.call('list')[0].run)
   const { owner } = readManaged(dir).leader.attempts[0]
   assert.ok(owner)
   r.call('stop', 'leader')
@@ -1345,7 +1406,7 @@ test('Esc and Ctrl+C interrupt the leader and leave the chat ready for the next 
   await s.see('esc to interrupt')
   s.type('!sleep 15\r')
   await s.see('Local · Running')
-  const dir = path.join(r.cwd, '.git/fleet-node', r.call('list')[0].run)
+  const dir = r.runDir(r.call('list')[0].run)
   s.type('\x1b')
   // The conversation stays on screen with its editor. Nothing asks the person to act.
   const stopped = await s.see('Interrupted · send a message to continue')
@@ -1396,7 +1457,7 @@ test('attach observes the current turn and leaves its only writer running', {
   await s.see('Ask a question')
   s.type('@leader build it\r')
   await s.see('working on it')
-  const dir = path.join(r.cwd, '.git/fleet-node', r.call('list')[0].run)
+  const dir = r.runDir(r.call('list')[0].run)
   const { owner, pid } = readManaged(dir).leader.attempts[0]
   assert.ok(owner && pid)
   s.type('/attach\r')
@@ -1455,7 +1516,7 @@ test('a live turn asks before it acts, on a clock that stops while a person deci
     require('readline').createInterface({input:process.stdin}).on('line',line=>{
       const msg=JSON.parse(line)
       if(msg.method==='initialize') return send({id:msg.id,result:{}})
-      if(msg.method==='thread/start') return send({id:msg.id,result:{thread:{id:${JSON.stringify(sid)}}}})
+      if(msg.method==='thread/start') return send({id:msg.id,result:{${codexPolicy()},thread:{id:${JSON.stringify(sid)}}}})
       if(msg.method==='turn/start') {
         send({id:msg.id,result:{turn:{id:'t1'}}})
         send({method:'turn/started',params:{turn:{id:'t1'}}})
@@ -1605,7 +1666,7 @@ test('a live turn that runs out of time is over before the session takes another
     require('readline').createInterface({input:process.stdin}).on('line',line=>{
       const msg=JSON.parse(line)
       if(msg.method==='initialize') return send({id:msg.id,result:{}})
-      if(msg.method==='thread/start') return send({id:msg.id,result:{thread:{id:${JSON.stringify(sid)}}}})
+      if(msg.method==='thread/start') return send({id:msg.id,result:{${codexPolicy()},thread:{id:${JSON.stringify(sid)}}}})
       if(msg.method==='turn/start') {
         send({id:msg.id,result:{turn:{id:'t'+(++turn)}}})
         send({method:'turn/started',params:{turn:{id:'t'+turn}}})
@@ -1661,7 +1722,7 @@ function permissionRun(t: import('node:test').TestContext) {
     require('readline').createInterface({input:process.stdin}).on('line',line=>{
       const msg=JSON.parse(line)
       if(msg.method==='initialize') return send({id:msg.id,result:{}})
-      if(msg.method==='thread/resume') return send({id:msg.id,result:{thread:{id:${JSON.stringify(sid)}}}})
+      if(msg.method==='thread/resume') return send({id:msg.id,result:{${codexPolicy()},thread:{id:${JSON.stringify(sid)}}}})
       if(msg.method==='turn/start') {
         send({id:msg.id,result:{turn:{id:'t'+(++turn)}}})
         send({method:'turn/started',params:{turn:{id:'t'+turn}}})
@@ -1682,7 +1743,7 @@ test('a delayed Command Center stop cannot interrupt the next leader permission 
   timeout: 30000,
 }, async (t) => {
   const r = permissionRun(t)
-  const dir = path.join(r.cwd, '.git/fleet-node/demo')
+  const dir = r.runDir()
   const s = openScreen('node "' + cli + '" --resume demo', 120, 24, {
     cwd: r.cwd,
     env: { ...r.env, TERM: 'xterm' },
@@ -1718,7 +1779,7 @@ test('a delayed Command Center stop cannot interrupt the next leader permission 
 
 test('under --permissions ask a live leader waits for the decision a person records', { timeout: 60000 }, async (t) => {
   const r = permissionRun(t)
-  const dir = path.join(r.cwd, '.git/fleet-node/demo')
+  const dir = r.runDir()
   const host = fileURLToPath(new URL('../src/runtime/orchestration/leader-host.ts', import.meta.url))
   // With no dashboard attached the host finishes what is waiting and exits.
   for (const [choice, decision] of [
@@ -1771,7 +1832,7 @@ test('a session is handed over only while its leader is idle, and the answer nev
   )
   r.call('run', 'start goal', '--agent', 'codex', '-f', 'demo')
   r.stub('codex', slowCodex(path.join(r.tmp, 'starts'), go))
-  const dir = path.join(r.cwd, '.git/fleet-node/demo'),
+  const dir = r.runDir(),
     { PATH, HOME } = process.env
   Object.assign(process.env, { PATH: r.env.PATH, HOME: r.env.HOME })
   t.after(() => Object.assign(process.env, { PATH, HOME }))
@@ -1839,17 +1900,15 @@ for (const mode of ['Run', 'Conversation'])
       assert.equal(messages[0].body, 'start earlier work')
       assert.equal(messages[1].from, 'agent')
     } else {
-      const home = path.join(r.cwd, '.git/fleet-node')
+      const ws = workspace(r.cwd)
       await until(
         () => {
-          const name = fs.readdirSync(home).find((f) => /^run-[a-f0-9]{8}$/.test(f))
+          const runs = selectRuns(ws)
+          const name = runs.list.find((name) => name !== 'demo')
           if (!name) return false
-          try {
-            const run = readManaged(path.join(home, name)).leader
-            return run.attempts.length === 1 && run.state === 'idle'
-          } catch {
-            return false
-          }
+          const leader = readManaged(runs.runDir(name)).leader
+          assert.equal(leader.goal, 'start earlier work')
+          return leader.attempts.length === 1 && leader.state === 'idle'
         },
         'background turn',
         Boolean,

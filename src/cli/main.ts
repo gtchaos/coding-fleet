@@ -1,4 +1,6 @@
+import { upgradeLines } from '../tui/workspace-upgrade.ts'
 import {
+  managedRunId,
   attach,
   callHost,
   inspector,
@@ -183,6 +185,8 @@ export async function runCommand(parsed: Command, tty: boolean) {
         'Unknown = no confirmed login status. Quota is not checked.',
         'Supported = a real session recalled an earlier turn. Preview = the real CLI answered the opening',
         'exchange and no model was called. Experimental = stand-in tests only.',
+        '',
+        ...upgradeLines(d.workspaceUpgrade),
       ].join('\n'),
     )
   }
@@ -364,6 +368,7 @@ export async function runCommand(parsed: Command, tty: boolean) {
       const { workspace } = await import('../store/workspace.ts')
       const { task, pid, id } = await startWorker({
         dir,
+        runId: managedRunId(),
         name,
         workspace: workspace(repo),
         role: process.env.FLEET_ROLE,
@@ -404,6 +409,7 @@ export async function runCommand(parsed: Command, tty: boolean) {
             role: process.env.FLEET_ROLE,
             turn: process.env.FLEET_TURN,
             run: process.env.FLEET_RUN,
+            runId: managedRunId(),
             dir,
             pid: process.pid,
             name,

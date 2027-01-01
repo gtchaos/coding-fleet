@@ -143,6 +143,12 @@ test('terminal receipts, attachments and parser failures stay bounded and isolat
   const created = call({ op: 'create', requestId })
   assert.equal(created.status, 'ready')
   const target = { daemonEpoch: epoch, terminalId: created.terminalId }
+  const device = { id: randomUUID(), revision: 1 }
+  assert.throws(() => state.execute({ owner: 'owner', device, call: { op: 'list' } }), /Missing terminal root/)
+  assert.deepEqual(state.execute({ owner: 'owner', device, rootId: 'new', call: { op: 'list' } }), {
+    status: 'list',
+    items: [],
+  })
   const view = call({ ...target, op: 'attach' })
   assert.equal(view.status, 'attached')
   const stale = { ...target, controllerId: view.controllerId, generation: view.generation }
@@ -158,8 +164,7 @@ test('terminal receipts, attachments and parser failures stay bounded and isolat
   children[0].queue.push({ buffer: Buffer.alloc(65536) })
   assert.equal(call({ ...current, op: 'input', sequence: 0, input: 'x' }).status, 'refused')
   assert.deepEqual(children[0].keys, ['abc'])
-  const device = { id: randomUUID(), revision: 1 }
-  const phone = (call: TerminalCall) => state.execute({ owner: 'owner', call, launch, device })
+  const phone = (call: TerminalCall) => state.execute({ owner: 'owner', call, launch, device, rootId: 'new' })
   const remote = phone({ op: 'create', requestId })
   assert.equal(remote.status, 'ready')
   const attach = { op: 'attach' as const, daemonEpoch: epoch, terminalId: remote.terminalId }
@@ -181,7 +186,13 @@ test('terminal receipts, attachments and parser failures stay bounded and isolat
   // With no more admitted remote requests, the lease lapses even while Runtime is down.
   at += leaseMs
   assert.equal(call(attach).status, 'attached')
-  const late = state.execute({ owner: 'owner', call: attach, device, releaseGeneration: mobile.generation })
+  const late = state.execute({
+    owner: 'owner',
+    call: attach,
+    device,
+    rootId: 'new',
+    releaseGeneration: mobile.generation,
+  })
   assert.equal(late.status, 'busy')
   assert.throws(
     () =>
@@ -358,12 +369,79 @@ test('an incompatible endpoint cannot receive a launch or trigger a replacement'
   }
 })
 
+test('a surviving protocol 4 Daemon without root evidence receives no Device operations', async (t) => {
+  const { dir, call } = setup(t)
+  const { acquire } = await import('../src/store/lock.ts')
+  const { createServer } = await import('node:net')
+  const { callDaemon } = await import('../src/runtime/terminal/client.ts')
+  const release = acquire(dir, 'owner')!
+  const owner = discover(dir)!
+  const operations: string[] = []
+  const server = createServer((peer) => {
+    peer.once('data', (chunk) => {
+      const { request } = JSON.parse(chunk.toString())
+      operations.push(request.inventory ? 'inventory' : request.call.op)
+      const reply = request.inventory ? { status: 'inventory', active: 1 } : { status: 'list', items: [] }
+      peer.end(JSON.stringify({ ...owner, version: 4, reply }) + '\n')
+    })
+  })
+  try {
+    server.listen(owner.socket)
+    await once(server, 'listening')
+    fs.chmodSync(owner.socket, 0o600)
+    await assert.rejects(
+      callDaemon({
+        owner: 'owner',
+        rootId: 'new',
+        device: { id: randomUUID(), revision: 1 },
+        call: { op: 'stop', daemonEpoch: owner.epoch, terminalId: randomUUID() },
+      }),
+      /cannot verify the paired root/,
+    )
+    assert.deepEqual(await call({ op: 'list' }), { status: 'list', items: [] })
+    assert.deepEqual(operations, ['inventory', 'list'])
+    assert.deepEqual(discover(dir), owner)
+  } finally {
+    server.close()
+    release()
+  }
+})
+
+test('a new Git Device cannot take over a surviving folder shell after git init', async (t) => {
+  const { cwd, env, git } = testFolder(t)
+  const { scope } = await import('../src/devices/scope.ts')
+  const { deviceRegistry } = await import('../src/devices/registry.ts')
+  const { workspace } = await import('../src/store/workspace.ts')
+  const local = (call: TerminalCall) => terminal(cwd, call, { ...env, SHELL: '/bin/sh' })
+  const shell = await local({ op: 'create', requestId: randomUUID() })
+  assert.equal(shell.status, 'ready')
+  const handle = { terminalId: shell.terminalId, daemonEpoch: shell.daemonEpoch }
+  try {
+    git(cwd, 'init', '-q')
+    const ws = workspace(cwd)
+    const store = deviceRegistry(ws)
+    const origin = 'https://example.test'
+    const target = { origin, page: origin, host: store.initialize(), workspace: scope(ws, origin) }
+    const { grant } = store.issue(target, ['terminal'])
+    const device = (call: TerminalCall) => terminal(cwd, call, env, grant)
+    assert.deepEqual(await device({ op: 'list' }), { status: 'list', items: [] })
+    await assert.rejects(device({ op: 'attach', ...handle }), /unavailable/)
+    await assert.rejects(device({ op: 'stop', ...handle }), /unavailable/)
+    const list = await local({ op: 'list' })
+    assert.equal(list.status, 'list')
+    assert.deepEqual(list.items, [{ ...handle, pid: shell.pid, state: 'running' }])
+  } finally {
+    await local({ op: 'stop', ...handle })
+  }
+})
+
 test('Workspace shells survive revocation and transfer their exact writer to another Device or the local TUI', async (t) => {
   const { tmp, cwd, env } = testFolder(t)
   const { scope } = await import('../src/devices/scope.ts')
   const { deviceRegistry } = await import('../src/devices/registry.ts')
   const { workspace } = await import('../src/store/workspace.ts')
-  const repo = deviceRegistry()
+  const ws = workspace(cwd)
+  const repo = deviceRegistry(ws)
   const origin = 'https://example.test'
   const target = { origin, page: origin, host: repo.initialize(), workspace: scope(workspace(cwd), origin) }
   const first = repo.issue(target, ['terminal'])
@@ -421,7 +499,7 @@ test('Workspace shells survive revocation and transfer their exact writer to ano
     const current = path.join(tmp, '.coding-fleet', 'fleet-devices.json')
     const file = path.join(tmp, '.coding-fleet', 'remote', 'grants.json')
     fs.renameSync(current, file)
-    assert.equal(registry(target.workspace, origin).identify(rotated.token), first.grant.id)
+    assert.equal(registry(ws, origin).identify(rotated.token), first.grant.id)
     assert.ok(!fs.existsSync(current))
     fs.renameSync(file, file + '.missing')
     try {

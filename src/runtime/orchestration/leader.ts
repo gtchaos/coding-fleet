@@ -51,10 +51,11 @@ import {
   recordLeaderAction,
   managedLeader,
 } from '../../store/store.ts'
-import { workspace, workspaceHead, requireProject } from '../../store/workspace.ts'
+import { workspace, workspaceHead, requireProject, checkoutIdentity } from '../../store/workspace.ts'
 import { conversations, type WorkOrigin, type FollowUp } from '../../store/db/conversations.ts'
 import { binding } from '../../store/db/runs/binding.ts'
-import { runId } from '../../store/db/runs/run-store.ts'
+import { generateId } from '../../store/db/generated-id.ts'
+import { checkNewRunName, runDirectory, runId } from '../../store/db/runs/run-store.ts'
 import { progress } from '../../store/view.ts'
 import { turnLimit, idleTurns, asked, mayTurn, outagePause, quiet, repairsLeft } from '../../store/rules.ts'
 import { adapters } from '../../agents/adapters.ts'
@@ -260,10 +261,10 @@ export async function start(
   ])
   fs.mkdirSync(home, { recursive: true, mode: 0o700 })
   function lookup() {
-    const name = lookupLaunch(home, a.key)
-    if (!name) return
-    const dir = path.join(home, id(name))
-    const prior = optionalRun(dir)?.startRequest
+    const receipt = lookupLaunch({ home, root }, a.key)
+    if (!receipt) return
+    const { dir } = receipt
+    const prior = binding.run(receipt, () => optionalRun(dir)?.startRequest)
     need(prior && prior.key === a.key, 'Launch receipt unavailable. Inspect the original run before retrying')
     need(prior.request === request, 'Start key already used for a different request')
     return { dir, duplicate: true }
@@ -325,9 +326,10 @@ export async function createRun(
   const ws = location(repo, name)
   need(!expectedHome || ws.home === expectedHome, 'Workspace changed. Reopen Fleet before sending.')
   if (a.publish) requireProject(ws)
-  const { root, dir, home } = ws
-  need(!dir || path.dirname(dir) === home, 'Run already exists in folder history. Choose a new name.')
-  need(dir, 'Missing fleet directory')
+  const { root, home } = ws
+  need(!ws.dir || path.dirname(ws.dir) === home, 'Run already exists in folder history. Choose a new name.')
+  need(!ws.dir, 'Run already exists. Choose a new name.')
+  const expectedOrigin = checkNewRunName(ws, name, a.expectedOrigin)
   const vendors = vendorList(a.vendors)
   need(!vendors.length || vendors.includes(agent.vendor), 'Leader outside authorized vendors')
   const leader: Leader = { id: 'leader', agent, goal, attempts: [], state: 'queued', timeout: a.timeout }
@@ -368,15 +370,18 @@ export async function createRun(
     origin?.automation ? { automation: origin.automation.id } : {},
     !!a.multiline,
   )
+  const run = generateId('run')
+  const dir = path.join(home, run)
   fs.mkdirSync(home, { recursive: true, mode: 0o700 })
-  if (a.members === undefined) save(dir, state, first, images)
+  const launch = { run, first, attachments: images, expectedOrigin }
+  if (a.members === undefined) save(dir, state, launch)
   else {
     need(!ws.repository && !a.publish, 'Open a non-Git parent folder to start a multi-repo task')
     const {
       root: taskDir,
       task,
       discard,
-    } = await createTask(root, a.members, name, authorize).catch((error) => {
+    } = await createTask(root, a.members, run, authorize).catch((error) => {
       if (expectedHome && startRequest) throw Error('Project unavailable')
       throw error
     })
@@ -384,7 +389,7 @@ export async function createRun(
       authorize()
       // A launcher predating projects may share the profile with a managed
       // build. Its native session must also open in the isolated task.
-      save(dir, { ...state, root: taskDir, project: task }, first, images)
+      save(dir, { ...state, root: taskDir, project: task }, launch)
     } catch (error) {
       await discard()
       throw error
@@ -535,8 +540,8 @@ export function followWork(
   need(transferId === null || text(transferId), 'Missing leader target')
   validateKey(request)
   const ws = workspace(repo)
-  const { name, target } = conversations(ws, owner).follow(conversation, run, request, remote)
-  const dir = path.join(ws.home, id(name))
+  const { target } = conversations(ws, owner).follow(conversation, run, request, remote)
+  const dir = runDirectory(ws, run)
   const key =
     'follow:' +
     createHash('sha256')
@@ -761,7 +766,7 @@ export function leaderPrompt(s: Run, batch: Message[], rules: string, briefed = 
             s.name +
             ', base ' +
             s.base +
-            ' and a dedicated branch. Choose small, standard or complex. Complex requires a design and audit --design before dispatch.'
+            '. Omit branch for a dedicated integration branch unless the user specified one. Choose small, standard or complex. Complex requires a design and audit --design before dispatch.'
         : '',
       'Run dispatch TASK for ready CLI work. Forward fleet brief TASK or fleet brief review for native work and verify receipts. Wait for finish TASK, then audit and gate. An audit or verification reports back like a worker: end the turn after its receipt.',
       'Run Fleet commands separately. Never poll, self-approve, merge, or bypass Fleet via Git or gh.',
@@ -1020,7 +1025,7 @@ export async function wake(dir: string, resume?: Fields, transfer = false) {
   const rules = instructions('Leader')
   for (;;) {
     let rest = 0
-    const turn = claiming(dir, (s, claim) => {
+    const turn = claiming(dir, (s, claim, run) => {
       const c = managedLeader(s)
       if (attached(c)) {
         need(!resume, 'Session already attached')
@@ -1117,6 +1122,7 @@ export async function wake(dir: string, resume?: Fields, transfer = false) {
               ? last
               : latestIdentifiedAttempt(c)
         const attempt: Launched = {
+          worktreeIdentity: s.base ? checkoutIdentity(cwd) : undefined,
           ...invocation(replacement ?? c.agent, prior, false, s.permissions !== 'ask', s.base === ''),
           id: randomUUID(),
           owner: process.pid,
@@ -1169,7 +1175,7 @@ export async function wake(dir: string, resume?: Fields, transfer = false) {
               ),
             )
         }
-        return { attempt, c, s, cwd, writer, input: beginLeaderTurn(s, attempt, batch, rules) }
+        return { attempt, c, s, cwd, writer, run, input: beginLeaderTurn(s, attempt, batch, rules) }
       } catch (e) {
         // No turn starts, so nothing holds the session.
         writer?.release()
@@ -1208,7 +1214,7 @@ export async function wake(dir: string, resume?: Fields, transfer = false) {
               Object.assign(active, { pid, guard })
             })
           },
-          { ...cleanEnv(), FLEET_ROLE: 'leader', FLEET_TURN: attempt.id, FLEET_RUN: s.name },
+          { ...cleanEnv(), FLEET_ROLE: 'leader', FLEET_TURN: attempt.id, FLEET_RUN: turn.run },
           attempt.acp,
           (request, signal, pause) => permission(dir, 'leader', attempt.id, request, signal, pause),
         ),

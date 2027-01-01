@@ -1,3 +1,4 @@
+import { generateId } from '../src/store/db/generated-id.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -27,7 +28,7 @@ import {
 } from '../src/runtime/orchestration/protocol.ts'
 
 function create(home: string, name = 'demo') {
-  const dir = path.join(home, name)
+  const dir = path.join(home, generateId('run'))
   fs.mkdirSync(home, { recursive: true })
   const tasks = ['api', 'web'].map((id) => ({
     ...task(id),
@@ -43,7 +44,7 @@ function create(home: string, name = 'demo') {
 }
 
 test('one profile shares global IDs across projects, including same-named tasks and caller keys', (t) => {
-  const { tmp } = repo(t)
+  const tmp = fs.realpathSync(repo(t).tmp)
   assert.equal(
     query(() => true),
     undefined,
@@ -51,7 +52,7 @@ test('one profile shares global IDs across projects, including same-named tasks 
   assert.ok(!fs.existsSync(databaseFile()))
   const dirs = ['a', 'b'].map((project) => create(path.join(tmp, project)))
   for (const dir of dirs) {
-    assert.equal(lookupLaunch(path.dirname(dir), 'launch'), 'demo')
+    assert.equal(lookupLaunch({ home: path.dirname(dir), root: path.dirname(dir) }, 'launch')?.name, 'demo')
     assert.deepEqual(read(dir).tasks[1].after, ['api'])
     edit(dir, (s) => post(s, 'user', 'api', dir, undefined, 'message', { key: 'build' }))
     assert.equal(read(dir).mail[0].body, dir)
@@ -78,7 +79,7 @@ test('one profile shares global IDs across projects, including same-named tasks 
 })
 
 test('failed claims roll back tasks, mail and receipts together and never notify', (t) => {
-  const dir = create(repo(t).tmp)
+  const dir = create(fs.realpathSync(repo(t).tmp))
   const first = loadRun(dir)
   let notices = 0
   const stop = onChange(() => notices++)
@@ -122,7 +123,7 @@ test('failed claims roll back tasks, mail and receipts together and never notify
 })
 
 test('leader edits write only changed attempts and roll back with the Run', async (t) => {
-  const dir = create(repo(t).tmp)
+  const dir = create(fs.realpathSync(repo(t).tmp))
   const attempts = Array.from({ length: 12 }, (_, i) => ({ id: 'turn-' + i, answer: '蓝'.repeat(4000) + i }))
   edit(dir, (s) => {
     s.leader = { id: 'leader', agent: s.tasks[0].agent, goal: 'Coordinate', state: 'idle', attempts }
@@ -170,7 +171,7 @@ test('leader edits write only changed attempts and roll back with the Run', asyn
 })
 
 test('reassignment fences the former consumer and repeated ACK preserves its original receipt', (t) => {
-  const dir = create(repo(t).tmp)
+  const dir = create(fs.realpathSync(repo(t).tmp))
   edit(dir, (s) => {
     const message = post(s, 'user', 'api', 'review', 'old', 'message', { key: 'instruction', required: true })
     reserve([message], 'old')
@@ -230,7 +231,7 @@ test('reassignment fences the former consumer and repeated ACK preserves its ori
 })
 
 test('nested lifecycle failures only roll back to their savepoint', (t) => {
-  const dir = create(repo(t).tmp)
+  const dir = create(fs.realpathSync(repo(t).tmp))
   transaction((db) => {
     db.exec('UPDATE runs SET revision=2')
     assert.throws(
@@ -291,37 +292,57 @@ test('profile settings ignore JSON and keep simultaneous chat and notification c
 })
 
 test('simultaneous first writers publish one complete schema and preserve every Run', async (t) => {
-  const { tmp } = repo(t)
+  const tmp = fs.realpathSync(repo(t).tmp)
   const { execFile } = await import('node:child_process')
   const { promisify } = await import('node:util')
   const store = new URL('../src/store/store.ts', import.meta.url)
   const names = ['one', 'two', 'three', 'four']
+  const dirs = names.map(() => path.join(tmp, generateId('run')))
   await Promise.all(
-    names.map((name) => {
-      const dir = path.join(tmp, name)
+    names.map((name, index) => {
+      const dir = dirs[index]
       const program =
-        "import {save} from '" + store.href + "';save(process.argv[1],{name:process.argv[2],tasks:[],audits:[]})"
-      return promisify(execFile)(process.execPath, ['--input-type=module', '-e', program, dir, name])
+        "import {save} from '" +
+        store.href +
+        "';save(process.argv[1],{root:process.argv[3],name:process.argv[2],tasks:[],audits:[]})"
+      return promisify(execFile)(process.execPath, ['--input-type=module', '-e', program, dir, name, tmp])
     }),
   )
-  for (const name of names) assert.equal(read(path.join(tmp, name)).name, name)
+  assert.deepEqual(
+    dirs.map((dir) => read(dir).name),
+    names,
+  )
+  assert.equal(
+    query((db) => db.prepare('SELECT count(*) AS n FROM workspace_roots').get()?.n),
+    1,
+  )
   assert.deepEqual(
     fs.readdirSync(path.dirname(databaseFile())).filter((f) => f.includes('init_')),
     [],
   )
   fs.chmodSync(databaseFile(), 0o644)
-  assert.throws(() => read(path.join(tmp, names[0])), /unsafe Fleet database/)
+  assert.throws(() => read(dirs[0]), /unsafe Fleet database/)
 })
 
 test('a rejected launch leaves its name free for retry', (t) => {
-  const { tmp } = repo(t)
-  const dir = path.join(tmp, 'retry')
+  const tmp = fs.realpathSync(repo(t).tmp)
+  const dir = path.join(tmp, generateId('run'))
   const state = emptyRun(tmp, 'retry')
   transaction((db) =>
     db.exec("CREATE TRIGGER reject BEFORE INSERT ON runs BEGIN SELECT RAISE(ABORT,'reject launch'); END"),
   )
   assert.throws(() => save(dir, state), /reject launch/)
   assert.equal(fs.existsSync(dir), false)
+  assert.equal(
+    query((db) =>
+      db
+        .prepare(
+          'SELECT 1 FROM workspace_roots UNION ALL SELECT 1 FROM workspaces UNION ALL SELECT 1 FROM project_sources',
+        )
+        .get(),
+    ),
+    undefined,
+  )
   transaction((db) => db.exec('DROP TRIGGER reject'))
   save(dir, state)
   assert.equal(read(dir).name, 'retry')
@@ -329,7 +350,7 @@ test('a rejected launch leaves its name free for retry', (t) => {
 
 test('a retry reads the indexed receipt without replaying effects or updating the Run', async (t) => {
   const { send } = await import('../src/runtime/orchestration/leader.ts')
-  const dir = create(repo(t).tmp)
+  const dir = create(fs.realpathSync(repo(t).tmp))
   const args = { key: 'one', payload: '{"grant":true}', priority: 'urgent', threadId: 'issue-7' }
   const original = send(dir, 'api', 'run', args)
   const before = loadRun(dir)
@@ -354,7 +375,7 @@ test('a retry reads the indexed receipt without replaying effects or updating th
 test('CLI batches receipts atomically and takes the next page in the same revision', (t) => {
   const r = repo(t)
   r.init()
-  const dir = path.join(r.cwd, '.git/fleet-node/demo')
+  const dir = r.runDir()
   const ids = edit(dir, (s) => Array.from({ length: 54 }, (_, i) => post(s, 'api', 'user', 'item ' + i).id))
   const foreign = edit(dir, (s) => post(s, 'user', 'api', 'wrong owner').id)
   const revision = () => loadRun(dir, 'none').revision
@@ -385,7 +406,7 @@ test('CLI batches receipts atomically and takes the next page in the same revisi
 })
 
 test('live leader takes belong to the active turn, even when exchanging receipts', (t) => {
-  const dir = create(repo(t).tmp)
+  const dir = create(fs.realpathSync(repo(t).tmp))
   const [a, b] = edit(dir, (s) => {
     s.leader = {
       id: 'leader',
@@ -414,45 +435,42 @@ test('live leader takes belong to the active turn, even when exchanging receipts
   }
 })
 
-for (const prior of ['path', 'directory'])
-  test('recreating a Run home isolates names and launch keys · ' + prior, (t) => {
-    const home = path.join(repo(t).tmp, 'runs')
-    const old = create(home)
-    if (prior === 'path') transaction((db) => db.prepare('UPDATE runs SET home=?').run(fs.realpathSync(home)))
-    const first = loadRun(old)
-    edit(old, (s) => post(s, 'user', 'api', 'private history'))
-    fs.renameSync(home, home + '.old')
-    fs.mkdirSync(home)
-    assert.equal(lookupLaunch(home, 'launch'), undefined)
-    const fresh = create(home)
-    assert.notEqual(loadRun(fresh).id, first.id)
-    assert.equal(read(fresh).mail.length, 0)
-    assert.equal(lookupLaunch(home, 'launch'), 'demo')
-    assert.throws(() => writeRun(fresh, first.state, first), /changed/)
-    fs.renameSync(home, home + '.new')
-    fs.renameSync(home + '.old', home)
-    assert.equal(read(old).mail[0].body, 'private history')
-  })
-
-test('a replaced path-only Run cannot hide a surviving sibling or inherit its authority', (t) => {
-  const home = path.join(repo(t).tmp, 'runs')
+test('recreating a workspace isolates names and launch keys', (t) => {
+  const home = path.join(fs.realpathSync(repo(t).tmp), 'runs')
+  const old = create(home)
+  const first = loadRun(old)
+  edit(old, (s) => post(s, 'user', 'api', 'private history'))
+  fs.renameSync(home, home + '.old')
   fs.mkdirSync(home)
-  const bad = path.join(home, 'aaa')
+  assert.equal(lookupLaunch({ home, root: home }, 'launch'), undefined)
+  const fresh = create(home)
+  assert.notEqual(loadRun(fresh).id, first.id)
+  assert.equal(read(fresh).mail.length, 0)
+  assert.equal(lookupLaunch({ home, root: home }, 'launch')?.name, 'demo')
+  assert.throws(() => writeRun(fresh, first.state, first), /changed/)
+  fs.renameSync(home, home + '.new')
+  fs.renameSync(home + '.old', home)
+  assert.equal(read(old).mail[0].body, 'private history')
+})
+
+test('a replaced Run cannot hide a surviving sibling or inherit its authority', (t) => {
+  const home = path.join(fs.realpathSync(repo(t).tmp), 'runs')
+  fs.mkdirSync(home)
+  const bad = path.join(home, generateId('run'))
   save(bad, emptyRun(home, 'aaa'))
   const good = create(home)
-  transaction((db) => db.prepare('UPDATE runs SET home=?').run(fs.realpathSync(home)))
   fs.rmdirSync(bad)
   fs.writeFileSync(bad, 'replaced')
   assert.equal(read(good).name, 'demo')
   assert.throws(() => read(bad), /Invalid Run directory/)
   fs.unlinkSync(bad)
   fs.symlinkSync(good, bad)
-  assert.equal(lookupLaunch(home, 'launch'), 'demo')
+  assert.equal(lookupLaunch({ home, root: home }, 'launch')?.name, 'demo')
   assert.throws(() => read(bad), /Invalid Run directory/)
 })
 
 test('a retained reader and writer recheck the profile version at every transaction', (t) => {
-  const { tmp } = repo(t)
+  const tmp = fs.realpathSync(repo(t).tmp)
   const dir = create(tmp)
   const close = retainConnections()
   const other = new DatabaseSync(databaseFile())
@@ -463,7 +481,7 @@ test('a retained reader and writer recheck the profile version at every transact
     send('before')
     assert.deepEqual(inspect(), ['before'])
     assert.equal(version(), schemaVersion)
-    for (const unsupported of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 999]) {
+    for (const unsupported of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 999]) {
       other.exec('PRAGMA user_version=' + unsupported)
       assert.throws(inspect, /Unknown Fleet database version/)
       assert.throws(
@@ -482,11 +500,11 @@ test('a retained reader and writer recheck the profile version at every transact
 })
 
 test('reject an old profile without checkpointing its outstanding WAL on first write', (t) => {
-  create(repo(t).tmp)
+  create(fs.realpathSync(repo(t).tmp))
   const file = databaseFile()
   const wal = file + '-wal'
   const db = new DatabaseSync(file)
-  db.exec('PRAGMA user_version=' + 12)
+  db.exec('PRAGMA user_version=19')
   // Reproduce a stopped host with committed changes still in the WAL.
   const original = fs.readFileSync(file)
   const pending = fs.readFileSync(wal)
@@ -499,158 +517,3 @@ test('reject an old profile without checkpointing its outstanding WAL on first w
   assert.ok(fs.readFileSync(file).equals(original))
   assert.ok(fs.readFileSync(wal).equals(pending))
 })
-
-test('a populated v13 WAL upgrades once on concurrent first reads and matches a fresh profile', async (t) => {
-  const { tmp } = repo(t)
-  const { version14 } = await import('../src/store/db/schema/014-remote-source.ts')
-  const { application, createTables } = await import('../src/store/db/schema/upgrade.ts')
-  const file = databaseFile()
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
-  const db = new DatabaseSync(file)
-  fs.chmodSync(file, 0o600)
-  db.exec(version14.source)
-  db.exec('PRAGMA application_id=' + application + '; PRAGMA user_version=13; PRAGMA journal_mode=WAL')
-  db.exec(`
- BEGIN;
- INSERT INTO runs(id,home,name,directory,updated_at,metadata,launch_key,launch_request) VALUES('r','home','work','dir','today','{}','key','work');
- INSERT INTO messages(id,run_id,from_handle,to_handle,type,runtime_fields,created_at,body) VALUES('m','r','user','leader','message','{}','today','work');
- INSERT INTO mutation_receipts VALUES('caller','sent','send','hash','m','today');
- INSERT INTO thread_read_positions VALUES('r','user',1);
- INSERT INTO tasks(id,run_id,name,position,status,data) VALUES('t','r','one',0,'pending','{}');
- INSERT INTO task_claims VALUES('claim','t',123,'today');
- INSERT INTO conversations(id,workspace,owner,route,native_scope,session,owner_read_through) VALUES('c','project','owner','route','scope','native',1);
- INSERT INTO conversation_items(id,conversation_id,kind,body,caller,request_id,image_count) VALUES('i','c','first','hello','owner','first',1);
- INSERT INTO conversation_images VALUES('i',0,1,'image/png','digest',X'010203');
- INSERT INTO conversation_attempts(id,conversation_id,input_id,controller_pid,phase,created_at) VALUES('a','c','i',1,'uncertain','today');
- UPDATE conversation_items SET attempt_id='a' WHERE id='i';
- INSERT INTO conversation_items(id,conversation_id,kind,body,caller,request_id,run_id) VALUES('w','c','work','task','owner','work','r');
- INSERT INTO automations(id,conversation_id,instruction,destination) VALUES('rule','c','inspect','current');
- INSERT INTO retired_chat_requests VALUES('owner','retired');
- COMMIT;`)
-  const tables = [
-    'runs',
-    'messages',
-    'mutation_receipts',
-    'thread_read_positions',
-    'tasks',
-    'task_claims',
-    'conversations',
-    'conversation_images',
-    'conversation_attempts',
-    'automations',
-    'retired_chat_requests',
-  ]
-  function rows(db: DatabaseSync) {
-    return [
-      ...tables.map((t) => db.prepare('SELECT * FROM ' + t).all()),
-      db
-        .prepare('SELECT id,sequence,request_id,attempt_id,run_id,body FROM conversation_items ORDER BY sequence')
-        .all(),
-    ]
-  }
-  const before = rows(db)
-  const main = fs.readFileSync(file)
-  const wal = fs.readFileSync(file + '-wal')
-  db.close()
-  fs.writeFileSync(file, main)
-  fs.writeFileSync(file + '-wal', wal, { mode: 0o600 })
-  assert.throws(() => openSnapshot(file), /Unknown Fleet database version/)
-  const { execFile } = await import('node:child_process')
-  const { promisify } = await import('node:util')
-  const url = new URL('../src/store/db/orchestration-connection.ts', import.meta.url).href
-  const open = () =>
-    promisify(execFile)(
-      process.execPath,
-      [
-        '--input-type=module',
-        '-e',
-        `import {query} from '${url}'; console.log(query(db=>db.prepare('PRAGMA user_version').get().user_version))`,
-      ],
-      { env: { ...process.env, HOME: tmp } },
-    )
-  for (const result of await Promise.all([open(), open()])) assert.equal(result.stdout.trim(), String(schemaVersion))
-  const fresh = new DatabaseSync(':memory:')
-  try {
-    fresh.exec(createTables)
-    transaction((db) => {
-      const layout = (db: DatabaseSync) => db.prepare('SELECT name,sql FROM sqlite_schema ORDER BY name').all()
-      assert.deepEqual(layout(db), layout(fresh))
-      assert.deepEqual(rows(db), before)
-      assert.equal(db.prepare('SELECT count(remote_source) AS n FROM conversation_items').get()?.n, 0)
-      assert.throws(() => db.exec("UPDATE conversation_items SET remote_source='invalid'"), /CHECK/)
-      version14.apply(db)
-      assert.equal(db.prepare('PRAGMA foreign_key_check').get(), undefined)
-    })
-  } finally {
-    fresh.close()
-  }
-})
-
-test('a v14 number patched onto a v13 layout cannot checkpoint its WAL or restore a snapshot', async (t) => {
-  repo(t)
-  const { version14 } = await import('../src/store/db/schema/014-remote-source.ts')
-  const { application } = await import('../src/store/db/schema/upgrade.ts')
-  const file = databaseFile()
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
-  const db = new DatabaseSync(file)
-  fs.chmodSync(file, 0o600)
-  db.exec(version14.source)
-  db.exec('PRAGMA application_id=' + application + ';PRAGMA journal_mode=WAL; PRAGMA user_version=14')
-  const main = fs.readFileSync(file)
-  const wal = fs.readFileSync(file + '-wal')
-  db.close()
-  fs.writeFileSync(file, main)
-  fs.writeFileSync(file + '-wal', wal, { mode: 0o600 })
-  assert.throws(() => transaction(() => assert.fail('wrong schema')), /Unexpected Fleet schema/)
-  assert.throws(() => openSnapshot(file), /Unknown Fleet database version/)
-  assert.deepEqual(fs.readFileSync(file), main)
-  assert.deepEqual(fs.readFileSync(file + '-wal'), wal)
-})
-
-for (const legacy of [13, 14])
-  test(
-    'v' + legacy + ' rejects unresolved native attachments and upgrades after the old owner releases them',
-    async (t) => {
-      repo(t)
-      const { version14 } = await import('../src/store/db/schema/014-remote-source.ts')
-      const { version15 } = await import('../src/store/db/schema/015-native-attachments.ts')
-      const { application } = await import('../src/store/db/schema/upgrade.ts')
-      const file = databaseFile()
-      fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
-      const db = new DatabaseSync(file)
-      t.after(() => db.close())
-      fs.chmodSync(file, 0o600)
-      db.exec(legacy === 13 ? version14.source : version15.source)
-      db.exec('PRAGMA application_id=' + application + ';PRAGMA journal_mode=WAL;PRAGMA user_version=' + legacy)
-      const attachment = { pid: 99123, id: 'reservation', startedAt: 'old' }
-      const meta = JSON.stringify({ leader: { attachment } })
-      const worker = JSON.stringify({ attachment })
-      db.prepare(
-        "INSERT INTO runs(id,home,name,directory,updated_at,metadata) VALUES('r','home','run','dir','now',?)",
-      ).run(meta)
-      db.prepare("INSERT INTO tasks(id,run_id,name,position,status,data) VALUES('t','r','work',0,'pending',?)").run(
-        worker,
-      )
-      const version = () => db.prepare('PRAGMA user_version').get()?.user_version
-      assert.throws(() => query(() => assert.fail()), /Unresolved native attachment.*@leader/)
-      assert.equal(version(), legacy)
-      assert.equal(db.prepare('SELECT metadata FROM runs').get()?.metadata, meta)
-      assert.equal(
-        !!db.prepare("SELECT 1 FROM pragma_table_info('conversation_items') WHERE name='remote_source'").get(),
-        legacy === 14,
-      )
-      db.exec("UPDATE runs SET metadata='{}'")
-      assert.throws(() => transaction(() => assert.fail()), /Unresolved native attachment.*@work/)
-      assert.equal(db.prepare('SELECT data FROM tasks').get()?.data, worker)
-      assert.equal(version(), legacy)
-      db.exec("UPDATE tasks SET data='{}'")
-      assert.throws(() => openSnapshot(file), /Unknown Fleet database version/)
-      assert.equal(version(), legacy)
-      assert.equal(
-        query((db) => db.prepare('SELECT data FROM tasks').get()?.data),
-        '{}',
-      )
-      assert.equal(version(), schemaVersion)
-      assert.equal(db.prepare('SELECT metadata FROM runs').get()?.metadata, '{}')
-    },
-  )

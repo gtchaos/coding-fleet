@@ -1,3 +1,4 @@
+import { workspace } from '../src/store/workspace.ts'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
@@ -277,9 +278,10 @@ test('Web accepts only its own origin and preserves the paired shell across Serv
   const descriptor = JSON.parse((await call('/descriptor', origin)).body)
   assert.equal(descriptor.page, origin)
   assert.equal(descriptor.origin, origin)
-  const other = deviceRegistry().issue({ host: descriptor.host, workspace: descriptor.workspace, origin, page: a }, [
-    'read',
-  ])
+  const other = deviceRegistry(workspace(r.cwd)).issue(
+    { host: descriptor.host, workspace: descriptor.workspace, origin, page: a },
+    ['read'],
+  )
   token = other.token
   assert.equal((await call('/descriptor', origin)).status, 401)
   assert.equal((await call('/descriptor', undefined)).status, 401)

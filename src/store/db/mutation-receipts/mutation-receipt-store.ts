@@ -4,17 +4,27 @@ import type { Message } from '../../../types.ts'
 import type { FollowUp } from '../conversations.ts'
 import { query } from '../orchestration-connection.ts'
 import { need } from '../../../governance/git.ts'
-import { homeKey } from '../runs/home.ts'
+import { dataPath, homeKey, type RunLocation } from '../runs/home.ts'
 
-export function launchReceipt(home: string, key: string) {
+import { origin, checkLaunch } from '../workspaces/access.ts'
+import { rootId, findRoot } from '../workspaces/catalog.ts'
+
+export function launchReceipt(ws: RunLocation, key: string) {
   return query((db) => {
-    const scope = homeKey(db, home)
-    if (db.prepare("SELECT 1 FROM sqlite_schema WHERE name='deleted_launches'").get())
-      need(
-        !db.prepare('SELECT 1 FROM deleted_launches WHERE home=? AND launch_key=?').get(scope, key),
-        'Conversation deleted',
-      )
-    return db.prepare('SELECT name FROM runs WHERE home=? AND launch_key=?').get(scope, key)?.name as string | undefined
+    const location = origin(ws)
+    const workspace = findRoot(db, location)
+    checkLaunch(db, workspace ? String(workspace.workspace_id) : null, location, key)
+    if (!workspace) return
+    const row = db
+      .prepare(`SELECT id,name,home,origin_root_id,json_valid(metadata) AS readable
+      FROM runs WHERE workspace_id=? AND launch_key=?`)
+      .get(workspace.workspace_id, key)
+    if (!row) return
+    need(
+      row.origin_root_id === rootId(location) && row.home === homeKey(ws.home) && row.readable,
+      'Launch receipt unavailable. Inspect the original run before retrying',
+    )
+    return { id: String(row.id), name: String(row.name), dir: dataPath(ws.home, String(row.id)) }
   })
 }
 

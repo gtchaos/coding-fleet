@@ -1,10 +1,12 @@
+import { parseCatalog, type Model } from './catalog.ts'
+export { parseCatalog } from './catalog.ts'
 import type { Route, Fields, Tool, Adapter } from '../types.ts'
 import { spawnSync, execFile } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { need } from '../governance/git.ts'
 import { gitSupport, workspace, workspaceHead } from '../store/workspace.ts'
-import { callRuntime, ptyStatus } from '../runtime/rpc/client.ts'
+import { callRuntime, ptyStatus, type WorkspaceUpgrade } from '../runtime/rpc/client.ts'
 import { githubStatus } from '../integrations/github.ts'
 import { authStatus } from './auth.ts'
 import os from 'node:os'
@@ -123,7 +125,9 @@ export async function doctor(repo: string, tool?: string) {
   }
   const mode = !ws.repository ? 'folder' : workspaceHead(ws) ? 'git' : 'unborn'
   const { value } = await callRuntime({ method: 'access', workspace: ws, args: { committed: mode === 'git' } })
-  const { paths, local } = value as ReturnType<typeof workspaceAccess>
+  const { paths, local, workspaceUpgrade } = value as ReturnType<typeof workspaceAccess> & {
+    workspaceUpgrade: WorkspaceUpgrade
+  }
   const git = gitSupport(root)
   const pty = ptyStatus()
   const sandbox = tools.codex
@@ -151,7 +155,7 @@ export async function doctor(repo: string, tool?: string) {
         }),
     ),
   ])
-  return { root, tools, mode, local, pty, codex, github, git, agents }
+  return { root, tools, mode, local, pty, codex, github, git, agents, workspaceUpgrade }
 }
 
 export type Diagnosis = Awaited<ReturnType<typeof doctor>>
@@ -202,32 +206,6 @@ export async function probeAcp({ tools, root }: Pick<Diagnosis, 'tools' | 'root'
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })
   }
-}
-
-type Model = { provider: string; model: string }
-export function parseCatalog(tool: Tool, output: string) {
-  const models: Model[] = []
-  let table = false
-  for (const raw of output.split('\n')) {
-    const line = raw.trim()
-    if (tool === 'pi' && /^provider\s+model\b/i.test(line)) {
-      table = true
-      continue
-    }
-    if (tool === 'agy') {
-      // Newer CLIs print an ID and a tab-separated display label.
-      const label = line.replace(/^[*•-]\s*/, '').split('\t')[0]
-      if (/^Gemini[\w .:/()+-]{0,120}$/i.test(label)) models.push({ provider: 'google', model: label })
-      continue
-    }
-    const match = table
-      ? /^([a-z0-9_.-]+)\s+([\w./:@+-]+)(?:\s|$)/.exec(line)
-      : tool === 'opencode'
-        ? /^([a-z0-9_.-]+)\/([\w./:@+-]+)$/.exec(line)
-        : null
-    if (match) models.push({ provider: match[1], model: match[2] })
-  }
-  return models
 }
 
 // Native catalog only. Never send a prompt to detect capabilities.

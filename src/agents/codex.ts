@@ -1,6 +1,7 @@
 import { createInterface } from 'node:readline'
 import { spawnSync } from 'node:child_process'
 import {
+  SessionPolicyError,
   turnEnv,
   killGroup,
   startAgent,
@@ -305,17 +306,31 @@ const openLive: OpenLive = async (agent, cwd, env, opts) => {
       8000,
     )
     send({ method: 'initialized' })
+    const readOnly = agent.deviceMode === 'ask'
     const policy = {
       cwd,
-      sandbox: opts.auto ? 'danger-full-access' : 'workspace-write',
+      sandbox: opts.auto ? 'danger-full-access' : readOnly ? 'read-only' : 'workspace-write',
       approvalPolicy: opts.auto ? 'never' : 'on-request',
       ...(agent.model ? { model: agent.model } : {}),
     }
-    const opened = opts.old
-      ? await request('thread/resume', { threadId: opts.old, ...policy }, 10000)
-      : await request('thread/start', policy, 10000)
+    // Once the app-server accepts initialization, a refused or unconfirmed
+    // thread is not evidence that the CLI lacks live support.
+    const opening = opts.old
+      ? request('thread/resume', { threadId: opts.old, ...policy }, 10000)
+      : request('thread/start', policy, 10000)
+    const opened = await opening.catch(() => {
+      throw new SessionPolicyError('Codex did not confirm the requested thread')
+    })
+    const sandbox = opts.auto ? 'dangerFullAccess' : readOnly ? 'readOnly' : 'workspaceWrite'
+    if (
+      opened?.cwd !== policy.cwd ||
+      opened.approvalPolicy !== policy.approvalPolicy ||
+      opened.sandbox?.type !== sandbox
+    )
+      throw new SessionPolicyError('Codex did not confirm the workspace and permission policy')
     threadId = opened?.thread?.id
-    need(typeof threadId === 'string' && threadId.length > 0, 'Codex app-server missing thread id')
+    if (typeof threadId !== 'string' || !threadId.trim())
+      throw new SessionPolicyError('Codex app-server missing thread id')
   } catch (e) {
     lines.close()
     killGroup(child.pid)

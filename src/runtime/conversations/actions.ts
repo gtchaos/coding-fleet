@@ -1,4 +1,4 @@
-import path from 'node:path'
+import { canSend } from './access.ts'
 import { requireWorkers } from '../../agents/live.ts'
 import { update } from '../../store/settings.ts'
 import { stateAccess } from '../../agents/doctor.ts'
@@ -10,7 +10,7 @@ import { conversations, type ConversationOptions } from '../../store/db/conversa
 import type { DraftImage } from '../../store/images.ts'
 import type { Route } from '../../types.ts'
 import { withWriteSlot } from '../../store/lock.ts'
-import { id } from '../../store/store.ts'
+import { runDirectory } from '../../store/db/runs/run-store.ts'
 import { requireProject, workspaceHead, type workspace } from '../../store/workspace.ts'
 
 export const localOwner = 'owner'
@@ -37,6 +37,7 @@ export type ConversationAction<Image = DraftImage> =
   | ({ op: 'resume' } & Bound)
   | ({
       op: 'send'
+      expectedOrigin?: string
       vendors?: string
       options?: ConversationOptions
       request: string
@@ -95,8 +96,8 @@ export async function applyConversation(
       need(agent.tool !== 'native' && Object.hasOwn(adapters, agent.tool), 'Unknown agent')
       const { startWork, followWork } = await import('../orchestration/leader.ts')
       if (a.op === 'followWork') {
-        const { name } = store.follow(a.conversation, a.run, a.request)
-        const dir = path.join(ws.home, id(name))
+        store.follow(a.conversation, a.run, a.request)
+        const dir = runDirectory(ws, a.run)
         const value = await withWriteSlot(dir, () => followWork(ws.root, localOwner, a), signal)
         return { value, runId: value.run, wake: dir }
       }
@@ -111,8 +112,8 @@ export async function applyConversation(
           authorize: () => bound(store, a.conversation, a.storage),
         },
       )
-      const { name } = store.follow(a.conversation, value.run, a.request)
-      return { value, runId: value.run, wake: path.join(ws.home, id(name)) }
+      store.follow(a.conversation, value.run, a.request)
+      return { value, runId: value.run, wake: runDirectory(ws, value.run) }
     }
     case 'rename':
       return { value: store.rename(a.conversation, a.title) }
@@ -159,13 +160,21 @@ export async function applyConversation(
       }
       const allowed = vendorList(a.vendors)
       need(!allowed.length || allowed.includes(agent.vendor), 'Agent outside authorized vendors')
-      const receipt = conversations(ws, localOwner, { route: binding.route, storage: binding.storage }).send(
+      const receipt = conversations(
+        ws,
+        localOwner,
+        { route: binding.route, storage: binding.storage },
+        {
+          check: (source, execution) => (canSend(source, agent, execution) ? 'allowed' : 'unavailable'),
+        },
+      ).send(
         {
           conversation: a.conversation,
           request: a.request,
           body: a.body,
           images: a.images,
           options: a.options,
+          expectedOrigin: a.expectedOrigin,
         },
         remote,
       )

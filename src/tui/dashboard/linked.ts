@@ -66,7 +66,9 @@ export function linkedCommands(
       if (action === 'work') {
         work.queue(async () => {
           check()
-          await session.openRun(runtime.linkedDir(run.name, run.run))
+          const dir = await runtime.linkedDir(run.name, run.run)
+          check()
+          await session.openRun(dir)
         })
         return
       }
@@ -77,7 +79,8 @@ export function linkedCommands(
           pr.head + '\nCheck current failures and request a repair. No publication.',
           'Request repair',
           async () => {
-            const dir = runtime.linkedDir(run.name, run.run)
+            const dir = await runtime.linkedDir(run.name, run.run)
+            check()
             const result = await operate(
               {
                 op: 'pr',

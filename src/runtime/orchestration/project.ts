@@ -1,9 +1,8 @@
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import { directory } from '../../store/db/runs/home.ts'
 import { commit, git, gitOutput, need } from '../../governance/git.ts'
-import { requireProject, workspace } from '../../store/workspace.ts'
+import { requireProject, workspace, taskFolderHome } from '../../store/workspace.ts'
 import type { ProjectTask, Run } from '../../types.ts'
 
 const validName = (name: string) => /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/.test(name)
@@ -38,6 +37,13 @@ export function selectMembers(parent: string, value: string) {
     'Select 1–16 distinct Git repositories directly inside a non-Git project folder',
   )
   return names
+}
+
+export function memberSelection(parent: string, members: string) {
+  return selectMembers(parent, members).map((name) => {
+    const root = path.join(parent, name)
+    return [name, identity(root), identity(path.join(root, '.git'))]
+  })
 }
 
 function sourceRoot(parent: string, name: string) {
@@ -87,20 +93,22 @@ export function taskRoot(s: Pick<Run, 'root' | 'project'>) {
   return s.root
 }
 
-export async function createTask(parent: string, members: string, name: string, authorize: () => void) {
+export async function createTask(parent: string, members: string, run: string, authorize: () => void) {
   parent = fs.realpathSync(parent)
-  need(/^[a-z0-9][a-z0-9-]{0,47}$/.test(name), 'Invalid task name')
+  need(/^run_[a-f0-9]{24}$/.test(run), 'Invalid Run ID')
   const parentId = identity(parent)
   const selected = selectMembers(parent, members).map((name) => {
     const { root, source } = sourceRoot(parent, name)
     return { name, root, source, base: commit(root, 'HEAD') }
   })
-  const home = path.join(fs.realpathSync(os.homedir()), 'fleet-worktrees')
+  authorize()
+  const home = taskFolderHome()
   fs.mkdirSync(home, { recursive: true, mode: 0o700 })
   identity(home)
   need(!workspace(home).repository, 'Use a non-Git ~/fleet-worktrees directory')
-  const root = fs.mkdtempSync(path.join(home, name + '-'))
-  const branch = 'fleet/' + path.basename(root)
+  const root = path.join(home, run)
+  fs.mkdirSync(root, { mode: 0o700 })
+  const branch = 'fleet/' + run + '/project'
   const gitLocal = ['-c', 'core.hooksPath=/dev/null']
   const task: ProjectTask = { parent, branch, identity: identity(root), members: [] }
   const created = new Set<string>()

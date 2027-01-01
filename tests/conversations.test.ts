@@ -1,9 +1,12 @@
+import { deviceRegistry, requireCurrentGrant } from '../src/devices/registry.ts'
+import { scope } from '../src/devices/scope.ts'
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import fs from 'node:fs'
-import { basename, dirname } from 'node:path'
+import { runId } from '../src/store/db/runs/run-store.ts'
+import { dirname } from 'node:path'
 import { pullRequest, repo, testFolder, native, task, until } from './helpers.ts'
 import { init } from '../src/store/plan.ts'
 import { bind, claim, finish } from '../src/runtime/orchestration/workers.ts'
@@ -111,6 +114,31 @@ function workersChat(t: TestContext) {
   return { r, ws, native, chat, conversation, rule, open }
 }
 
+test('paired summaries count settled replies and omit rule details, other owners and revoked rules', (t) => {
+  const { chat, ws, conversation, rule, open } = workersChat(t)
+  const phone = conversations(ws, 'owner', undefined, { remoteOnly: true })
+  const other = conversations(ws, 'other', undefined, { remoteOnly: true })
+  assert.deepEqual(other.deviceSchedules(), [])
+  assert.deepEqual(other.deviceUsage(), [])
+  assert.deepEqual(phone.deviceSchedules(), [{ conversation, paused: false }])
+  assert.deepEqual(
+    phone.deviceUsage().map(({ route, ...stats }) => stats),
+    [{ chats: 1, turns: 1, reported: 0, tokens: 0 }],
+  )
+  const second = open('worker-two')
+  chat.send({ request: 'followup', conversation: second, body: 'Question' })
+  const turn = chat.claim(second)!
+  chat.submitting(turn, 'worker-two')
+  assert.equal(phone.deviceUsage()[0].turns, 2)
+  chat.settle(turn, 'Answer', 75)
+  assert.deepEqual(
+    phone.deviceUsage().map(({ route, ...stats }) => stats),
+    [{ chats: 2, turns: 3, reported: 1, tokens: 75 }],
+  )
+  chat.revokeAutomation(conversation, rule)
+  assert.deepEqual(phone.deviceSchedules(), [])
+})
+
 test('a work rule starts one autonomous Run per request and shares only its gated result', async (t) => {
   const { chat, ws, r, conversation } = workersChat(t)
   const id = chat.saveAutomation(conversation, 'Implement A', 'new', conversation, { base: r.base })
@@ -188,7 +216,7 @@ test('timer admission commits the work link with the Run and recovers the exact 
   assert.deepEqual(calls, [run])
   const dir = findRunById(selectRuns(ws), run)!
   const claimed = read(dir)
-  assert.equal(leaderTurnRoot(claimed), r.cwd)
+  assert.equal(leaderTurnRoot(claimed), ws.root)
   claimed.leader!.attempts.push({
     id: 'pending',
     state: 'running',
@@ -201,7 +229,7 @@ test('timer admission commits the work link with the Run and recovers the exact 
   assert.equal(leaderTurnRoot(read(dir)), undefined)
   assert.throws(() => verifyWorkStart(claimed), /commit changed/)
   r.git(r.cwd, 'checkout', '-q', r.base)
-  assert.equal(leaderTurnRoot(read(dir)), r.cwd)
+  assert.equal(leaderTurnRoot(read(dir)), ws.root)
   assert.equal(chat.schedules.pending(id, schedule.generation).length, 0)
   assert.ok(chat.schedules.reserve(id, schedule.generation, 120000))
   chat.schedules.pause(conversation, id, schedule.generation)
@@ -250,6 +278,8 @@ test('passive automation reports survive delivery failures without repeating a t
   assert.equal(card.from, 'report')
   assert.equal(card.body, '/work untrusted')
   assert.equal(card.reportedFrom, conversation)
+  const device = conversations(ws, 'owner', native, { remoteOnly: true })
+  assert.deepEqual(device.history(target, undefined, 1), [card])
   assert.equal(card.passive, true)
   assert.equal(recovered.firstUnread(target), card.id)
   assert.equal(recovered.claim(target), undefined)
@@ -628,6 +658,14 @@ test('only explicitly reading an incoming item advances the owner across restart
   assert.throws(() => stranger.firstUnread(conversation), /Unknown conversation/)
   assert.throws(() => stranger.markRead(conversation, second), /Unknown conversation/)
   assert.throws(() => chat.markRead(other, second), /Unknown incoming/)
+  const registry = deviceRegistry(ws)
+  const origin = 'https://example.test'
+  const target = { host: registry.initialize(), origin, page: origin, workspace: scope(ws, origin) }
+  const { grant } = registry.issue(target, ['chat'])
+  const authorize = () => requireCurrentGrant(grant)
+  registry.revoke(grant.id)
+  assert.throws(() => late.markRead(conversation, second, authorize), /Access revoked/)
+  assert.equal(chat.firstUnread(conversation), firstReply)
   late.markRead(conversation, firstReply)
   assert.equal(chat.firstUnread(conversation), second)
   chat.markRead(conversation, second)
@@ -923,7 +961,7 @@ test('a local gate and its result commit together; a later Run cannot take the w
     db.exec(`CREATE TRIGGER full BEFORE INSERT ON conversation_results BEGIN SELECT RAISE(ABORT,'no space'); END`),
   )
   assert.throws(() => gate(dir), /no space/)
-  const leaderEnv = { FLEET_ROLE: 'leader', FLEET_TURN: 'explaining', FLEET_RUN: basename(dir) }
+  const leaderEnv = { FLEET_ROLE: 'leader', FLEET_TURN: 'explaining', FLEET_RUN: runId(dir) }
   Object.assign(r.env, leaderEnv)
   try {
     assert.match(r.fail('gate', '--audit-id', 'old', '--rationale', rationale).message, /current passing/)
@@ -1118,7 +1156,7 @@ test('a linked leader queues one attributed owner question; answering it targets
   const question = ask().id
   assert.equal(ask().id, question)
   const original = r.env
-  Object.assign(original, { FLEET_ROLE: 'leader', FLEET_TURN: 'warm', FLEET_RUN: basename(dir) })
+  Object.assign(original, { FLEET_ROLE: 'leader', FLEET_TURN: 'warm', FLEET_RUN: runId(dir) })
   try {
     assert.equal(r.call('ask', 'Which API?', '--owner', '--key', 'ask').id, question)
     original.FLEET_ROLE = ':chat'
@@ -1633,13 +1671,45 @@ test('git init keeps folder messages accessible without granting any Run authori
   assert.equal(chat.claim(conversation)?.body, first.body)
 })
 
+test('Device Bot Home restores with its first message and does not survive an older snapshot', async (t) => {
+  const { ws, chat } = setup(t)
+  const { requestKey, sourceOf } = await import('../src/devices/source.ts')
+  const { saveDeviceBot, deviceBots } = await import('../src/store/db/device-bots.ts')
+  const registry = deviceRegistry(ws)
+  const origin = 'https://test.example'
+  const target = { host: registry.initialize(), workspace: scope(ws, origin), origin, page: origin }
+  const source = sourceOf(registry.issue(target, ['chat', 'create']).grant)
+  chat.send(first)
+  const before = await snapshot('manual')
+  const bot = { id: crypto.randomUUID(), name: 'Lin', role: 'Review', route: 'test', storage: 'test' }
+  saveDeviceBot(source, bot)
+  const input = {
+    request: requestKey(source, crypto.randomUUID()),
+    body: 'Ready?',
+    options: { permissions: 'ask' as const, bot: bot.id },
+  }
+  const store = conversations(ws, 'owner', bot)
+  const { conversation } = store.send(input, source)
+  const after = await snapshot('manual')
+  const signal = new AbortController().signal
+  await restore(before!.id, signal)
+  assert.deepEqual(deviceBots(source), [])
+  await restore(after!.id, signal)
+  assert.equal(deviceBots(source)[0].home, conversation)
+  assert.equal(store.history(conversation)?.[0].body, 'You are Lin. Review\n\nReady?')
+  assert.throws(
+    () => store.send({ ...input, request: requestKey(source, crypto.randomUUID()) }, source),
+    /Home already open/,
+  )
+})
+
 test('remote input and receipt share one grant across rotations and never acquire local authority', async (t) => {
   const { ws, chat } = setup(t)
   const { requestKey, sourceOf, checkSource } = await import('../src/devices/source.ts')
   const { deviceRegistry } = await import('../src/devices/registry.ts')
-  const repo = deviceRegistry()
+  const repo = deviceRegistry(ws)
   const origin = 'https://test.example'
-  const target = { host: repo.initialize(), workspace: 'a'.repeat(64), origin, page: origin }
+  const target = { host: repo.initialize(), workspace: scope(ws, origin), origin, page: origin }
   const { grant, token } = repo.issue(target, ['chat', 'create'])
   const source = sourceOf(grant)
   const id = crypto.randomUUID(),
@@ -1680,4 +1750,62 @@ test('remote input and receipt share one grant across rotations and never acquir
   assert.deepEqual(JSON.parse(String(saved)), source)
   transaction((db) => db.prepare('UPDATE conversation_items SET remote_source=NULL WHERE id=?').run(receipt.input))
   assert.throws(() => chat.receipt(request, source), /Missing remote source/)
+})
+
+test('Git Device retries and queued input cannot inherit local access to earlier folder chats', async (t) => {
+  const r = testFolder(t)
+  const old = conversations(workspace(r.cwd), 'owner')
+  const { conversation } = old.send(first)
+  const turn = old.claim(conversation)!
+  old.submitting(turn)
+  old.accepted(turn)
+  old.settle(turn, 'done')
+  r.git(r.cwd, 'init', '-q')
+  const ws = workspace(r.cwd)
+  const { requestKey, sourceOf } = await import('../src/devices/source.ts')
+  const { deviceRegistry } = await import('../src/devices/registry.ts')
+  const repo = deviceRegistry(ws)
+  const origin = 'https://test.example'
+  const target = { host: repo.initialize(), workspace: scope(ws, origin), origin, page: origin }
+  const source = sourceOf(repo.issue(target, ['chat', 'create']).grant)
+  const local = conversations(ws, 'owner', undefined, { check: () => 'unavailable' })
+  const message = { conversation, request: requestKey(source, crypto.randomUUID()), body: 'Git only' }
+  assert.throws(() => local.send(message, source), /Unknown conversation/)
+
+  // Reproduce a queued send admitted by an older Server before the scope check.
+  const prior = local.send({ ...message, request: 'legacy' })
+  transaction((db) =>
+    db
+      .prepare('UPDATE conversation_items SET request_id=?,remote_source=? WHERE id=?')
+      .run(message.request, JSON.stringify(source), prior.input),
+  )
+  assert.throws(() => local.receipt(message.request, source), /Unknown conversation/)
+  assert.throws(() => local.send(message, source), /Unknown conversation/)
+  const next = local.send({ conversation, request: 'local', body: 'continue locally' })
+  assert.equal(local.claim(conversation)?.input, next.input)
+  assert.equal(local.history(conversation)?.find((item) => item.id === prior.input)?.phase, 'abandoned')
+})
+
+test('git init leaves a genuine folder Device input pending for its original scope', async (t) => {
+  const { cwd, git } = testFolder(t)
+  const ws = workspace(cwd)
+  const chat = conversations(ws, 'owner')
+  const { requestKey, sourceOf, checkSource } = await import('../src/devices/source.ts')
+  const { deviceRegistry } = await import('../src/devices/registry.ts')
+  const repo = deviceRegistry(ws)
+  const origin = 'https://test.example'
+  const target = { host: repo.initialize(), workspace: scope(ws, origin), origin, page: origin }
+  const source = sourceOf(repo.issue(target, ['chat', 'create']).grant)
+  const receipt = chat.send({ ...first, request: requestKey(source, crypto.randomUUID()) }, source)
+  git(cwd, 'init', '-q')
+  const gitWorkspace = workspace(cwd)
+  const devices = deviceRegistry(gitWorkspace)
+  const checkout = conversations(gitWorkspace, 'owner', undefined, { check: (source) => checkSource(devices, source) })
+  assert.equal(checkout.claim(receipt.conversation), undefined)
+  assert.equal(checkout.work()[0]?.conversation, receipt.conversation)
+  assert.equal(checkout.work()[0]?.phase, 'queued')
+  const next = checkout.send({ conversation: receipt.conversation, request: 'local', body: 'after revocation' })
+  repo.revoke(source.id)
+  assert.equal(checkout.claim(receipt.conversation)?.input, next.input)
+  assert.equal(checkout.history(receipt.conversation)?.[0].phase, 'abandoned')
 })

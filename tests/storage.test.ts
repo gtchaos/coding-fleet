@@ -1,3 +1,5 @@
+import { scope } from '../src/devices/scope.ts'
+import { workspace } from '../src/store/workspace.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -17,7 +19,7 @@ import { post } from '../src/runtime/orchestration/protocol.ts'
 test('storage snapshots preserve messages, protect active Runs and restore with a rollback point', async (t) => {
   const r = repo(t)
   r.init()
-  const dir = r.cwd + '/.git/fleet-node/demo'
+  const dir = r.runDir()
   r.call('send', 'api', '--message', 'First instruction')
   const attempts = [
     { id: 'one', answer: 'first' },
@@ -71,7 +73,7 @@ test('storage snapshots preserve messages, protect active Runs and restore with 
 test('foreign SQLite imports are scoped read-only transcripts without decisions, settings or runnable state', (t) => {
   const from = repo(t)
   from.init()
-  edit(from.cwd + '/.git/fleet-node/demo', (s) => {
+  edit(from.runDir(), (s) => {
     post(s, 'user', 'api', 'Question')
     post(s, 'api', 'user', 'Answer')
     post(s, 'api', 'other', 'Secret internal note')
@@ -162,10 +164,10 @@ test('storage picker writes a backup and lists it in a terminal', { skip: !types
 })
 
 test('recovering a missing work database keeps later Device pairings and revocations', async (t) => {
-  repo(t)
-  const devices = deviceRegistry()
+  const ws = workspace(repo(t).cwd)
+  const devices = deviceRegistry(ws)
   const origin = 'https://host.example'
-  const target = { host: devices.initialize(), origin, page: origin, workspace: 'a'.repeat(64) }
+  const target = { host: devices.initialize(), origin, page: origin, workspace: scope(ws, origin) }
   const lost = devices.issue(target, ['terminal'])
   update((profile) => {
     profile.chatPermissions = 'ask'
@@ -199,8 +201,8 @@ test('a backup from active work is readable but cannot restore a live owner or a
   const r = repo(t)
   r.init()
   r.call('storage', 'archive', 'demo')
-  r.init({ name: 'busy' })
-  edit(r.cwd + '/.git/fleet-node/busy', (s) => {
+  r.init({ name: 'busy', branch: undefined })
+  edit(r.runDir('busy'), (s) => {
     s.tasks[0].state = 'running'
   })
   const busy = r.call('storage', 'backup')
@@ -213,7 +215,7 @@ test('a backup from active work is readable but cannot restore a live owner or a
 test('a snapshot cannot restore an attached native session after its owner has released it', async (t) => {
   const r = repo(t)
   r.init()
-  const dir = r.cwd + '/.git/fleet-node/demo'
+  const dir = r.runDir()
   edit(dir, (s) => {
     s.tasks[0].attachment = {
       version: 1,

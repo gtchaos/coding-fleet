@@ -1,4 +1,5 @@
-import { loadRun } from '../../../../store/db/runs/run-store.ts'
+import { boundId } from '../../../../store/db/runs/binding.ts'
+import { loadRun, runId as identity } from '../../../../store/db/runs/run-store.ts'
 import type { Fields, Run, Attempt } from '../../../../types.ts'
 import { need, text } from '../../../../governance/git.ts'
 import {
@@ -12,7 +13,7 @@ import {
   recordedUsage,
 } from '../../../orchestration/logs.ts'
 import { changedRun } from '../../../../store/db/runs/activity.ts'
-import { read, selectRuns, task } from '../../../../store/store.ts'
+import { read, selectRuns, remoteRuns, task } from '../../../../store/store.ts'
 import { listRuns } from '../worker/dispatch.ts'
 import { pollView } from '../../../../store/view.ts'
 import { requirePlan, requireProject } from '../../../../store/workspace.ts'
@@ -86,46 +87,57 @@ export async function screen(dir: string, known?: string, gitPath?: string) {
 }
 
 export async function inspect(
-  { workspace, args: a, name, run, role, turn }: RuntimeRequest<'inspect'>,
+  { workspace, args: a, name, run, runId, role, turn }: RuntimeRequest<'inspect'>,
   signal: AbortSignal,
   emit: (line: string) => void | Promise<void>,
 ) {
+  if (a.op === 'observe' || a.op === 'chatHistory') {
+    need(!role, 'Only a user can observe Runs')
+    const { deviceGrant } = await import('../../../../devices/scope.ts')
+    const { permits } = await import('../../../../devices/registry.ts')
+    const { observe, chatHistory } = await import('./observe.ts')
+    const observer = a.approval
+    function authorize() {
+      // Local observers include the Host's notification monitor.
+      if (!observer) return []
+      const grant = deviceGrant(workspace, observer.origin, observer.device, observer.revision)
+      need(grant && permits(grant, 'read'), 'Access revoked')
+      return grant.allow
+    }
+    const permissions = authorize()
+    const ws = remoteRuns(workspace)
+    const result =
+      a.op === 'chatHistory'
+        ? chatHistory(ws, a.selected, a.mode, a.cursor)
+        : await observe(
+            ws,
+            a.selected,
+            signal,
+            permissions.includes('approval'),
+            permissions.includes('code'),
+            permissions.includes('projects'),
+            { checkHead: a.checkHead, toolPath: permissions.includes('create') ? a.toolPath : undefined },
+          )
+    authorize()
+    return result
+  }
   const ws = selectRuns(
     workspace,
     a.op === 'list' || (a.op === 'locate' && a.resume) ? undefined : run,
-    ['list', 'observe', 'chatHistory'].includes(a.op),
+    a.op === 'list',
   )
   if (a.op === 'session') need(!role, 'Only a user can attach interactively')
   if (role) need(role === 'leader' || ['status', 'diff', 'locate'].includes(a.op), 'Worker cannot inspect this Run')
-  if (a.op === 'chatHistory') {
-    need(!role, 'Only a user can observe Runs')
-    const { chatHistory } = await import('./observe.ts')
-    return chatHistory(ws, a.selected, a.mode, a.cursor)
-  }
-  if (a.op === 'observe') {
-    need(!role, 'Only a user can observe Runs')
-    const { devicePermissions } = await import('../../../../devices/scope.ts')
-    const { observe } = await import('./observe.ts')
-    const observer = a.approval
-    const permissions = observer
-      ? devicePermissions(workspace, observer.origin, observer.device, observer.revision)
-      : []
-    return observe(
-      ws,
-      a.selected,
-      signal,
-      permissions.includes('approval'),
-      permissions.includes('code'),
-      permissions.includes('projects'),
-      { checkHead: a.checkHead, toolPath: permissions.includes('create') ? a.toolPath : undefined },
-    )
-  }
   if (a.op === 'list') {
     need(!role, 'Only a user can list Runs')
     return listRuns(ws)
   }
   const dir = await locate(ws, { ...a, run })
-  if (a.op === 'locate') return dir
+  if (role && runId) need(boundId(dir) === runId, 'Wrong Run')
+  if (a.op === 'locate') {
+    if (runId) need(identity(dir) === runId, 'Run replaced. Reopen Fleet before continuing.')
+    return dir
+  }
   if (role) {
     need(text(turn) && text(run), 'Missing active turn')
     if (role === 'review') {

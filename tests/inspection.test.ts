@@ -7,7 +7,7 @@ import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
-import { cli, repo, sid, task, testFolder } from './helpers.ts'
+import { codexPolicy, cli, repo, sid, task, testFolder } from './helpers.ts'
 import { pollView } from '../src/store/view.ts'
 import { commands, help } from '../src/cli/help.ts'
 import { adapters } from '../src/agents/adapters.ts'
@@ -356,7 +356,7 @@ test('live smoke is opt-in, checks identity and recall in a per-turn and a live 
     require('readline').createInterface({input:process.stdin}).on('line',line=>{
       const msg=JSON.parse(line)
       if(msg.method==='initialize') return send({id:msg.id,result:{}})
-      if(msg.method==='thread/start') return send({id:msg.id,result:{thread:{id:${JSON.stringify(sid)}}}})
+      if(msg.method==='thread/start') return send({id:msg.id,result:{${codexPolicy()},thread:{id:${JSON.stringify(sid)}}}})
       if(msg.method!=='turn/start') return
       const id='t'+(++turn), text=recall(msg.params.input[0].text)
       send({id:msg.id,result:{turn:{id}}})
@@ -429,7 +429,7 @@ test('status asks Git a fixed number of questions however many tasks depend on e
   t.after(() => {
     process.env.PATH = original
   })
-  const { next: view } = await pollView(path.join(r.cwd, '.git/fleet-node/demo'))
+  const { next: view } = await pollView(r.runDir())
   const calls = fs.readFileSync(count, 'utf8').length / 2
   assert.equal(view.progress.ready.length, 12)
   assert.deepEqual(view.progress.integrate, [])

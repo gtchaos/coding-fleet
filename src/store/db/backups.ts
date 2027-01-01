@@ -1,6 +1,7 @@
+import { verifySources } from './runs/sources.ts'
+import { creationTables, catalogTables } from './schema/create-workspace-tables-sql.ts'
 import * as optional from './schema/optional.ts'
-import { verifyCurrentLayout } from './schema/upgrade.ts'
-import { activityTables } from './schema/create-activity-tables-sql.ts'
+import { verifyCurrentLayout } from './schema/profile.ts'
 import { activeTurn } from './schema/create-conversation-tables-sql.ts'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -59,6 +60,7 @@ function verify(db: DatabaseSync) {
   db.exec('PRAGMA trusted_schema=OFF')
   checkVersion(db)
   verifyCurrentLayout(db)
+  verifySources(db)
   for (const name of [
     'runs',
     'leader_history',
@@ -317,10 +319,9 @@ export function maintenance() {
 
 // Never discard the identity of a request that a disconnected client can still retry.
 export function rememberRemoved(db: DatabaseSync, id?: string) {
-  db.exec(optional.deletedTable)
   db.exec(optional.discardedRequests)
   db.exec(optional.retiredRevisions)
-  db.prepare(`INSERT OR IGNORE INTO deleted_launches SELECT home,launch_key FROM runs
+  db.prepare(`INSERT OR IGNORE INTO deleted_launches SELECT workspace_id,origin_root_id,launch_key FROM runs
     WHERE launch_key IS NOT NULL AND (? IS NULL OR id=?)`).run(id ?? null, id ?? null)
   db.prepare(`INSERT OR IGNORE INTO discarded_requests SELECT r.caller_fingerprint,r.request_id
     FROM mutation_receipts r JOIN messages m ON m.id=r.message_id WHERE ? IS NULL OR m.run_id=?`).run(
@@ -329,6 +330,26 @@ export function rememberRemoved(db: DatabaseSync, id?: string) {
   )
   db.exec(`INSERT OR IGNORE INTO retired_revisions SELECT max(revision) FROM runs HAVING count(*)>0;
     DELETE FROM retired_revisions WHERE revision < (SELECT max(revision) FROM retired_revisions)`)
+}
+
+// SELECT * also returns generated columns. Copy only stored columns and let
+// SQLite recompute catalog constraints from the restored evidence.
+export function restoreRows(db: DatabaseSync, name: string, merge: boolean) {
+  need(/^[a-z_]+$/.test(name), 'Unexpected profile table')
+  const columns = db.prepare('SELECT name FROM pragma_table_info(?,?) ORDER BY cid')
+  const names = (schema: string) =>
+    columns
+      .all(name, schema)
+      .map((row) => {
+        const field = String(row.name)
+        need(/^[a-z_][a-z0-9_]*$/.test(field), 'Unexpected profile column')
+        return '"' + field + '"'
+      })
+      .join(',')
+  const fields = names('main')
+  need(fields && fields === names('saved'), 'Snapshot columns differ for ' + name)
+  const insert = merge ? 'INSERT OR IGNORE' : 'INSERT'
+  db.exec(`${insert} INTO main.${name} (${fields}) SELECT ${fields} FROM saved.${name}`)
 }
 
 // Keep the database inode and WAL. Replacing the file would leave attached clients writing to a detached database.
@@ -350,7 +371,10 @@ export async function restore(id: string, signal: AbortSignal) {
   // Open a matching profile or initialize a fresh one before the safety snapshot.
   transaction(() => {})
   const db = maintenance()
+  let release
   try {
+    release = acquire(path.dirname(databaseFile()), 'provisioning', false)
+    need(release, 'Workspace creation in progress. Retry restore when idle.')
     const version = () => db.prepare('PRAGMA data_version').get()!.data_version
     const before = version()
     const safety = await snapshot('safety')
@@ -365,7 +389,11 @@ export async function restore(id: string, signal: AbortSignal) {
       // The whole profile returns to the snapshot: a Run and the conversation
       // that started it come from the same moment, so nothing is merged.
       const names = [
+        ...catalogTables,
+        ...creationTables,
         'runs',
+        'run_task_folders',
+        'run_sources',
         'leader_history',
         'messages',
         'deliveries',
@@ -389,6 +417,7 @@ export async function restore(id: string, signal: AbortSignal) {
         'discarded_requests',
         'retired_revisions',
         'conversations',
+        'device_bots',
         'automations',
         'conversation_items',
         'automation_schedules',
@@ -400,7 +429,13 @@ export async function restore(id: string, signal: AbortSignal) {
         'retired_chat_requests',
       ]
       // What was removed stays removed, and a used request key stays used.
-      const merge = new Set(['deleted_launches', 'discarded_requests', 'retired_revisions', 'retired_chat_requests'])
+      const merge = new Set([
+        'catalog_requests',
+        'deleted_launches',
+        'discarded_requests',
+        'retired_revisions',
+        'retired_chat_requests',
+      ])
       for (const schema of ['main', 'saved']) {
         for (const row of db
           .prepare('SELECT name FROM ' + schema + ".sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'")
@@ -408,7 +443,6 @@ export async function restore(id: string, signal: AbortSignal) {
           need(names.includes(String(row.name)), 'Unknown profile table. Restore with the matching version.')
       }
       db.exec('PRAGMA defer_foreign_keys=ON')
-      if (!table(db, 'run_visits')) db.exec(activityTables)
       for (const sql of Object.values(optional)) db.exec(sql)
       rememberRemoved(db)
       db.exec(`INSERT OR IGNORE INTO retired_chat_requests
@@ -423,10 +457,13 @@ export async function restore(id: string, signal: AbortSignal) {
       for (const name of names.slice().reverse()) if (!merge.has(name)) db.exec('DELETE FROM main.' + name)
       for (const name of names) {
         if (!table(db, name, 'saved') || name === 'run_viewers') continue
-        db.exec(
-          (merge.has(name) ? 'INSERT OR IGNORE' : 'INSERT') + ' INTO main.' + name + ' SELECT * FROM saved.' + name,
-        )
+        restoreRows(db, name, merge.has(name))
       }
+      db.prepare('UPDATE catalog_state SET generation=? WHERE singleton=1').run(randomUUID())
+      // No restored request can resume. Keep ambiguous allocations for inspection, but
+      // an unused reservation has no checkout to protect.
+      db.exec(`UPDATE workspace_allocations SET phase='released' WHERE phase='planned';
+        UPDATE workspace_creations SET state='retained' WHERE state='pending'`)
       // Keep the original route for receipt matching, never its native session:
       // it may hold later turns than the snapshot. The owner resumes each one.
       db.exec('UPDATE conversations SET paused=1,session=NULL')
@@ -454,13 +491,14 @@ export async function restore(id: string, signal: AbortSignal) {
         db.prepare('UPDATE conversation_items SET attempt_id=? WHERE id=?').run(attempt, input.id)
       }
       need(!db.prepare('PRAGMA main.foreign_key_check').get(), 'Invalid restored references')
-      db.exec(`DELETE FROM deleted_launches WHERE (home,launch_key) IN (SELECT home,launch_key FROM runs WHERE launch_key IS NOT NULL);
+      db.exec(`DELETE FROM deleted_launches WHERE (workspace_id,origin_root_id,launch_key) IN (SELECT workspace_id,origin_root_id,launch_key FROM runs WHERE launch_key IS NOT NULL);
         DELETE FROM discarded_requests WHERE (caller_fingerprint,request_id) IN (SELECT caller_fingerprint,request_id FROM mutation_receipts);
         DELETE FROM retired_chat_requests WHERE (caller,request_id) IN (SELECT caller,request_id FROM conversation_items)`)
       db.exec('UPDATE runs SET revision=max(revision,coalesce((SELECT max(revision) FROM retired_revisions),0))+1')
       return { restored: id, safety: safety?.id }
     })
   } finally {
+    release?.()
     db.close()
   }
 }

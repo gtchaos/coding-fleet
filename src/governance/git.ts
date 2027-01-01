@@ -23,6 +23,13 @@ const gitArgs = (repo: string, args: string[]) => [
   'core.whitespace=blank-at-eol,blank-at-eof,space-before-tab',
   ...args,
 ]
+export function discoveryEnvironment() {
+  // An agent or Git hook may have inherited another checkout's environment.
+  const env: NodeJS.ProcessEnv = { ...process.env, LC_ALL: 'C' }
+  for (const key of Object.keys(env)) if (key.startsWith('GIT_')) delete env[key]
+  return env
+}
+
 export function gitResult(repo: string, args: string[], env: NodeJS.ProcessEnv = process.env) {
   const p = spawnSync('git', gitArgs(repo, args), { env, maxBuffer: 32 * 1024 * 1024 })
   if (p.error) throw p.error
@@ -54,6 +61,12 @@ export async function pollGit(repo: string, args: string[], gitPath = process.en
   })
   return stdout.trim()
 }
+export function requireDirectBranch(root: string, ref: string) {
+  // rev-parse follows symbolic refs and may accept another spelling on a case-insensitive volume.
+  const refs = git(root, 'for-each-ref', '--format=%(refname):%(symref)', ref).split('\n')
+  need(refs.includes(ref + ':'), 'Use a direct integration branch with its exact name')
+}
+
 export function planRef(s: Run) {
   need(s.ref, 'Initialize a plan first')
   return s.ref
@@ -365,6 +378,7 @@ export function integrate(
   accepted: string,
   label: string,
 ): { integrated: boolean; head: string; reason?: string } {
+  requireDirectBranch(root, ref)
   const head = commit(root, ref)
   if (ancestor(root, accepted, head)) return { integrated: true, head }
   const full = ref
@@ -389,6 +403,8 @@ export function integrate(
     if (!gitResult(checkout, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']).status)
       return { integrated: false, head, reason: 'Another merge is unfinished in ' + checkout + '. Commit it first' }
     // The branch is checked out, so its files must move with it.
+    need(git(checkout, 'symbolic-ref', '--no-recurse', 'HEAD').trim() === full, 'Integration checkout changed')
+    requireDirectBranch(root, ref)
     const p = gitResult(checkout, ['merge', '--no-edit', '-q', '-m', message, accepted])
     if (p.status) {
       gitResult(checkout, ['merge', '--abort'])
@@ -418,6 +434,6 @@ export function integrate(
     if (made.status) return fail(made, 'Merge commit failed')
     next = made.stdout.toString().trim()
   }
-  const moved = gitResult(root, ['update-ref', '-m', message, full, next, head])
+  const moved = gitResult(root, ['update-ref', '--no-deref', '-m', message, full, next, head])
   return moved.status ? fail(moved, 'Integration branch moved') : { integrated: true, head: next }
 }

@@ -25,6 +25,28 @@ export const methods = {
   decision: { permission: 'decision', fields: ['runId', 'gate', 'message'] },
   stop: { permission: 'stop', fields: ['runId', 'name', 'attempt'] },
 } as const
+// Device conversation effects are closed over the paired target. A launch
+// cannot carry a second target, a catalog edit or a native policy override.
+export const conversationMethods = {
+  usage: { permission: 'read', fields: [] },
+  automations: { permission: 'read', fields: [] },
+  list: { permission: 'read', fields: ['inbox'] },
+  agents: { permission: 'create', fields: ['options', 'tool'] },
+  createBot: { permission: 'create', fields: ['id', 'name', 'role', 'agent', 'provider', 'execution', 'model'] },
+  preview: { permission: 'read', fields: ['conversation'] },
+  history: { permission: 'read', fields: ['conversation', 'before', 'limit'] },
+  attachment: { permission: 'read', fields: ['conversation', 'item', 'marker'] },
+  receipt: { permission: 'chat', fields: ['requestId'] },
+  send: { permission: 'chat', fields: ['conversation', 'requestId', 'body', 'attachments'] },
+  create: {
+    permission: 'create',
+    fields: ['requestId', 'body', 'agent', 'provider', 'execution', 'model', 'attachments', 'bot'],
+  },
+  markRead: { permission: 'chat', fields: ['conversation', 'item'] },
+  stop: { permission: 'stop', fields: ['conversation', 'attempt'] },
+  answer: { permission: 'approval', fields: ['conversation', 'attempt', 'request', 'choice'] },
+} as const satisfies Record<string, { permission: Capability; fields: readonly string[] }>
+
 export function exactFields(a: Record<string, unknown>, keys: readonly string[]) {
   return (
     !!a &&
@@ -45,11 +67,11 @@ export function isAction(value: string): value is Action {
 }
 export const uploadLimit = 8 * 1024 * 1024
 export const uploadCount = 6
-interface Upload {
+export interface Upload {
   name: string
   bytes: string
 }
-function validUploads(files: unknown): files is Upload[] {
+export function validUploads(files: unknown): files is Upload[] {
   if (!Array.isArray(files) || !files.length || files.length > uploadCount) return false
   let size = 0
   for (const file of files) {

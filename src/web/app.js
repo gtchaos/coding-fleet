@@ -1,3 +1,4 @@
+const header = document.querySelector('header')
 const main = document.querySelector('main')
 const content = document.querySelector('#content')
 const form = document.querySelector('form')
@@ -6,6 +7,15 @@ const project = document.querySelector('#project')
 const statusLabel = document.querySelector('#status')
 const code = document.querySelector('#code')
 const error = document.querySelector('#error')
+document.documentElement.lang = fleetLabel('en', 'zh-Hans')
+form.querySelector('#pair-hint').textContent = fleetLabel(
+  'Enter the code from your computer within five minutes.',
+  '输入电脑上显示的配对码，五分钟内有效。',
+)
+form.querySelector('#pair-help').textContent = fleetLabel('Run on your computer to get a code', '如何获取配对码')
+form.querySelector('label').textContent = fleetLabel('Pairing code', '配对码')
+form.querySelector('button[type=submit]').textContent = fleetLabel('Connect to Fleet', '连接 Fleet')
+form.querySelector('.cancel').textContent = fleetLabel('Cancel', '取消')
 if (location.protocol === 'https:')
   document.querySelector('#pair-command').textContent += ' --origin ' + location.origin
 // Keep stream and mutations on one credential for this page lifetime.
@@ -27,18 +37,44 @@ function showConnection() {
   const line = content.querySelector('.connection-info')
   if (!line) return
   const details = [statusLabel.textContent]
-  if (connection.frame) details.push('Last update ' + connection.frame.toLocaleTimeString())
-  if (connection.latency !== undefined) details.push('First snapshot ' + connection.latency + ' ms')
-  if (connection.issue) details.push('Last interruption: ' + connection.issue)
+  if (connection.frame) details.push(fleetLabel('Last update ', '更新于 ') + connection.frame.toLocaleTimeString())
+  if (connection.latency !== undefined)
+    details.push(fleetLabel('First snapshot ', '首次加载 ') + connection.latency + ' ms')
+  if (connection.issue) details.push(fleetLabel('Last interruption: ', '上次中断 · ') + connection.issue)
   line.textContent = details.join(' · ')
 }
 function status(text) {
-  statusLabel.textContent = text
+  // A sheet owns its title while the host is being checked. Keep actual
+  // connection failures visible, including when the sheet is still opening.
+  const openingSheet = tab === 6 && fleetChats.isSheet(history.state?.conversation)
+  header.hidden =
+    text === 'Paused' || (text === 'Connecting' && (!data || openingSheet || !!content.querySelector('.phone-title')))
+  statusLabel.dataset.live = String(text === 'Live')
+  statusLabel.textContent = fleetLabel(
+    text,
+    {
+      Live: '已连接',
+      Connecting: '连接中',
+      Offline: '离线',
+      Paused: '已暂停',
+      Unavailable: '暂不可用',
+      Reconnecting: '重新连接中',
+      'Not paired': '未配对',
+      'Rate limited': '请稍后再试',
+    }[text] ?? text,
+  )
   statusLabel.classList.toggle('live', text === 'Live')
   if (['Offline', 'Rate limited', 'Unavailable', 'Reconnecting'].includes(text))
     connection.issue =
-      (text === 'Reconnecting' ? 'Stream interrupted' : text) + ' at ' + new Date().toLocaleTimeString()
+      (text === 'Reconnecting' ? fleetLabel('Stream interrupted', '连接中断') : statusLabel.textContent) +
+      fleetLabel(' at ', ' ') +
+      new Date().toLocaleTimeString()
   showConnection()
+  const host = content.querySelector('.host-connection')
+  if (host) {
+    host.dataset.live = String(text === 'Live')
+    host.textContent = statusLabel.textContent
+  }
 }
 const lifecycle = fleetConnection.lifecycle(globalThis, connect)
 const { disconnect } = lifecycle
@@ -48,10 +84,13 @@ function resume() {
   lifecycle.resume(!data)
 }
 function forgetPairing(card) {
-  button(card, 'Forget on this browser', () => {
+  button(card, fleetLabel('Forget on this browser', '从此浏览器移除'), () => {
     if (
       !window.confirm(
-        'Remove this pairing and its drafts from this browser? Host access and running work will continue.',
+        fleetLabel(
+          'Remove this pairing and its drafts from this browser? Host access and running work will continue.',
+          '移除本浏览器的配对和草稿？电脑端授权仍然有效，正在运行的任务会继续。',
+        ),
       )
     )
       return
@@ -59,7 +98,13 @@ function forgetPairing(card) {
     pair()
   })
 }
+function expiredWorkspace(info) {
+  if (!info?.primary) return pair()
+  disconnect()
+  fleetWorkspaces.unavailable(info.primary)
+}
 function pair(renew = false) {
+  navigation.close()
   fleetWorkbench.detachTerminal()
   fleetWorkbench.closePreview()
   extras.close()
@@ -81,7 +126,9 @@ function pair(renew = false) {
     if (credential === fleetTarget.load()?.token) fleetTarget.forget()
     credential = null
   }
-  form.querySelector('h1').textContent = renew ? 'Update pairing' : 'Pair this device'
+  form.querySelector('h1').textContent = renew
+    ? fleetLabel('Update pairing', '更新配对')
+    : fleetLabel('Pair this device', '配对这台设备')
   form.querySelector('.cancel').hidden = !renew
   code.value = error.textContent = ''
   history.replaceState(null, '')
@@ -94,7 +141,7 @@ function pair(renew = false) {
   replyPreview = undefined
   content.replaceChildren()
   back.hidden = true
-  nav.hidden = true
+  quick.hidden = nav.hidden = true
   search.hidden = true
   filter.value = ''
   filter.hidden = true
@@ -118,10 +165,16 @@ form.onsubmit = async (event) => {
         const pending = code.value
         pair()
         code.value = pending
-        error.textContent = 'Previous access expired. Tap Connect to Fleet to pair again.'
+        error.textContent = fleetLabel(
+          'Previous access expired. Tap Connect to Fleet to pair again.',
+          '授权已过期，请点「连接 Fleet」重新配对。',
+        )
         return
       }
-      error.textContent = 'Invalid or expired code. Request a new code for this address.'
+      error.textContent = fleetLabel(
+        'Invalid or expired code. Request a new code for this address.',
+        '配对码无效或已过期，请在电脑上重新获取。',
+      )
       return
     }
     if (!res.ok) throw Error()
@@ -129,11 +182,15 @@ form.onsubmit = async (event) => {
     if (!/^[A-Za-z0-9_-]{43}$/.test(token)) throw Error()
     await fleetTarget.save(token, previous)
     credential = token
+    fleetSettings.apply()
     code.value = ''
     form.hidden = true
     connect(true)
   } catch {
-    error.textContent = 'Pairing unavailable. Check your connection and reload to sign in again.'
+    error.textContent = fleetLabel(
+      'Pairing unavailable. Check your connection and reload to sign in again.',
+      '配对失败，请检查网络后重新加载。',
+    )
   }
 }
 // A callback from an old stream must never replace the newly selected Run.
@@ -142,8 +199,10 @@ async function connect(navigation = false) {
   const token = credential
   if (!token) return pair()
   if (document.hidden) return status('Paused')
+  if (tab === 6 && fleetChats.isSheet(history.state?.conversation)) fleetChats.prepareSheet()
   if (!navigator.onLine) return status('Offline')
-  status('Connecting')
+  if (tab !== 6 || topic.hidden || header.hidden || fleetChats.isSheet(history.state?.conversation))
+    status('Connecting')
   const active = new AbortController()
   lifecycle.begin(active)
   const saved = fleetTarget.load()
@@ -168,7 +227,7 @@ async function connect(navigation = false) {
       add(card, 'small', info.origin)
       add(card, 'small', info.host + ' · ' + info.features.join(', '))
       add(card, 'p', info.allow.join(' · ') || 'Connected · status only')
-      button(card, 'Update pairing', () => pair(true))
+      button(card, fleetLabel('Update pairing', '更新配对'), () => pair(true))
       forgetPairing(card)
       if (info.allow.includes('terminal')) fleetWorkbench.terminalView(add(content, 'div', '', 'workbench'))
     } catch (error) {
@@ -210,6 +269,10 @@ async function connect(navigation = false) {
     })
     if (lifecycle.current !== active) return
     if (response.status === 401) return pair()
+    if (response.status === 403 && saved?.info.primary) {
+      disconnect()
+      return fleetWorkspaces.unavailable(saved.info.primary)
+    }
     code = response.status
     if (!response.ok) throw Error()
     const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
@@ -236,7 +299,7 @@ async function connect(navigation = false) {
           }
           continue
         }
-        if (record.startsWith('event: expired')) return pair()
+        if (record.startsWith('event: expired')) return expiredWorkspace(saved?.info)
         if (record.startsWith('event: reply\ndata: ')) {
           if (!live) continue
           replyPreview = JSON.parse(record.slice('event: reply\ndata: '.length))
@@ -245,16 +308,25 @@ async function connect(navigation = false) {
         }
         if (!record.startsWith('data: ')) continue
         const frame = JSON.parse(record.slice(6))
-        if (saved && frame.device !== saved.info.id) throw Error('Device changed')
+        if (
+          !saved ||
+          frame.device !== saved.info.id ||
+          !frame.target ||
+          !fleetTarget.matches(saved.info, frame.target)
+        ) {
+          active.abort()
+          return pair(true)
+        }
         data = frame
         fleetInbox.loadDrafts(data.device)
         syncHistory(data.snapshot.current)
         replyPreview = data.preview
         if (!live) {
-          if (tab === 5 && !selected) content.replaceChildren()
+          if ([5, 9, 10].includes(tab) && !selected) content.replaceChildren()
           refresh()
           connection.frame = new Date()
           connection.latency = Math.max(0, connection.frame.getTime() - started)
+          connection.stream = active
         }
         live = true
         failures = 0
@@ -285,7 +357,24 @@ function add(parent, tag, text, cls = '') {
   return el
 }
 const icons = {
+  usage: 'M4 19a10 10 0 1 1 16 0M12 15l5-7M12 15h.1',
+  automation: 'm14 2-11 12h8l-1 8 11-13h-8z',
+  tasks: 'm3 6 1 1 3-3m4 2h10M3 12l1 1 3-3m4 2h10M3 18l1 1 3-3m4 2h10',
+  computer: 'M4 5h16v12H4zM2 19h20',
+  appearance: 'M20 15a9 9 0 0 1-11-11 9 9 0 1 0 11 11M17 3v6m-3-3h6',
+  browser: 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M2 12h20M12 2q-9 10 0 20 9-10 0-20',
+  info: 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M12 11v6m0-10h.1',
+  external: 'M7 7h10v10M17 7 7 17',
+  feed: 'M2 14 5 5q.3-1 1.5-1h11q1.2 0 1.5 1l3 9v4q0 2-2 2H4q-2 0-2-2zM2 14h6l2 3h4l2-3h6l-3-9q-.3-1-1.5-1h-11Q5.3 4 5 5z',
+  chat: 'M6 4h12q4 0 4 4v7q0 4-4 4h-3l-3 3-3-3H6q-4 0-4-4V8q0-4 4-4z',
+  settings:
+    'M10 2h4l.7 2.6 2.2 1.3 2.7-.7 2 3.5-2 2v2.6l2 2-2 3.5-2.7-.7-2.2 1.3L14 22h-4l-.7-2.6-2.2-1.3-2.7.7-2-3.5 2-2v-2.6l-2-2 2-3.5 2.7.7 2.2-1.3zM15.5 12a3.5 3.5 0 1 0-7 0 3.5 3.5 0 1 0 7 0',
+  grip: 'M9 6h.1M15 6h.1M9 12h.1M15 12h.1M9 18h.1M15 18h.1',
+  lock: 'M5 10h14v11H5zM8 10V7a4 4 0 1 1 8 0v3',
+  bots: 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M9 11v2m6-2v2',
+  refine: 'M3 6h18M6 12h12M10 18h4',
   plus: 'M5 12h14M12 5v14',
+  close: 'M6 6l12 12M18 6 6 18',
   photo:
     'M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM3 17l6-6 4 4 3-3 5 5M16 7a1.5 1.5 0 1 0 0 3 1.5 1.5 0 1 0 0-3',
   more: 'M4 11a1 1 0 1 0 0 2 1 1 0 1 0 0-2 M12 11a1 1 0 1 0 0 2 1 1 0 1 0 0-2 M20 11a1 1 0 1 0 0 2 1 1 0 1 0 0-2',
@@ -352,24 +441,79 @@ window.addEventListener('popstate', (event) => {
 const back = document.querySelector('#back')
 icon(back, 'arrow')
 back.onclick = () => (history.state?.run || history.state?.child ? history.back() : go(tab >= 3 ? 2 : tab))
-function openTool(page, runId = '') {
+function openTool(page, runId = '', settings) {
   history.replaceState(fleetTarget.state({ ...history.state, page: tab }), '')
-  history.pushState(fleetTarget.state({ page, child: true, ...(page === 3 ? { codeRun: runId } : {}) }), '')
+  history.pushState(fleetTarget.state({ page, child: true, settings, ...(page === 3 ? { codeRun: runId } : {}) }), '')
   go(page)
 }
-Array.from(nav.children).forEach((button, index) => {
-  icon(button, ['runs', 'bell', 'more'][index])
-  button.onclick = () => {
-    if (selected && history.state?.run) {
-      returnTab = index
-      history.back()
-    } else go(index)
+const quick = document.querySelector('#quick')
+const lookup = document.querySelector('#lookup')
+function searchField(box, input) {
+  input.type = 'text'
+  input.setAttribute('role', 'searchbox')
+  input.enterKeyHint = 'search'
+  input.autocomplete = 'off'
+  input.autocapitalize = 'none'
+  input.spellcheck = false
+  icon(box, 'search')
+  function reset() {
+    input.value = ''
+    input.oninput?.()
   }
+  const clear = button(
+    box,
+    '',
+    () => {
+      reset()
+      input.focus({ preventScroll: true })
+    },
+    'clear-search',
+  )
+  clear.setAttribute('aria-label', fleetLabel('Clear search', '清空搜索'))
+  clear.onpointerdown = (event) => event.preventDefault()
+  icon(clear, 'close')
+  input.onkeydown = (event) => {
+    if (event.isComposing) return
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      reset()
+    }
+    if (event.key === 'Enter' || event.key === 'Escape') input.blur()
+  }
+}
+searchField(document.querySelector('#quick .search-field'), lookup)
+const startChat = document.querySelector('#start')
+const narrow = document.querySelector('#narrow')
+icon(narrow, 'refine')
+icon(startChat, 'plus')
+const pages = [0, 1, 2, 7, 8, 9, 10, 11]
+const headings = [
+  fleetLabel('Chats', '对话'),
+  fleetLabel('Activity', '活动'),
+  fleetLabel('More', '更多'),
+  fleetLabel('Code', '代码'),
+  fleetLabel('Terminal', '终端'),
+  fleetLabel('Host', '电脑'),
+  '',
+  fleetLabel('Updates', '动态'),
+  'Bots',
+  fleetLabel('Usage', '使用情况'),
+  fleetLabel('Automations', '自动化'),
+  fleetLabel('Tasks', '任务'),
+]
+const navigation = fleetNavigation(nav, headings, (index) => {
+  if (selected && history.state?.run) {
+    returnTab = index
+    history.back()
+  } else if (!pages.includes(index)) openTool(index)
+  else go(index)
 })
 const badge = add(nav.children[1], 'span', '', 'count')
 function go(index, id = '') {
+  navigation.close()
   if (tab === 6 && index !== 6) fleetChats.leave()
   const saved = fleetTarget.load()?.info
+  if (index === 2 && saved?.features?.includes('conversations')) index = 7
   if (saved?.features?.length) fleetTarget.remember('selection', index === 6 ? undefined : { page: index, run: id })
   fleetWorkbench.detachTerminal()
   rememberPosition()
@@ -382,11 +526,28 @@ function go(index, id = '') {
   extras.close()
   sheet.close()
   notice.hidden = true
+  // The mobile tabs and Host all read the same workspace stream. Opening
+  // a fresh socket on every tap can exhaust the per-device stream limit.
+  const shared = (page) => pages.includes(page) || page === 5
+  const keepStream =
+    saved?.features?.includes('conversations') &&
+    !selected &&
+    !id &&
+    shared(tab) &&
+    shared(index) &&
+    connection.stream === lifecycle.current &&
+    lifecycle.current &&
+    !lifecycle.current.signal.aborted
   const restoring = selected && !id && tab === index
   if (id && !selected) listOffset = main.scrollTop
   hiddenOffset = undefined
-  if (tab !== index) filter.value = ''
-  if (!id && index < 3) history.replaceState(fleetTarget.state({ page: index }), '')
+  if (tab !== index) {
+    filter.value = lookup.value = ''
+    narrow.dataset.unread = 'false'
+    narrow.setAttribute('aria-pressed', 'false')
+  }
+  quick.hidden = true
+  if (!id && pages.includes(index)) history.replaceState(fleetTarget.state({ page: index }), '')
   tab = index
   selected = id
   replyPreview = undefined
@@ -403,9 +564,12 @@ function go(index, id = '') {
   ) {
     if (id) syncHistory(data.snapshot.current)
     render()
+  } else if (index === 6 && !fleetChats.isSheet(history.state?.conversation)) {
+    add(content, 'p', fleetLabel('Loading…', '正在加载…'))
+    button(content, fleetLabel('Back', '返回'), () => history.back(), 'plain loading-back')
   } else add(content, 'p', 'Loading…')
   if (restoring) main.scrollTop = listOffset
-  connect(true)
+  if (!keepStream) connect(true)
 }
 const clock = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' })
 function stamp(value) {
@@ -716,6 +880,11 @@ function refreshApprovals() {
   updateJumps()
 }
 function updateJumps() {
+  if (tab === 6) {
+    latest.hidden = atBottom() || !content.querySelector('article')
+    latest.textContent = '↓ Latest'
+    return
+  }
   if (!selected || !data || !thread?.keys) return
   const pinned = atBottom()
   latest.hidden = pinned || !content.querySelector('article')
@@ -846,12 +1015,13 @@ function conversation(run, current) {
     replyStatus.setAttribute('role', 'status')
   }
 }
-function messageRow(label, at, mine = false, tool) {
-  const row = add(content, 'article', '', mine ? 'mine' : 'reply')
-  if (!mine) avatar(row, tool)
+function messageRow(label, at, mine = false, tool, parent = content, botId) {
+  const row = add(parent, 'article', '', mine ? 'mine' : 'reply')
+  if (!mine && botId) fleetIndex.face(row, botId)
+  else if (!mine) avatar(row, tool)
   const block = add(row, 'div', '')
   const meta = add(block, 'small', label)
-  add(meta, 'time', stamp(at))
+  if (at) add(meta, 'time', stamp(at))
   return { row, block }
 }
 function atBottom(view = main, height = view.clientHeight) {
@@ -899,17 +1069,21 @@ function render({ position } = {}) {
       return
     }
     notify(tab === 3 ? 'This review is no longer available.' : 'Terminal access is no longer available.')
-    tab = 2
+    tab = fleetTarget.load()?.info.features?.includes('conversations') ? 7 : 2
     history.replaceState(fleetTarget.state({ page: tab }), '')
     content.replaceChildren()
   }
 
   fleetTeam.chatHeader(selected && current ? runs.find((r) => r.id === selected) : undefined, current)
-  project.textContent = tab === 3 ? 'Code' : workspace
+  const paired =
+    data.workspaceName && data.workspaceName !== workspace ? data.workspaceName + ' / ' + workspace : workspace
+  project.textContent = content.querySelector('.settings-title')?.textContent ?? (tab === 3 ? 'Code' : paired)
   badge.hidden = !needs
   badge.textContent = String(needs)
   // Keep the active file, preview and shell intact while unrelated Runs change.
+  if (!selected && tab === 0 && content.querySelector('.workspace-picker')) return
   if (!selected && tab >= 3 && content.querySelector('.workbench')) return
+  if (!selected && (tab === 9 || tab === 10) && content.querySelector('.overview')) return
   const target = fleetTarget.load()?.info
   const conversations = target?.features?.includes('conversations')
   const managed = !conversations || (target.policy?.mode === 'workers' && target.policy.permissions === 'auto')
@@ -934,15 +1108,13 @@ function render({ position } = {}) {
   }
   content.replaceChildren()
   replyView = replyStatus = undefined
-  Array.from(nav.children).forEach((button, i) => {
-    button.setAttribute('aria-current', String(i === tab))
-  })
-  nav.hidden = tab >= 3
+  navigation.update(conversations, data.allow, canReview, tab)
+  nav.hidden = !pages.includes(tab)
   search.hidden = !!selected || tab >= 2 || (!conversations && !runs.length)
   search.setAttribute('aria-label', tab === 1 ? 'Search activity' : 'Search chats')
   filter.placeholder = tab === 1 ? 'Search activity' : 'Search chats'
   if (!search.hidden && filter.value) filter.hidden = false
-  back.hidden = !selected && tab < 3
+  back.hidden = !selected && pages.includes(tab)
   back.setAttribute('aria-label', tab >= 3 ? 'Back' : 'Back to list')
   if (!selected && tab === 3) return fleetWorkbench.projectCode(add(content, 'div', '', 'workbench repository'))
   if (selected) {
@@ -968,7 +1140,25 @@ function render({ position } = {}) {
     compose('create', {}, undefined, add(start, 'div', '', 'first-message'))
     return
   }
-  const heading = add(content, 'h1', ['Chats', 'Activity', 'More', 'Code', 'Terminal', 'Host'][tab])
+  if (conversations && tab === 5 && history.state?.settings !== 'host')
+    return fleetSettings.render(history.state?.settings)
+  let heading = add(content, 'h1', headings[tab])
+  if (conversations && pages.includes(tab)) {
+    heading.className = 'phone-title'
+    search.hidden = filter.hidden = true
+    if (tab >= 9) return fleetOverview(heading, tab)
+    if (tab !== 2) {
+      if (tab === 1) fleetInbox.outboxView()
+      void fleetIndex.list(add(content, 'div', '', 'conversation-list'), heading, tab, fleetChats.select)
+      if (
+        (tab === 0 && data.workspaces && history.state?.workspaces) ||
+        tab >= 7 ||
+        (!runs.length && !(tab === 0 && managed))
+      )
+        return
+      heading = add(content, 'h2', 'Runs', 'activity-group')
+    }
+  }
   if (tab === 4) return fleetWorkbench.terminalView(add(content, 'div', '', 'workbench'))
   if (tab === 2) {
     const list = add(content, 'section', '', 'list')
@@ -980,22 +1170,21 @@ function render({ position } = {}) {
       add(info, 'small', hint)
       icon(add(row, 'span', '', 'chevron'), 'next')
     }
-    if (canReview) tool(3, 'Code', 'code', 'Files, changes and commits')
-    if (data.allow.includes('terminal')) tool(4, 'Terminal', 'terminal', 'Open a shell on this host')
+    if (canReview)
+      tool(3, fleetLabel('Code', '代码'), 'code', fleetLabel('Files, changes and commits', '文件、改动与提交'))
+    if (data.allow.includes('terminal'))
+      tool(4, fleetLabel('Terminal', '终端'), 'terminal', fleetLabel('Open a shell on this host', '在电脑上打开终端'))
     tool(
       5,
-      'Host',
+      fleetLabel('Host', '电脑'),
       'device',
-      data.allow.includes('maintain') ? 'Updates, restart and device access' : 'Connection and device access',
+      data.allow.includes('maintain')
+        ? fleetLabel('Updates, restart and device access', '更新、重启和设备访问')
+        : fleetLabel('Connection and device access', '连接和设备访问'),
     )
     return
   }
-  if (tab === 1) fleetInbox.outboxView()
-  if (tab === 0 && conversations) {
-    void fleetChats.list(add(content, 'div', '', 'conversation-list'), filter.value.trim().toLowerCase())
-    if (!runs.length && !managed) return
-    add(content, 'h2', 'Runs', 'activity-group')
-  }
+  if (tab === 1 && !conversations) fleetInbox.outboxView()
   const canCreate = managed && tab === 0 && data.allow.includes('create')
   const pending = canCreate && sessionStorage.getItem(pendingKey(device, ''))
   const offline = canCreate && [...drafts.values()].some((d) => d.outbox?.body?.agent)
@@ -1008,9 +1197,14 @@ function render({ position } = {}) {
     else add(content, 'p', 'No compatible agent available. Check the CLI setup on the host.')
   }
   if (tab === 5) {
-    const home = add(content, 'div', '', 'workbench')
+    if (conversations) {
+      heading.className = 'settings-title'
+      project.textContent = heading.textContent
+    }
+    const home = add(content, 'div', '', 'workbench host-settings')
     const connectionCard = add(home, 'section', '', 'device')
-    add(connectionCard, 'strong', 'Connection')
+    add(connectionCard, 'strong', data.computerName || fleetLabel('Connection', '连接'))
+    add(connectionCard, 'p', fleetLabel('Paired root · ', '工作区 · ') + paired)
     add(connectionCard, 'small', location.origin)
     add(connectionCard, 'p', '', 'connection-info')
     showConnection()
@@ -1019,13 +1213,42 @@ function render({ position } = {}) {
     fleetWorkbench.previews(home)
     if (data.allow.includes('agents')) fleetWorkbench.agentCard(home)
     const card = add(home, 'section', '', 'device')
-    icon(add(card, 'strong', data.allow.length ? 'Observe · ' + data.allow.join(' · ') : 'Read-only access'), 'eye')
-    add(card, 'p', 'Use a new code from your host to replace access for this browser.')
-    void fleetInbox.pushControl(card)
-    button(card, 'Update pairing', () => pair(true))
+    icon(add(card, 'strong', fleetLabel('Device access', '设备权限')), 'eye')
+    const grants = {
+      read: '查看',
+      chat: '聊天',
+      create: '新建对话',
+      decision: '决策',
+      stop: '停止',
+      approval: '批准操作',
+      terminal: '终端',
+      code: '代码',
+      maintain: '维护',
+      agents: 'Agent',
+      projects: '项目',
+      publish: '发布',
+    }
+    add(
+      card,
+      'p',
+      data.allow.map((key) => fleetLabel(key, grants[key] ?? key)).join(' · ') ||
+        fleetLabel('Read-only access', '只读'),
+    )
+    if (data.allow.includes('create') && !target?.policy)
+      add(
+        card,
+        'p',
+        fleetLabel(
+          'Auto (YOLO) can edit files and run commands without asking.',
+          '自动（YOLO）可直接修改文件、执行命令，无需逐次确认。',
+        ),
+      )
+    if (!conversations) void fleetInbox.pushControl(card)
+    button(card, fleetLabel('Update pairing', '更新配对'), () => pair(true))
     forgetPairing(card)
-    add(card, 'p', 'To disconnect this browser, run this command on the host.')
-    add(card, 'code', 'fleet pair revoke ' + fleetTarget.load().info.id)
+    const revoke = add(card, 'details', '')
+    add(revoke, 'summary', fleetLabel('Revoke access from your computer', '如何在电脑上撤销授权'))
+    add(revoke, 'code', 'fleet pair revoke ' + (target.primary?.id ?? target.id))
     return
   }
   const query = filter.value.trim().toLowerCase()
@@ -1077,6 +1300,7 @@ function render({ position } = {}) {
   }
   if (!tab && unavailable) add(content, 'p', unavailable + ' unavailable. Check Fleet on the host.')
   if (!visible.length) {
+    if (conversations) return
     const empty = add(content, 'div', '', 'empty')
     icon(empty, tab ? 'review' : 'runs')
     add(empty, 'strong', query ? 'No matches' : tab ? 'All caught up' : 'No chats yet')
@@ -1304,10 +1528,33 @@ function syncDock(current) {
 new ResizeObserver(() => {
   document.documentElement.style.setProperty('--dock-height', dock.offsetHeight + 'px')
 }).observe(dock)
+// A tap may inherit focus-visible when a dialog opens from a text field.
+document.addEventListener(
+  'pointerdown',
+  (event) => {
+    document.documentElement.toggleAttribute('data-touch', event.pointerType === 'touch')
+  },
+  true,
+)
+document.addEventListener(
+  'keydown',
+  (event) => {
+    if (event.key === 'Tab' || event.key.startsWith('Arrow')) document.documentElement.removeAttribute('data-touch')
+  },
+  true,
+)
 // Safari can pan the visual viewport independently of resizing it.
 const viewport = window.visualViewport
 function fitKeyboard() {
-  const style = document.documentElement.style
+  const root = document.documentElement
+  const style = root.style
+  // A collapsed browser toolbar also changes the viewport. Only compact
+  // the controls when a keyboard-sized part of the screen is obscured.
+  const obscured = window.innerHeight - viewport.height
+  const keyboard = viewport.scale === 1 && obscured > 120
+  root.toggleAttribute('data-keyboard', keyboard)
+  if (keyboard) style.setProperty('--keyboard-bottom', Math.max(0, obscured - viewport.offsetTop) + 'px')
+  else style.removeProperty('--keyboard-bottom')
   if (viewport.scale === 1) {
     style.setProperty('--remote-top', viewport.offsetTop + 'px')
     style.setProperty('--remote-height', viewport.height + 'px')
@@ -1317,6 +1564,8 @@ function fitKeyboard() {
   }
 }
 if (viewport) {
+  window.addEventListener('resize', fitKeyboard)
+  window.addEventListener('pageshow', fitKeyboard)
   viewport.addEventListener('resize', fitKeyboard)
   viewport.addEventListener('scroll', fitKeyboard)
   fitKeyboard()
@@ -1826,6 +2075,7 @@ function compose(action, target, gate, starter) {
 }
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
+    navigation.close()
     fleetWorkbench.detachTerminal()
     viewVersion++
     rememberPosition()
@@ -1836,6 +2086,7 @@ document.addEventListener('visibilitychange', () => {
     extras.close()
     extras.replaceChildren()
     disconnect()
+    quick.hidden = true
     hideDock()
     content.replaceChildren()
     replyPreview = replyView = replyStatus = undefined
@@ -1873,7 +2124,7 @@ function restoreView() {
   if (credential && history.state?.run) go(history.state.page ?? tab, history.state.run)
   else if (credential && history.state?.codeRun !== undefined) go(3)
   else if (credential && history.state?.page !== undefined) go(history.state.page)
-  else if (saved && !tab && (saved.terminal || saved.run || [0, 1, 2, 3, 4, 5].includes(saved.page))) {
+  else if (saved && !tab && (saved.terminal || saved.run || [...pages, 3, 4, 5].includes(saved.page))) {
     const page = saved.terminal ? 4 : (saved.page ?? 0)
     history.replaceState(
       fleetTarget.state({ page, run: saved.run, codeRun: saved.codeRun, codeMember: saved.codeMember }),
@@ -1885,6 +2136,7 @@ function restoreView() {
   else connect(true)
 }
 
+fleetSettings.apply()
 if (!scanInvitation()) restoreView()
 
 async function hostCard(card, retries = 4) {

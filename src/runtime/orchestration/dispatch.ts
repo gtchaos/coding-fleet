@@ -27,7 +27,7 @@ export function dispatch(
   host: { pid: number; id: string; verifyOnly?: boolean; once?: boolean },
   instruction?: { body: string; expected: Assignment; images?: DraftImage[] },
 ) {
-  return edit(dir, (s) => {
+  return edit(dir, (s, _, run) => {
     const { id, pid, once, verifyOnly } = host
     if (caller().role) need(actor(s) === 'leader' && !once && !instruction, 'Only a user can override dispatch')
     available(s)
@@ -53,7 +53,7 @@ export function dispatch(
       attachFiles(dir, post(s, 'user', name, body, undefined, 'message', {}, true), instruction.images)
     }
     // One command starts ready external work. Reserve only after every check above has passed.
-    if (t.state === 'pending') reserveWorktree(s, t)
+    if (t.state === 'pending') reserveWorktree(s, t, run)
     // Git may have completed after the host died. Preserve the new worktree
     // and instruction for explicit recovery instead of losing the checkout.
     if (!alive(pid)) {

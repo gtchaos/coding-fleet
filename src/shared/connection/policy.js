@@ -48,7 +48,7 @@ globalThis.fleetConnection = {
       try {
         return await submit()
       } catch (error) {
-        if (['400', '403', '404', '409'].includes(error.message)) throw error
+        if (['400', '403', '404', '409', '422'].includes(error.message)) throw error
       }
     }
     if (active()) return lookup().catch(() => null)

@@ -87,6 +87,8 @@ Before sending your first message in a new chat, Fleet asks you to choose how to
 
 Fleet remembers your choice in `~/.coding-fleet/orchestration.db` for new chats across projects. To change the saved choice, use `/permissions` in a blank chat and confirm the new setting on your next message. Start with `fleet --permissions ask` or `fleet --permissions auto` to override the choice for that launch. Existing Conversations and Runs keep their own policy. Standalone terminals use the native CLI’s settings. The `fleet run` and `fleet init` subcommands still default to `auto`.
 
+When a live Codex thread starts or resumes, Fleet checks the working directory, sandbox mode and approval policy reported by Codex. If Codex refuses the thread or cannot confirm those settings, Fleet keeps the message pending. Check the workspace and native configuration before retrying.
+
 ### Agent support
 
 Every adapter passes the offline suite against a stand-in CLI. Its tier says how far a real CLI has exercised it. `/agents` shows support tiers. `fleet doctor` and `/doctor` also show the CLI version each adapter was checked on.
@@ -133,7 +135,9 @@ Type `/` to browse available actions. Pending decisions appear first. Use `/help
 | `/follow MESSAGE` | Choose the linked Run and confirm a message to its leader. |
 | `/answer MESSAGE` | Select an open leader question and reply to that question. Tool approvals stay in the Run. |
 | `/fix` | Choose a linked PR and request repair after Fleet checks its head, review, CI and remaining repair budget. |
-| `/resume` | Search saved Conversations by title and Runs by title, goal or ID in this workspace. |
+| `/workspace` | Switch to a saved workspace. Press Tab for sessions grouped by tool. Ctrl+X W opens the same picker while you are writing. |
+| `/resume` | Search saved Conversations and Runs. Tab cycles through **This workspace**, **This project** when available and **All** in your local profile. |
+| `/activity` | Open recent work across the local profile, with pending decisions first. |
 | `/agents` | Switch conversations or choose an installed agent. In a blank chat, **Auto** lets Fleet choose. Agents that require a model ask for it here. |
 | `/login claude` | Check sign-in status and start native sign-in if needed. Omit the agent to see installed tools and their status. |
 | `/model` | Before the first message, set the selected agent’s model and reasoning effort where supported. Existing Runs keep their settings. Use `/new` to start fresh. |
@@ -179,6 +183,8 @@ Signing in leaves paused tasks untouched. To resume, check the account in the na
 ## Work with agents
 
 Whoever's conversation is open gets what you type. At an empty prompt press **←** to browse the team in Command Center. **↑↓** previews each conversation, **Enter** opens the highlighted one with the cursor in its prompt, and **→** or **Esc** returns to the one you left. Use **Tab** or **Shift+Tab** to switch between **All** and **Needs you**. Each conversation keeps its own draft and reading position, and an unread mark stays until you open the conversation.
+
+Use **Ctrl+X W** to leave a draft in this window and switch workspaces. Search by name or path, then press **Enter** to open or **Esc** to cancel. The picker remembers the last open thread in each root. Browsing leaves read markers alone. If the destination changed or cannot connect, Fleet keeps the current thread. Managed work continues while you are away. Use `/ps` to reconnect to a terminal after returning. Wait for an inline `!` command to finish or stop it in `/ps` before switching. Launch permission overrides remain in effect. A draft started with `--publish` still starts a Run when you return, with automatic publication disabled.
 
 With a draft or a native terminal open, use **Ctrl+X A** to focus Command Center. Press **?** to see available actions for the highlighted row.
 
@@ -443,6 +449,8 @@ Use `fleet pr pause` to stop follow-up, `fleet pr follow --retry` to resume afte
 Use these commands in a shell for automation, inspection and recovery. Run `fleet --help` for common commands and a grouped index. Use `fleet COMMAND --help` for arguments and examples, `fleet pr create --help` for action-specific flags and `fleet --version` for the installed version. Examples use `backend` as a task name. Replace uppercase placeholders with actual values.
 
 **Which Run?** Use `fleet list` to find the saved name. Add `--run NAME` to Run operations when more than one exists, for example `fleet status backend --run run-1234abcd --json`. Use `--repo PATH` to target another checkout.
+
+Each linked Git worktree lists and opens the Runs started there. Use the original checkout to resume a Run. Run names and launch keys are unique within a workspace. Two workspaces can use the same name. In the dashboard, use `/resume` and press Tab to search across workspaces.
 
 [Setup and Runs](#setup-and-runs) · [Workers](#workers-and-sessions) · [Messages](#messages-and-decisions) · [GitHub](#checks-and-github) · [Native hosts](#native-host-commands)
 

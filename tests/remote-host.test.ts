@@ -48,7 +48,7 @@ test('managed Remote restarts an idle Runtime once, preserves pairing and fences
   const fs = await import('node:fs')
   // A moved historical Run must not prevent startup or rollback for other Runs.
   r.init()
-  fs.renameSync(r.cwd + '/.git/fleet-node/demo', r.tmp + '/moved')
+  fs.renameSync(r.runDir(), r.tmp + '/moved')
   // Offline upstream. The candidate runs an actual independent copy of the gateway and Runtime.
   const revision = 'a'.repeat(40)
   const broken = 'b'.repeat(40)
@@ -274,8 +274,9 @@ test('Remote repository only reads regular Git blobs at the displayed commit', a
   const head = r.git(r.cwd, 'rev-parse', 'HEAD')
   fs.writeFileSync(r.cwd + '/hello.txt', 'changed')
   const report = repository(r.cwd, head, undefined, { kind: 'summary' })
-  assert.match(report.diff!, /\+changed/)
-  assert.equal(repository(r.cwd, head, undefined, { kind: 'file', head, path: 'hello.txt' }).body, 'saved')
+  assert.ok('diff' in report)
+  assert.match(report.diff, /\+changed/)
+  assert.deepEqual(repository(r.cwd, head, undefined, { kind: 'file', head, path: 'hello.txt' }), { body: 'saved' })
   for (const path of ['outside', '../hello.txt', '.git/config', 'HEAD:hello.txt'])
     assert.throws(() => repository(r.cwd, head, undefined, { kind: 'file', head, path }))
   assert.throws(() => repository(r.cwd, head, undefined, { kind: 'file', head: 'other', path: 'hello.txt' }))
@@ -289,7 +290,7 @@ test('mobile worktrees are generated on the host', async (t) => {
   const { scope } = await import('../src/devices/scope.ts')
   const ws = workspace(r.cwd)
   const origin = 'https://example.test'
-  const repoGrants = deviceRegistry()
+  const repoGrants = deviceRegistry(ws)
   const target = { host: repoGrants.initialize(), workspace: scope(ws, origin), origin, page: origin }
   const grant = repoGrants.issue(target, ['projects']).grant
   const list = (branch: string, device = grant.id) =>
@@ -326,7 +327,7 @@ test('agent commands are host-defined, single use and never expose raw account o
     '#!/bin/sh\nif [ "$1" = "--version" ]; then echo 1.2.3; else echo "Logged in PRIVATE"; fi\n',
     { mode: 0o700 },
   )
-  const grants = deviceRegistry()
+  const grants = deviceRegistry(ws)
   const origin = 'https://example.test'
   const target = { origin, page: origin, workspace: scope(ws, origin), host: grants.initialize() }
   const { id, revision } = grants.issue(target, ['agents']).grant

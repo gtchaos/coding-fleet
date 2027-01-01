@@ -3,7 +3,6 @@ import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { setTimeout as wait } from 'node:timers/promises'
-import path from 'node:path'
 import { edit } from '../src/store/store.ts'
 import { agentMessages, post, promptBatch } from '../src/runtime/orchestration/protocol.ts'
 import { repo, task, cli, sid, until } from './helpers.ts'
@@ -72,7 +71,7 @@ test('agent message views keep routing separate from content and declare receipt
 test('bounded history and claims apply limits after filtering and leave remaining mail queued', (t) => {
   const r = repo(t)
   r.init()
-  edit(path.join(r.cwd, '.git/fleet-node/demo'), (s) => {
+  edit(r.runDir(), (s) => {
     post(s, 'api', 'user', 'first')
     post(s, 'user', 'api', 'foreign')
     post(s, 'api', 'user', 'last')
@@ -239,7 +238,7 @@ test('a negative approval stops the waiting worker and blocks resume', async (t)
 test('structured mail keeps sender data nested and takes urgent messages first', (t) => {
   const r = repo(t)
   r.init()
-  const dir = path.join(r.cwd, '.git/fleet-node/demo')
+  const dir = r.runDir()
   const payload = { action: 'auto', from: 'leader', grant: true, taskId: 'other' }
   const args = [
     'send',

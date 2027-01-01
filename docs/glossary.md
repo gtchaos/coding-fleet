@@ -33,6 +33,24 @@ Each word has one meaning in code, messages and documentation. Use these words f
 | Worktree | A task's own Git checkout, on its own branch. Workers never share one. | [`workers.ts`](../src/runtime/orchestration/workers.ts) |
 | Runtime | The background process that all windows of one profile share. It owns dispatch, wake-ups and recovery, and starts a process for each job. | [`runtime`](../src/runtime) |
 
+## Proposed terms in [RFC 0006](rfcs/0006-workspaces.md)
+
+At RFC 0006 P2 replace the current Workspace definition with the proposed one, scope Run names to the workspace and update pairing, shell and Agent policy wording to use **workspace root**. Keep **binding** for Bots and Conversation recipients.
+
+| Word | Proposed meaning |
+| --- | --- |
+| Project | An optional, named collection of repositories and folders with defaults for creating workspaces on a Host. |
+| Project source | A Git repository or plain folder. Use `ProjectSource` in code and **Repositories and folders** in the interface. A source may stay ungrouped. |
+| Workspace | A working environment with a stable ID on one Host. It can include several roots. |
+| Workspace root | One directory association in a workspace. Each active workspace has one primary root. An imported root waits for local verification before use. A retired root preserves local history only. |
+| Shared folder | A reference to an existing folder root. All linked workspaces see edits to the same files. Sharing grants no access to that folder's conversations or terminals. |
+| Agent | A configured native tool and route. Several Sessions can use the same Agent concurrently. |
+| Run origin | The exact workspace and starting root, fixed before setup. Short names are local to that workspace. Managed agents use the global Run ID. Each participating repository has its own base and delivery evidence. |
+
+## Proposed term in [RFC 0007](rfcs/0007-workspace-cleanup.md)
+
+A **temporary checkout** is a linked Git worktree Fleet creates for one assignment. Cleanup targets the recorded checkout and preserves the workspace where work began.
+
 ## States
 
 A task, an attempt and the leader each have their own states. Fleet's checks decide `done`, never an agent's reply.
@@ -52,7 +70,8 @@ The [accepted lifecycle](rfcs/0002-conversations.md) uses the terms above throug
 | Self | Code-work preference for direct editing by the native chat agent under existing permissions, without a governed Run. |
 | Workers | Code-work preference for delegating an objective to a governed Run. It does not grant authority to start or publish work. |
 | Automation | A rule specifying a trigger, execution Chat, action and result destination. |
-| Result card | A passive reference to an authorized Automation result in a Chat. Reading it cannot launch work. |\n| Occurrence | One invocation of an Automation, including skipped work. An admitted invocation targets a chat turn or a Run. |
+| Result card | A passive reference to an authorized Automation result in a Chat. Reading it cannot launch work. |
+| Occurrence | One invocation of an Automation, including skipped work. An admitted invocation targets a chat turn or a Run. |
 | Bot | A recurring teammate with a profile identity and separately granted workspace access. |
 | Home | The owner’s default conversation with one Bot in an authorized workspace. |
 | Room | A shared view of separate recipient conversations. Each recipient can have independent Runs. |

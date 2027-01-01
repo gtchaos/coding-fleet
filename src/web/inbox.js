@@ -201,13 +201,16 @@ function outboxView() {
     else button(item, 'Check delivery', () => checkDelivery(run, draft.requestId))
   }
 }
-async function pushControl(parent) {
+async function pushControl(parent, asSwitch = false) {
   if (!navigator.serviceWorker || !window.PushManager) return
   const version = fleetTarget.generation
   const currentView = () => version === fleetTarget.generation && parent.isConnected
   const info = await request('pushKey', {})
   if (!info.key || !currentView()) return
-  const toggle = button(parent, info.enabled ? 'Disable notifications' : 'Enable notifications', async () => {
+  const label = info.enabled
+    ? fleetLabel('Disable notifications', '关闭通知')
+    : fleetLabel('Enable notifications', '启用通知')
+  const toggle = button(parent, label, async () => {
     toggle.disabled = true
     try {
       if (!info.enabled && (await Notification.requestPermission()) !== 'granted') throw Error()
@@ -236,14 +239,20 @@ async function pushControl(parent) {
       if (info.enabled) await current?.unsubscribe()
       if (parent.isConnected) {
         toggle.remove()
-        await pushControl(parent)
+        await pushControl(parent, asSwitch)
       }
     } catch {
       if (!currentView()) return
-      notify('Notifications unavailable. Check browser permissions.')
+      notify(fleetLabel('Notifications unavailable. Check browser permissions.', '通知不可用，请检查浏览器权限。'))
       toggle.disabled = false
     }
   })
+  if (asSwitch) {
+    toggle.className = 'pref-row'
+    toggle.textContent = fleetLabel('Enable notifications', '启用通知')
+    toggle.setAttribute('role', 'switch')
+    toggle.setAttribute('aria-checked', String(info.enabled))
+  }
 }
 
 globalThis.fleetInbox = { saveDraft, forgetDrafts, clearSent, loadDrafts, drain, outboxView, pushControl }

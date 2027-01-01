@@ -9,12 +9,20 @@
     <link rel="icon" href="/icon.svg">
     <link rel="manifest" href="/app.webmanifest">
     <link rel="stylesheet" href="/style.css">
+    <link rel="stylesheet" href="/client/chat.css">
     <script src="/marked.js" defer></script>
     <script src="/markdown.js" defer></script>
     <script src="/shared/connection/policy.js" defer></script>
     <script src="/shared/pairing/invitation.js" defer></script>
     <script src="/shared/terminal/policy.js" defer></script>
     <script src="/client/target.js" defer></script>
+    <script src="/client/inbox.js" defer></script>
+    <script src="/client/workspaces.js" defer></script>
+    <link rel="stylesheet" href="/client/settings.css">
+    <script src="/client/settings.js" defer></script>
+    <script src="/client/overview.js" defer></script>
+    <script src="/client/navigation.js" defer></script>
+    <script src="/client/composer.js" defer></script>
     <script src="/client/conversations.js" defer></script>
     <script src="/inbox.js" defer></script>
     <script src="/workbench.js" defer></script>
@@ -22,7 +30,7 @@
     <script src="/app.js" defer></script>
   </head>
   <body>
-    <header>
+    <header hidden>
       <div>
         <button type="button" id="back" aria-label="Back to list" hidden></button>
         <img src="/icon.svg" alt="" width="30" height="30">
@@ -36,7 +44,8 @@
       <form hidden>
         <img src="/icon.svg" alt="" width="56" height="56">
         <h1>Pair this device</h1>
-        <p>Run <code id="pair-command">fleet pair</code> on your computer. Enter the code within five minutes.</p>
+        <p id="pair-hint"></p>
+        <details><summary id="pair-help"></summary><code id="pair-command">fleet pair</code></details>
         <label for="code">Pairing code</label>
         <input id="code" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="16" required>
         <button type="submit">Connect to Fleet</button>
@@ -55,6 +64,12 @@
     <dialog id="extras" class="extras" aria-labelledby="extras-title"></dialog>
     <dialog id="preview" aria-labelledby="file-path"></dialog>
     <div role="status" id="notice" hidden></div>
+    <div id="quick" hidden>
+      <button type="button" id="narrow" hidden></button>
+      <div class="search-field"><input id="lookup" placeholder="Search chats" aria-label="Search chats"></div>
+      <button type="button" id="start" class="quick-start" hidden></button>
+    </div>
+    <div id="more-panel" hidden></div>
     <nav aria-label="Fleet" hidden>
       <button type="button">Chats</button>
       <button type="button">Activity</button>

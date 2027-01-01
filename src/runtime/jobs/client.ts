@@ -1,3 +1,4 @@
+import { managedRunId } from '../orchestration/caller.ts'
 import { boundId } from '../../store/db/runs/binding.ts'
 import { cleanEnv } from '../../agents/stream.ts'
 import { callRuntime, UncertainDelivery } from '../rpc/client.ts'
@@ -35,7 +36,7 @@ export function background(dir: string, kind: 'wake' | 'follow', runId = boundId
 
 // Foreground operations keep the caller identity in the isolated job process.
 // The server never changes its own cwd or environment.
-export async function operate<T = Fields>(request: Operation, runId = boundId(request.dir)) {
+export async function operate<T = Fields>(request: Operation, runId = boundId(request.dir) ?? managedRunId()) {
   return (
     await callRuntime({
       ...request,

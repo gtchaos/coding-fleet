@@ -64,6 +64,9 @@ export function sessionChannel(
   void done.then(admission.resolve, admission.resolve)
   return {
     admitted: admission.promise,
+    get ready() {
+      return ready && !closed && !peer?.destroyed
+    },
     send,
     done,
     detach() {

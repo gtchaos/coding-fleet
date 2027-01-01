@@ -1,3 +1,4 @@
+import { runEntries } from '../src/store/db/runs/run-store.ts'
 import { update as updateProfile } from '../src/store/settings.ts'
 import type { NewRun, PullRequest, PullRequestFollowUp } from '../src/types.ts'
 import { cli } from '../src/paths.ts'
@@ -14,6 +15,11 @@ import headless from '@xterm/headless'
 process.env.FLEET_NOTIFY = 'off'
 export const root = fileURLToPath(new URL('../', import.meta.url))
 export { cli }
+
+// A Codex app-server fixture confirms the effective policy alongside the thread.
+export function codexPolicy(params = 'msg.params') {
+  return `cwd:${params}.cwd,approvalPolicy:${params}.approvalPolicy,sandbox:{type:${params}.sandbox==='danger-full-access'?'dangerFullAccess':'workspaceWrite'}`
+}
 // A busy fake must stay active until the test has actually queued its messages.
 export const waitForMail =
   "const timer=setInterval(()=>{if(require('fs').existsSync('sent'))clearInterval(timer)},50);setTimeout(()=>process.exit(3),15000).unref()"
@@ -223,7 +229,14 @@ export function repo(t: Pick<import('node:test').TestContext, 'after'>) {
       findings: [],
       ...fields,
     })
-  const runDir = (name = 'demo') => path.join(cwd, '.git/fleet-node', name)
+  const root = fs.realpathSync(cwd)
+  const home = path.join(root, '.git/fleet-node')
+  const runDir = (name = 'demo') =>
+    withProfile(() => {
+      const entry = runEntries({ home, root }, name)[0]
+      assert.ok(entry, 'Missing Run ' + name)
+      return entry[1]
+    })
   const history = (name = 'demo'): any => withProfile(() => read(runDir(name)))
   const replaceState = (state: Record<string, unknown>) =>
     withProfile(() =>
@@ -240,6 +253,7 @@ export function repo(t: Pick<import('node:test').TestContext, 'after'>) {
     develop,
     review,
     history,
+    runDir,
     replaceState,
   }
 }

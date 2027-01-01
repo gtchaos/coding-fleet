@@ -67,6 +67,10 @@ export function discover(env = process.env) {
 export function route(input: Fields): Route {
   return hostRoute(input, process.env)
 }
+export function validModelName(model: unknown): model is string {
+  return text(model) && /^[\w][\w.:/@+() -]{0,127}$/.test(model)
+}
+
 export function hostRoute(input: Fields, env: NodeJS.ProcessEnv): Route {
   const { tool, provider, model, effort } = input ?? {}
   need(tools.includes(tool) || tool === 'native', 'Unknown agent tool')
@@ -83,7 +87,7 @@ export function hostRoute(input: Fields, env: NodeJS.ProcessEnv): Route {
   const id = adapter?.vendor ?? provider
   need(typeof id === 'string' && token.test(id) && (!provider || id === provider), 'Invalid agent provider')
   const vendor = aliases.get(id) ?? id
-  if (model !== undefined) need(text(model) && /^[\w][\w.:/@+() -]{0,127}$/.test(model), 'Invalid model')
+  if (model !== undefined) need(validModelName(model), 'Invalid model')
   if (adapter?.modelPattern) need(adapter.modelPattern.test(model ?? ''), 'Select a Gemini model from agy models')
   if (adapter && !adapter.vendor) need(model, 'A confirmed backend model is required')
   if (effort !== undefined)

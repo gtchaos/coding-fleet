@@ -5,9 +5,12 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { randomUUID } from 'node:crypto'
 import { instructions } from '../../governance/brief.ts'
 import { turnImages } from '../../store/images.ts'
+import { loadRun } from '../../store/db/runs/run-store.ts'
+import { checkoutIdentity } from '../../store/workspace.ts'
 import { edit, read } from '../../store/store.ts'
 import { mayTurn } from '../../store/rules.ts'
 import { attached, cleanEnv, identified, stranded, witness } from '../../agents/agents.ts'
+import { SessionPolicyError } from '../../agents/stream.ts'
 import { openLiveSession, supportsLive, type LiveSession } from '../../agents/live.ts'
 import { replyPreviewLimit } from './logs.ts'
 import { background } from '../jobs/client.ts'
@@ -46,8 +49,8 @@ export function createLiveLeader(
 ): LiveLeaderController {
   let writer: ReturnType<typeof claimSession>,
     remote = false
-  /** The session a CLI opened in place of the one it was asked to resume. */
-  let conflict: string | undefined
+  // A different session ID or a policy refusal blocks this launch.
+  let refused: SessionPolicyError | string | undefined
   let session: LiveSession | undefined
   let opening: Promise<LiveSession | undefined> | undefined
   let busy = false,
@@ -100,25 +103,23 @@ export function createLiveLeader(
     }
   }
 
+  function policyKey(s: Run, leader: Leader) {
+    const { tool, model, effort, transport, binary, vendor } = leader.agent
+    return JSON.stringify([tool, model, effort, transport, binary, vendor, s.permissions !== 'ask', s.root])
+  }
+
   async function ensureSession(silent = false): Promise<LiveSession | undefined> {
     if (closed || fallback) return
-    const snap = read(dir),
-      c = snap.leader
+    const { state: snap, id: run } = loadRun(dir)
+    const c = snap.leader
     if (!c || c.state === 'blocked' || attached(c) || !supportsLive(c.agent)) return
     // Another process owns the current turn. Opening its session here would give it two writers.
     if (c.state === 'running') return
     const old = latestSession(c)
-    const key = JSON.stringify([
-      c.agent.tool,
-      c.agent.model,
-      c.agent.effort,
-      c.agent.transport,
-      snap.permissions !== 'ask',
-      old ?? 'new',
-    ])
+    const key = policyKey(snap, c)
     // A turn that ran elsewhere is missing from this process's copy of the conversation.
     if (session && c.attempts.at(-1)?.id !== lastTurn) dropSession()
-    if (session && !session.closed && (!sessionKey || sessionKey === key || session.sessionId === old)) return session
+    if (session && !session.closed && sessionKey === key && (!old || session.sessionId === old)) return session
     if (session) dropSession()
     if (opening) return opening
     if (!silent) {
@@ -131,13 +132,13 @@ export function createLiveLeader(
     opening = (async () => {
       let opened: LiveSession | undefined
       remote = false
-      conflict = undefined
+      refused = undefined
       try {
         writer = claimSession(dir, 'leader', c.agent, old, { live: true })
         opened = await openLiveSession(
           c.agent,
           taskRoot(snap),
-          { ...cleanEnv(), FLEET_ROLE: 'leader', FLEET_TURN: token, FLEET_RUN: snap.name },
+          { ...cleanEnv(), FLEET_ROLE: 'leader', FLEET_TURN: token, FLEET_RUN: run },
           { old, auto: snap.permissions !== 'ask', token, signal: lifecycle.signal },
         )
         if (closed) {
@@ -146,7 +147,7 @@ export function createLiveLeader(
         }
         // Asked for one session, the CLI opened another. The lock held is not for that one, so it gets no word.
         if (old && opened.sessionId && opened.sessionId !== old) {
-          conflict = opened.sessionId
+          refused = opened.sessionId
           opened.close()
           dropSession()
           return
@@ -164,6 +165,10 @@ export function createLiveLeader(
       } catch (e) {
         opened?.close()
         dropSession()
+        if (e instanceof SessionPolicyError) {
+          refused = e
+          return
+        }
         if (e instanceof SessionBusy && e.local) {
           remote = true
           return
@@ -225,9 +230,10 @@ export function createLiveLeader(
           if (!leaderTurnRoot(s)) return
           const batch = promptBatch(due, 8)
           const old = latestSession(leader)
-          if (opened && leader.attempts.at(-1)?.id !== lastTurn) return
+          if (opened && (leader.attempts.at(-1)?.id !== lastTurn || sessionKey !== policyKey(s, leader))) return
           const sid = old ?? opened?.sessionId ?? null
           const attempt: Launched = {
+            worktreeIdentity: s.base ? checkoutIdentity(s.root) : undefined,
             id: randomUUID(),
             live: opened?.token ?? randomUUID(),
             owner: process.pid,
@@ -254,19 +260,22 @@ export function createLiveLeader(
         if (!live) {
           setStreaming(false)
           if (remote) return
-          if (conflict) {
-            // Record the turn that was refused, as a background turn that came back under another ID is recorded.
-            // No other process may take it instead: the conflict is the CLI's, whoever asks.
-            const named = conflict
+          if (refused) {
+            // A native refusal blocks the attempt. A background retry must not bypass it.
+            const reason = refused
             edit(dir, (s) => {
-              const refused = claim(s)?.attempt
-              if (!refused) return
-              fs.writeFileSync(refused.log, JSON.stringify({ type: 'session', sid: named }) + '\n', {
-                flag: 'wx',
-                mode: 0o600,
+              const attempt = claim(s)?.attempt
+              if (!attempt) return
+              const mismatch = typeof reason === 'string'
+              const log = mismatch ? JSON.stringify({ type: 'session', sid: reason }) + '\n' : ''
+              fs.writeFileSync(attempt.log, log, { flag: 'wx', mode: 0o600 })
+              if (mismatch) witness(attempt, reason)
+              finishLeaderTurn(s, {
+                ...attempt,
+                state: 'failed',
+                success: false,
+                error: mismatch ? sessionConflict(reason) : reason.message,
               })
-              witness(refused, named)
-              finishLeaderTurn(s, { ...refused, state: 'failed', success: false, error: sessionConflict(named) })
             })
             onState()
             return

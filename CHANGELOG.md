@@ -1,6 +1,33 @@
 # Coding Fleet changelog
 
-## Unreleased
+## v1.0.0 — 2027-01-01
+
+- **Breaking upgrade from v0.8.0 and earlier.** Start with a fresh Fleet profile. Schema 20 cannot open earlier databases or restore their snapshots. Keep your previous profile and backups with the matching build. See the [upgrade instructions](README.md#install).
+
+- Switch workspaces with `/workspace` or Ctrl+X W. Keep drafts in this window, browse sessions by tool and find pending decisions in `/activity`. Tab in `/resume` searches the current workspace, its Project when available or the whole local profile.
+
+- After `git init`, a newly paired Git Device can no longer read or continue earlier folder Conversations. Local history stays available. Fleet rejects queued Git Device messages addressed to those earlier chats.
+
+- Run lists, lookups and launch retries now respect the checkout that started the Run. Use `--repo PATH` to select that checkout. Separate workspaces can reuse Run names and launch keys.
+
+- **Device registry format 2.** New Git pairings and the first authenticated request from an existing Git Device pin its checkout’s Git directory. Existing permissions and expiry stay unchanged. Reconnect each Git Device to resume its queued work. Older builds cannot read the converted registry. Pair again on a fresh profile. See the [Server upgrade notes](docs/remote.md).
+
+- Web shows the paired checkout. A Device sees only the Runs and linked chat items available to that root. Saving a workspace keeps the same running shells. Older Daemons without root checks keep local access until they exit.
+
+- Runs store their files under the global Run ID. Keep using `--run NAME` or `-f NAME` to select a Run.
+
+- Plans can omit `branch` for an independent `fleet/<run-id>/integration` branch. An explicit integration branch cannot be claimed by another Run.
+
+- New worker branches use `fleet/<run-id>/tasks/<task-id>` and new multi-repository task branches use `fleet/<run-id>/project`. Fleet also uses the Run ID for new worker checkout parents and independent forks. Existing branches and checkouts stay in place. Use the recorded branch and path in `fleet history --json` instead of constructing them from a Run name.
+
+## v0.8.0 — 2027-01-01
+
+- **Breaking upgrade from v0.6.x or v0.7.0.** Start with a fresh profile. Schema 1 and its snapshots stay with the old build. See the [upgrade instructions](README.md#install) before replacing Fleet. In-place upgrades start at schema 13.
+
+- Ordinary chat now starts a Conversation. Use Self for direct work or Workers to delegate linked Runs. Save [Automations](docs/guide.md#automate-work) to run an objective manually or on a schedule.
+
+- **Workspace upgrade preview.** Open `/doctor` or run `fleet doctor` to inspect saved work before workspace ownership changes. Finish pending decisions and queued work, restore missing mounts and check conflicting Git locations. Close older Fleet processes before the v18 Store upgrade. It preserves the original project folder and ordered task checkouts. Keep a backup with its matching build.
+- In the upcoming ownership update, Run names will be local to a workspace. Sibling checkouts will no longer share short names. Devices will keep their existing permissions and target. Git access will require a matching checkout before Fleet records new evidence. A phone cannot verify saved work for you. An incompatible Terminal Daemon may require finishing existing shells first.
 
 - **Terminal access now includes every independent shell in the workspace.** Review existing Device grants before upgrading. Revoke untrusted Devices and stop old shells and native panes using the build that owns them before switching Terminal Daemon protocols. Reconnect to workspace shells through [`/ps`](docs/guide.md#return-to-a-native-terminal) or another authorized Device. Disconnecting or revoking a Device leaves the shell running.
 

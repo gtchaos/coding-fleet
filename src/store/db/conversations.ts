@@ -1,3 +1,5 @@
+import { botOpening, bindHome, isHome } from './device-bots.ts'
+import { scope as deviceScope } from '../../devices/target.ts'
 import { deviceRegistry } from '../../devices/registry.ts'
 import {
   proposalKey,
@@ -13,14 +15,15 @@ import { queuedRuns, schedules, scheduleStatus, retireCheck, type ScheduledRule 
 import { threadTitle } from '../title.ts'
 import { createHash } from 'node:crypto'
 import { imageType, type DraftImage } from '../images.ts'
-import type { DatabaseSync } from 'node:sqlite'
+import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
 import type { Run, WorkPublication } from '../../types.ts'
 import { alive } from '../../agents/agents.ts'
 import { need, text } from '../../governance/git.ts'
-import { folderHome, type workspace } from '../workspace.ts'
+import { workspace } from '../workspace.ts'
+import { origin as physicalOrigin, ensureOrigin } from './workspaces/access.ts'
+import { rootId } from './workspaces/catalog.ts'
 import { generateId } from './generated-id.ts'
 import { query, transaction } from './orchestration-connection.ts'
-import { directory } from './runs/home.ts'
 import { activeTurn } from './schema/create-conversation-tables-sql.ts'
 
 export class AutomationRevoked extends Error {
@@ -63,6 +66,7 @@ export class SessionConflict extends Error {
 }
 
 export interface ConversationOptions {
+  bot?: string
   workMode?: WorkMode
   permissions: 'ask' | 'auto'
   timeout?: number
@@ -71,6 +75,7 @@ export interface ConversationOptions {
 }
 
 interface Send {
+  expectedOrigin?: string
   options?: ConversationOptions
   conversation?: string
   request: string
@@ -111,9 +116,11 @@ interface Turn {
 
 // An obsolete question remains readable, but it must not trigger another
 // prompt. Recheck after opening the native session as well as at claim.
+const sameConversationRoot = `r.task_folder IS NULL AND r.origin_root_id=(
+  SELECT origin_root_id FROM conversations WHERE id=i.conversation_id)`
 const currentQuestion = `EXISTS (
   SELECT 1 FROM deliveries d JOIN runs r ON r.id=d.run_id
-  WHERE d.message_id=i.message_id AND d.status='outstanding' AND d.phase!='cancelled'
+  WHERE ${sameConversationRoot} AND d.message_id=i.message_id AND d.status='outstanding' AND d.phase!='cancelled'
   AND d.attempt=json_extract(r.metadata,'$.leader.attempts[#-1].id')
   AND json_extract(r.metadata,'$.ref') IS NULL
   AND json_extract(r.metadata,'$.leader.gate') IS NULL
@@ -123,7 +130,7 @@ const currentQuestion = `EXISTS (
   AND NOT EXISTS (SELECT 1 FROM archived_runs WHERE run_id=r.id))`
 const currentResult = `EXISTS (
   SELECT 1 FROM conversation_results x JOIN runs r ON r.id=x.run_id
-  WHERE x.item_id=i.id AND x.passive=0 AND x.audit_id=json_extract(r.metadata,'$.gated')
+  WHERE ${sameConversationRoot} AND x.item_id=i.id AND x.passive=0 AND x.audit_id=json_extract(r.metadata,'$.gated')
   AND x.audit_id=json_extract(r.metadata,'$.audits[#-1].id')
   AND json_extract(r.metadata,'$.audits[#-1].state')='pass'
   AND NOT EXISTS (SELECT 1 FROM archived_runs WHERE run_id=r.id))`
@@ -133,17 +140,38 @@ const currentAutomation = `EXISTS (
   WHERE rule.id=i.automation_id AND rule.revoked=0 AND origin.paused=0
   AND origin.work_mode='workers' AND origin.permissions='ask' AND ${reportAllowed}
   AND target.work_mode='workers' AND target.permissions='ask'
-  AND origin.workspace=target.workspace AND origin.owner=target.owner
+  AND origin.origin_root_id=target.origin_root_id AND origin.owner=target.owner
   AND origin.route=target.route AND origin.native_scope=target.native_scope
   AND ((rule.destination='current' AND target.id=origin.id)
     OR (rule.destination='new' AND target.id!=origin.id AND target.session IS NULL
       AND i.sequence=(SELECT min(sequence) FROM conversation_items WHERE conversation_id=target.id))))`
 const eligible = `(i.kind!='question' OR ${currentQuestion}) AND (i.kind!='result' OR ${currentResult})
  AND (i.kind!='automation' OR ${currentAutomation})`
-const queued = `i.attempt_id IS NULL AND i.kind IN ('first','send','question','result','automation') AND ${eligible}`
-const hasQueuedInput = `EXISTS (SELECT 1 FROM conversation_items i WHERE i.conversation_id=c.id AND ${queued})`
+export const queued = `i.attempt_id IS NULL AND i.kind IN ('first','send','question','result','automation') AND ${eligible}`
+// A card cannot confer access to its Run. Filter before cursor selection,
+// ordering and unread calculation, including indirect automation reports.
+// Reports point to a reply or result. A reply inherits the scope of the
+// input that started its attempt, even after the attempt has settled.
+const deviceItem = ` AND (i.kind IN ('first','send','automation') OR EXISTS (
+  SELECT 1 FROM conversation_items src
+  JOIN conversations sender ON sender.id=src.conversation_id
+  JOIN conversations target ON target.id=i.conversation_id
+  LEFT JOIN conversation_attempts turn ON src.kind='reply' AND turn.id=src.attempt_id
+  JOIN conversation_items input ON input.id=coalesce(turn.input_id,src.id)
+  LEFT JOIN messages msg ON msg.id=input.message_id
+  LEFT JOIN conversation_results result ON result.item_id=input.id
+  LEFT JOIN runs r ON r.id=coalesce(input.run_id,msg.run_id,result.run_id)
+  WHERE src.id=CASE WHEN i.kind='report'
+    THEN (SELECT source_id FROM automation_reports WHERE item_id=i.id) ELSE i.id END
+    AND sender.origin_root_id=target.origin_root_id AND sender.owner=target.owner
+    AND (input.kind IN ('first','send','automation')
+      OR (r.origin_root_id=target.origin_root_id AND r.task_folder IS NULL))))`
+const visibleAttempt = `EXISTS (SELECT 1 FROM conversation_items i WHERE i.id=a.input_id${deviceItem})`
+function hasQueuedInput(visible = '') {
+  return `EXISTS (SELECT 1 FROM conversation_items i WHERE i.conversation_id=c.id AND ${queued}${visible})`
+}
 const incoming = `(kind IN ('reply','report') OR (kind='question' AND message_id IS NOT NULL)
-  OR (kind='result' AND EXISTS (SELECT 1 FROM conversation_results WHERE item_id=conversation_items.id)))`
+  OR (kind='result' AND EXISTS (SELECT 1 FROM conversation_results WHERE item_id=i.id)))`
 const timeline = `SELECT i.id,i.request_id,i.remote_source,i.kind,i.automation_id,rule.revoked,tick.slot,tick.detail AS tick_detail,schedule.base AS check_base,i.proposal,i.created_at,i.message_id,x.audit_id,x.passive,x.rationale,a.phase,a.input_id AS reply_to,
   CASE WHEN i.image_count>0 THEN (
     SELECT json_group_array(marker ORDER BY position) FROM conversation_images WHERE item_id=i.id
@@ -202,6 +230,7 @@ export interface ConversationSummary {
   permissions: 'ask' | 'auto'
   workMode?: WorkMode
   opening: string
+  preview?: string
   title: string
   updatedAt: string
   state: 'queued' | 'running' | 'idle' | 'uncertain' | 'mismatch' | 'paused'
@@ -243,7 +272,7 @@ function spent(db: DatabaseSync, owner: string, request: string, remote?: Remote
 function access(db: DatabaseSync, scope: string, owner: string, id: string, start = false, folder = scope) {
   const row = db
     .prepare(
-      'SELECT paused,work_mode,permissions,timeout,route,native_scope,session,owner_read_through FROM conversations WHERE id=? AND workspace IN (?,?) AND owner=?',
+      'SELECT origin_root_id,paused,work_mode,permissions,timeout,route,native_scope,session,owner_read_through FROM conversations WHERE id=? AND origin_root_id IN (?,?) AND owner=?',
     )
     .get(id, scope, folder, owner)
   need(row, 'Unknown conversation')
@@ -255,8 +284,8 @@ function executionChat(db: DatabaseSync, conversation: string, fresh: boolean) {
   if (!fresh) return conversation
   const target = generateId('conversation')
   // Copy only the pinned execution policy. No native session, history or linked work follows.
-  db.prepare(`INSERT INTO conversations(id,workspace,owner,route,native_scope,permissions,timeout,work_mode)
-          SELECT ?,workspace,owner,route,native_scope,permissions,timeout,work_mode FROM conversations WHERE id=?`).run(
+  db.prepare(`INSERT INTO conversations(id,origin_root_id,owner,route,native_scope,permissions,timeout,work_mode)
+          SELECT ?,origin_root_id,owner,route,native_scope,permissions,timeout,work_mode FROM conversations WHERE id=?`).run(
     target,
     conversation,
   )
@@ -306,7 +335,7 @@ export function linkWork(db: DatabaseSync, origin: WorkOrigin, run: string, stat
         !state.autoPublish &&
         (state.vendors ?? []).join(',') === proposed.remote.policy?.vendors.join(',') &&
         encodedSource(request, origin.remote) === encodedSource(request, proposed.remote) &&
-        checkSource(deviceRegistry(), proposed.remote) === 'allowed',
+        checkSource(deviceRegistry(workspace(state.root)), proposed.remote) === 'allowed',
       'Work proposal changed',
     )
   }
@@ -369,7 +398,7 @@ function workPublication(value: unknown): WorkPublication | undefined {
 export function workAutomation(db: DatabaseSync, run: string) {
   const rule = db
     .prepare(`SELECT rule.id,rule.work_publication, (rule.revoked=0 AND origin.paused=0 AND execution.paused=0
-   AND execution.owner=origin.owner AND execution.workspace=origin.workspace
+   AND execution.owner=origin.owner AND execution.origin_root_id=origin.origin_root_id
    AND execution.route=origin.route AND execution.native_scope=origin.native_scope
    AND origin.work_mode='workers' AND execution.work_mode='workers'
    AND origin.permissions='ask' AND execution.permissions='ask' AND ${reportAllowed}) AS active
@@ -384,7 +413,10 @@ export function workAutomation(db: DatabaseSync, run: string) {
 
 // The conversation a Run reports to, if it was started from one.
 export function linkedConversation(db: DatabaseSync, run: string) {
-  const card = db.prepare("SELECT conversation_id FROM conversation_items WHERE kind='work' AND run_id=?").get(run)
+  const card = db
+    .prepare(`SELECT i.conversation_id FROM conversation_items i JOIN runs r ON r.id=i.run_id
+    WHERE i.kind='work' AND i.run_id=? AND ${sameConversationRoot}`)
+    .get(run)
   return card ? String(card.conversation_id) : undefined
 }
 
@@ -479,7 +511,7 @@ export function conversations(
   native?: { route: string; storage: string },
   authority?: {
     remoteOnly?: boolean
-    check(
+    check?(
       source: RemoteSource,
       execution: { mode: WorkMode; auto: boolean; settings: ReturnType<typeof readSettings> },
     ): 'allowed' | 'denied' | 'unavailable'
@@ -488,24 +520,31 @@ export function conversations(
   need(text(owner), 'Missing conversation owner')
   const route = native?.route ?? null
   const storage = native?.storage ?? null
-  const identity = directory(ws.root)
-  const scope = JSON.stringify([ws.root, identity, ws.home, ws.repository])
+  const location = physicalOrigin(ws)
+  const scope = rootId(location)
 
-  // A folder keeps its chats after git init. Starting or following governed work
-  // still requires the exact repository scope in origin() and follow().
-  const folder = ws.repository ? JSON.stringify([ws.root, identity, folderHome(ws.root), false]) : scope
+  // Only the local owner keeps access to earlier folder chats after git init.
+  // A host can gain a local viewer while it is running.
+  const folder = ws.repository ? rootId({ kind: 'folder', root: location.root }) : scope
+  function visibleItems() {
+    return authority?.remoteOnly ? deviceItem : ''
+  }
+  function historyScope() {
+    return authority?.remoteOnly ? scope : folder
+  }
   function chatAccess(db: DatabaseSync, id: string, start = false) {
-    return access(db, scope, owner, id, start, folder)
+    return access(db, scope, owner, id, start, historyScope())
   }
 
   function checkWorkspace() {
-    need(directory(ws.root) === identity, 'Workspace changed')
+    need(rootId(physicalOrigin(ws)) === scope, 'Workspace changed')
   }
 
-  function recipient(db: DatabaseSync, id: string, start = true) {
-    const row = chatAccess(db, id, start)
+  function recipient(db: DatabaseSync, id: string, start = true, remote?: RemoteSource) {
+    const row = remote ? access(db, scope, owner, id, start) : chatAccess(db, id, start)
     need(row.route === route && row.native_scope === storage, 'Conversation route changed')
     return {
+      origin: row.origin_root_id,
       session: row.session === null ? undefined : String(row.session),
       workMode: row.work_mode === 'workers' ? ('workers' as const) : ('self' as const),
       permissions: row.permissions,
@@ -619,7 +658,7 @@ export function conversations(
     return { target, name }
   }
 
-  function send({ conversation, request, body, images = [], options }: Send, remote?: RemoteSource) {
+  function send({ conversation, request, body, images = [], options, expectedOrigin }: Send, remote?: RemoteSource) {
     checkWorkspace()
     need(text(request) && request.isWellFormed(), 'Missing request ID')
     need(
@@ -637,12 +676,19 @@ export function conversations(
     const kind = conversation === undefined ? 'first' : 'send'
     return transaction((db) => {
       checkWorkspace()
-      if (remote) need(checkSource(deviceRegistry(), remote, true) === 'allowed', 'Device access denied')
+      need(expectedOrigin === undefined || expectedOrigin === scope, 'Workspace changed. Reopen Fleet before sending.')
+      if (remote) need(checkSource(deviceRegistry(ws), remote, true) === 'allowed', 'Device access denied')
+      const bot = options?.bot
+      if (bot !== undefined) need(remote && typeof bot === 'string', 'Invalid Bot')
+      const opening = bot !== undefined && remote ? botOpening(db, remote, bot, route, storage) : undefined
+      const message = (opening?.prefix ?? '') + body
+      need(message.length <= 4000, 'Invalid message length')
       const prior = spent(db, owner, request, remote)
       if (prior) {
         const id = String(prior.conversation_id)
-        const saved = recipient(db, id, false)
+        const saved = recipient(db, id, false, remote)
         if (kind === 'first') {
+          if (remote) need(opening ? opening.home === id : !isHome(db, id), 'Request changed')
           need(
             saved.workMode === workMode && saved.permissions === permissions && saved.timeout === timeout,
             'Request changed',
@@ -650,7 +696,7 @@ export function conversations(
         }
         need(
           prior.kind === kind &&
-            prior.body === body &&
+            prior.body === message &&
             (conversation === undefined || conversation === id) &&
             prior.image_count === receipt.length &&
             matchesImages(db, String(prior.id), receipt),
@@ -673,17 +719,24 @@ export function conversations(
           updateSettings(db, (current) => {
             current.chatPermissions = permissions
           })
+        ensureOrigin(db, location)
         db.prepare(
-          'INSERT INTO conversations(id,workspace,owner,route,native_scope,permissions,timeout,work_mode) VALUES(?,?,?,?,?,?,?,?)',
+          'INSERT INTO conversations(id,origin_root_id,owner,route,native_scope,permissions,timeout,work_mode) VALUES(?,?,?,?,?,?,?,?)',
         ).run(id, scope, owner, route, storage, permissions, timeout, workMode)
-      } else recipient(db, id)
+        if (opening && remote && bot) {
+          bindHome(db, remote, bot, id)
+          db.prepare('UPDATE conversations SET title=? WHERE id=?').run(opening.name, id)
+        }
+      } else recipient(db, id, true, remote)
+      // The Host policy may have changed during model discovery or login checks.
+      if (remote && authority?.check) need(permissionFor(db, id, remote) === 'allowed', 'Agent policy changed')
       const input = generateId('input')
       db.prepare(`INSERT INTO conversation_items(id,conversation_id,kind,body,caller,request_id,image_count,remote_source)
         VALUES(?,?,?,?,?,?,?,?)`).run(
         input,
         id,
         kind,
-        body,
+        message,
         owner,
         request,
         receipt.length,
@@ -855,9 +908,9 @@ export function conversations(
         db
           .prepare(`SELECT c.id,a.id AS attempt,a.phase FROM conversations c
       LEFT JOIN conversation_attempts a ON a.conversation_id=c.id AND ${activeTurn}
-      WHERE c.workspace IN (?,?) AND c.owner=? AND c.route IS ? AND c.native_scope IS ?
-      AND (a.id IS NOT NULL OR (c.paused=0 AND ${hasQueuedInput}))`)
-          .all(scope, folder, owner, route, storage)
+      WHERE c.origin_root_id IN (?,?) AND c.owner=? AND c.route IS ? AND c.native_scope IS ?
+      AND (a.id IS NOT NULL OR (c.paused=0 AND ${hasQueuedInput()}))`)
+          .all(scope, historyScope(), owner, route, storage)
           .map((row) => ({
             conversation: String(row.id),
             attempt: row.attempt === null ? null : String(row.attempt),
@@ -869,54 +922,77 @@ export function conversations(
 
   function permissionFor(db: DatabaseSync, conversation: string, remote: RemoteSource) {
     const row = recipient(db, conversation, false)
-    return (
-      authority?.check(remote, { mode: row.workMode, auto: row.permissions === 'auto', settings: readSettings(db) }) ??
-      'unavailable'
+    const permission =
+      authority?.check?.(remote, {
+        mode: row.workMode,
+        auto: row.permissions === 'auto',
+        settings: readSettings(db),
+      }) ?? 'unavailable'
+    if (row.origin === scope || permission === 'denied') return permission
+    // A Git Device cannot target an earlier folder chat, even after a policy
+    // change. Hold genuine folder inputs until their own scope is available.
+    return remote.workspace === deviceScope(ws, remote.origin) ? 'denied' : 'unavailable'
+  }
+  function checkInput(db: DatabaseSync, conversation: string, input: SQLInputValue) {
+    const item = db
+      .prepare(
+        `SELECT kind,i.remote_source,i.request_id,(${eligible}) AS eligible FROM conversation_items i WHERE i.id=?`,
+      )
+      .get(input)
+    if (item?.kind === 'automation' && !item.eligible) throw new AutomationRevoked()
+    need(item?.eligible, 'Work input removed or stale')
+    const remote = readSource(item.request_id, item.remote_source)
+    need(
+      remote ? permissionFor(db, conversation, remote) === 'allowed' : !authority?.remoteOnly,
+      'Remote access unavailable',
     )
   }
+
   function claim(conversation: string) {
-    checkWorkspace()
     return transaction((db) => {
+      checkWorkspace()
       const { session, permissions, timeout, workMode } = recipient(db, conversation)
       if (db.prepare(`SELECT 1 FROM conversation_attempts WHERE conversation_id=? AND ${activeTurn}`).get(conversation))
         return
-      const item = db
-        .prepare(`${timeline} WHERE i.conversation_id=? AND ${queued}
+      const next = db.prepare(`${timeline} WHERE i.conversation_id=? AND ${queued}
         ORDER BY i.sequence LIMIT 1`)
-        .get(conversation)
-      if (!item) return
-      const remote = readSource(item.request_id, item.remote_source)
-      if (!remote && authority?.remoteOnly) return
-      const permission = remote ? permissionFor(db, conversation, remote) : 'allowed'
-      if (permission === 'unavailable') return
-      const attempt = generateId('attempt')
-      db.prepare(`INSERT INTO conversation_attempts(id,conversation_id,input_id,controller_pid,created_at,phase)
+      // One wake must reach the first eligible input behind rejected messages.
+      while (true) {
+        const item = next.get(conversation)
+        if (!item) return
+        const remote = readSource(item.request_id, item.remote_source)
+        if (!remote && authority?.remoteOnly) return
+        const permission = remote ? permissionFor(db, conversation, remote) : 'allowed'
+        if (permission === 'unavailable') return
+        const attempt = generateId('attempt')
+        db.prepare(`INSERT INTO conversation_attempts(id,conversation_id,input_id,controller_pid,created_at,phase)
         VALUES(?,?,?,?,?,'claimed')`).run(attempt, conversation, item.id, process.pid, new Date().toISOString())
-      db.prepare('UPDATE conversation_items SET attempt_id=? WHERE id=?').run(attempt, item.id)
-      if (permission === 'denied') {
-        move(db, { conversation, attempt }, 'claimed', 'abandoned', process.pid)
-        return
-      }
-      const source =
-        item.kind === 'result'
-          ? { run: String(item.run_id), audit: String(item.audit_id) }
-          : item.kind === 'question'
-            ? { run: String(item.run_id), question: String(item.message_id) }
-            : undefined
-      return {
-        conversation,
-        attempt,
-        input: String(item.id),
-        body: String(item.body),
-        ...(item.automation_id ? { automation: String(item.automation_id) } : {}),
-        device: !!remote,
-        scheduled: item.slot !== null,
-        checkBase: item.check_base ? String(item.check_base) : undefined,
-        session,
-        source,
-        workMode,
-        auto: permissions === 'auto',
-        timeout,
+        db.prepare('UPDATE conversation_items SET attempt_id=? WHERE id=?').run(attempt, item.id)
+        if (permission === 'denied') {
+          move(db, { conversation, attempt }, 'claimed', 'abandoned', process.pid)
+          continue
+        }
+        const source =
+          item.kind === 'result'
+            ? { run: String(item.run_id), audit: String(item.audit_id) }
+            : item.kind === 'question'
+              ? { run: String(item.run_id), question: String(item.message_id) }
+              : undefined
+        return {
+          conversation,
+          attempt,
+          input: String(item.id),
+          body: String(item.body),
+          ...(item.automation_id ? { automation: String(item.automation_id) } : {}),
+          device: !!remote,
+          scheduled: item.slot !== null,
+          checkBase: item.check_base ? String(item.check_base) : undefined,
+          session,
+          source,
+          workMode,
+          auto: permissions === 'auto',
+          timeout,
+        }
       }
     })
   }
@@ -993,8 +1069,8 @@ export function conversations(
         db
           .prepare(`SELECT a.id,a.conversation_id,a.controller_pid,a.created_at,a.phase
       FROM conversations c JOIN conversation_attempts a ON a.conversation_id=c.id
-      WHERE c.workspace IN (?,?) AND c.owner=? AND a.phase IN ('claimed','submitting')`)
-          .all(scope, folder, owner),
+      WHERE c.origin_root_id IN (?,?) AND c.owner=? AND a.phase IN ('claimed','submitting')`)
+          .all(scope, historyScope(), owner),
       ) ?? []
     const recovered: string[] = []
     for (const row of candidates) {
@@ -1003,6 +1079,7 @@ export function conversations(
       if (alive(controller, String(row.created_at))) continue
       const turn = { conversation: String(row.conversation_id), attempt: String(row.id) }
       const changed = transaction((db) => {
+        checkWorkspace()
         const current = db
           .prepare(
             `SELECT 1 FROM conversation_attempts WHERE id=? AND conversation_id=? AND phase=? AND controller_pid=? AND created_at=?`,
@@ -1032,49 +1109,9 @@ export function conversations(
     checkWorkspace()
     return (
       query((db) =>
-        db
-          .prepare(`SELECT c.id,c.route,c.native_scope,c.paused,c.title,c.work_mode,c.permissions,a.phase,last.created_at,
-      first.automation_id,coalesce(rule.instruction,first.body) AS opening,
-      CASE WHEN a.id IS NULL AND c.paused=0 THEN ${hasQueuedInput} END AS queued
-      FROM conversations c
-      JOIN conversation_items first ON first.sequence=(
-        SELECT min(sequence) FROM conversation_items WHERE conversation_id=c.id)
-      LEFT JOIN automations rule ON rule.id=first.automation_id
-      JOIN conversation_items last ON last.sequence=(
-        SELECT max(sequence) FROM conversation_items WHERE conversation_id=c.id)
-      LEFT JOIN conversation_attempts a ON a.conversation_id=c.id AND ${activeTurn}
-      WHERE c.workspace IN (?,?) AND c.owner=? ${id === undefined ? '' : 'AND c.id=?'} ORDER BY last.sequence DESC`)
-          .all(scope, folder, owner, ...(id === undefined ? [] : [id]))
-          .map((row): ConversationSummary => {
-            const opening = String(row.opening ?? '')
-            const prefix = row.automation_id ? 'Automation ' + String(row.id).slice(-8) + ' · ' : ''
-            const paused = row.paused !== 0
-            let state: ConversationSummary['state']
-            if (row.phase === 'uncertain' || row.phase === 'mismatch') state = row.phase
-            else if (row.phase) state = 'running'
-            else if (paused) state = 'paused'
-            else state = row.queued ? 'queued' : 'idle'
-            return {
-              conversation: String(row.id),
-              route: row.route === null ? undefined : String(row.route),
-              storage: row.native_scope === null ? undefined : String(row.native_scope),
-              paused,
-              workMode: row.work_mode === 'workers' ? 'workers' : 'self',
-              opening,
-              permissions: row.permissions === 'auto' ? 'auto' : 'ask',
-              title:
-                row.title === null
-                  ? (prefix + opening)
-                      .trim()
-                      .split(/[\r\n]/, 1)[0]
-                      .trim()
-                      .slice(0, 180)
-                      .toWellFormed()
-                  : String(row.title),
-              updatedAt: itemTime(row.created_at),
-              state,
-            }
-          }),
+        conversationIndex(db, owner, [scope, historyScope()], id, authority?.remoteOnly).map(
+          ({ root, ...summary }) => summary,
+        ),
       ) ?? []
     )
   }
@@ -1086,8 +1123,8 @@ export function conversations(
         db
           .prepare(`SELECT a.conversation_id,a.id,a.phase FROM conversations c
       JOIN conversation_attempts a ON a.conversation_id=c.id
-      WHERE c.workspace IN (?,?) AND c.owner=? AND a.phase IN ('uncertain','mismatch') ORDER BY a.created_at,a.id`)
-          .all(scope, folder, owner)
+      WHERE c.origin_root_id IN (?,?) AND c.owner=? AND a.phase IN ('uncertain','mismatch') ORDER BY a.created_at,a.id`)
+          .all(scope, historyScope(), owner)
           .map((row) => ({
             conversation: String(row.conversation_id),
             attempt: String(row.id),
@@ -1101,8 +1138,8 @@ export function conversations(
   // keeps its attempt, so nothing submits it again, and the next input may run.
   // This needs no route: the decision is about the record, not the session.
   function abandon({ conversation, attempt }: Turn) {
-    checkWorkspace()
     transaction((db) => {
+      checkWorkspace()
       chatAccess(db, conversation)
       const held = db
         .prepare('SELECT phase FROM conversation_attempts WHERE conversation_id=? AND id=?')
@@ -1163,8 +1200,8 @@ export function conversations(
   // which may hold later turns than the snapshot. The owner decides when it
   // may run again; its next turn starts a fresh session.
   function resume(conversation: string) {
-    checkWorkspace()
     transaction((db) => {
+      checkWorkspace()
       chatAccess(db, conversation)
       db.prepare('UPDATE conversations SET paused=0 WHERE id=?').run(conversation)
     })
@@ -1172,12 +1209,15 @@ export function conversations(
 
   // The owner may read on multiple devices. Reading a page is a preview;
   // only an explicit action advances the cursor, never a mailbox receipt.
-  function markRead(conversation: string, item: string) {
-    checkWorkspace()
+  function markRead(conversation: string, item: string, authorize?: () => void) {
     transaction((db) => {
+      authorize?.()
+      checkWorkspace()
       chatAccess(db, conversation)
       const target = db
-        .prepare(`SELECT sequence FROM conversation_items WHERE conversation_id=? AND id=? AND ${incoming}`)
+        .prepare(
+          `SELECT sequence FROM conversation_items i WHERE conversation_id=? AND id=? AND ${incoming}${visibleItems()}`,
+        )
         .get(conversation, item)
       need(target, 'Unknown incoming item')
       db.prepare(`UPDATE conversations SET owner_read_through=? WHERE id=? AND owner_read_through<?`).run(
@@ -1193,7 +1233,7 @@ export function conversations(
     return query((db) => {
       const position = chatAccess(db, conversation).owner_read_through
       const row = db
-        .prepare(`SELECT id FROM conversation_items WHERE conversation_id=? AND sequence>? AND ${incoming}
+        .prepare(`SELECT id FROM conversation_items i WHERE conversation_id=? AND sequence>? AND ${incoming}${visibleItems()}
         ORDER BY sequence LIMIT 1`)
         .get(conversation, position)
       return row ? String(row.id) : undefined
@@ -1209,11 +1249,11 @@ export function conversations(
         before === undefined
           ? Number.MAX_SAFE_INTEGER
           : db
-              .prepare('SELECT sequence FROM conversation_items WHERE conversation_id=? AND id=?')
+              .prepare(`SELECT sequence FROM conversation_items i WHERE conversation_id=? AND id=?${visibleItems()}`)
               .get(conversation, before)?.sequence
       need(end, 'Unknown page cursor')
       return db
-        .prepare(`${timeline} WHERE i.conversation_id=? AND i.kind!='follow' AND i.sequence<?
+        .prepare(`${timeline} WHERE i.conversation_id=? AND i.kind!='follow' AND i.sequence<?${visibleItems()}
         ORDER BY i.sequence DESC LIMIT ?`)
         .all(conversation, end, limit)
         .reverse()
@@ -1278,6 +1318,65 @@ export function conversations(
 
   return {
     send,
+    isBotHome(conversation: string) {
+      return query((db) => {
+        chatAccess(db, conversation)
+        return isHome(db, conversation)
+      })
+    },
+    visibleTurn(conversation: string, attempt: string) {
+      checkWorkspace()
+      return query((db) => {
+        chatAccess(db, conversation)
+        return !!db
+          .prepare(`SELECT 1 FROM conversation_attempts a
+          WHERE a.id=? AND a.conversation_id=? AND ${visibleAttempt}`)
+          .get(attempt, conversation)
+      })
+    },
+    deviceUsage() {
+      checkWorkspace()
+      return (
+        query((db) =>
+          db
+            .prepare(`SELECT c.route, count(DISTINCT c.id) AS chats, count(*) AS turns,
+          count(a.tokens) AS reported, total(a.tokens) AS tokens
+          FROM conversations c JOIN conversation_attempts a ON a.conversation_id=c.id
+          WHERE c.owner=? AND c.origin_root_id=? AND a.phase='settled' AND ${visibleAttempt}
+          GROUP BY c.route`)
+            .all(owner, scope)
+            .map((row) => ({
+              route: typeof row.route === 'string' ? row.route : undefined,
+              chats: Number(row.chats),
+              turns: Number(row.turns),
+              reported: Number(row.reported),
+              tokens: Number(row.tokens),
+            })),
+        ) ?? []
+      )
+    },
+    // A phone may inspect timing and open the source chat. Keep rule instructions,
+    // check commands and publication targets on the host.
+    deviceSchedules() {
+      checkWorkspace()
+      return (
+        query((db) =>
+          db
+            .prepare(`SELECT c.id,c.paused,s.minutes,s.paused AS suspended,s.next_at
+          FROM conversations c JOIN automations r ON r.conversation_id=c.id
+          LEFT JOIN automation_schedules s ON s.automation_id=r.id
+          WHERE c.owner=? AND c.origin_root_id=? AND r.revoked=0
+          AND EXISTS (SELECT 1 FROM conversation_items i WHERE i.conversation_id=c.id${deviceItem})
+          ORDER BY r.rowid DESC`)
+            .all(owner, scope)
+            .map((row) => ({
+              conversation: String(row.id),
+              paused: !!row.paused || !!row.suspended,
+              ...(row.minutes ? { minutes: Number(row.minutes), next: Number(row.next_at) } : {}),
+            })),
+        ) ?? []
+      )
+    },
     automations,
     saveAutomation,
     queuedRuns(conversation: string) {
@@ -1301,7 +1400,7 @@ export function conversations(
         LEFT JOIN conversation_attempts a ON a.conversation_id=c.id AND ${activeTurn}
         JOIN conversation_items i ON i.id=coalesce(a.input_id,
           (SELECT i.id FROM conversation_items i WHERE i.conversation_id=c.id AND ${queued} ORDER BY i.sequence LIMIT 1))
-        WHERE c.workspace=? AND c.owner=? AND c.paused=0
+        WHERE c.origin_root_id=? AND c.owner=? AND c.paused=0
         AND EXISTS(SELECT 1 FROM conversation_items x WHERE x.conversation_id=c.id AND x.remote_source IS NOT NULL
          AND x.kind IN ('first','send') AND (x.attempt_id IS NULL OR x.attempt_id=a.id))
         LIMIT 128`)
@@ -1311,7 +1410,7 @@ export function conversations(
           JOIN conversations c ON c.id=r.conversation_id
           JOIN conversation_attempts a ON a.id=r.attempt_id
           JOIN conversation_items i ON i.id=a.input_id
-          WHERE c.workspace=? AND c.owner=? AND c.paused=0 AND r.kind='reply' AND r.proposal=1
+          WHERE c.origin_root_id=? AND c.owner=? AND c.paused=0 AND r.kind='reply' AND r.proposal=1
           AND i.remote_source IS NOT NULL ORDER BY r.sequence DESC LIMIT 128`)
           .all(scope, owner)
         const pending = proposals.filter((row) => {
@@ -1397,9 +1496,9 @@ export function conversations(
       return image
     },
     rename(conversation: string, value: string) {
-      checkWorkspace()
       const title = threadTitle(value)
       return transaction((db) => {
+        checkWorkspace()
         chatAccess(db, conversation)
         db.prepare('UPDATE conversations SET title=? WHERE id=?').run(title, conversation)
         return title
@@ -1409,8 +1508,8 @@ export function conversations(
       checkWorkspace()
       return !!query((db) =>
         db
-          .prepare('SELECT 1 FROM conversations WHERE workspace IN (?,?) AND owner=? LIMIT 1')
-          .get(scope, folder, owner),
+          .prepare('SELECT 1 FROM conversations WHERE origin_root_id IN (?,?) AND owner=? LIMIT 1')
+          .get(scope, historyScope(), owner),
       )
     },
     receipt(request: string, remote: RemoteSource) {
@@ -1419,7 +1518,7 @@ export function conversations(
         const row = spent(db, owner, request, remote)
         if (!row || (row.kind !== 'send' && row.kind !== 'first')) return
         const conversation = String(row.conversation_id)
-        chatAccess(db, conversation)
+        access(db, scope, owner, conversation)
         return { conversation, input: String(row.id) }
       })
     },
@@ -1452,23 +1551,34 @@ export function conversations(
     held,
     abandon,
     resume,
+    // While an offer waits, the input's Device can lose access independently
+    // of the viewer answering it. Recheck the exact submitting turn.
+    checkPermission(turn: NonNullable<ReturnType<typeof claim>>, session: string) {
+      checkWorkspace()
+      const current = query((db) => {
+        const saved = recipient(db, turn.conversation, false)
+        const active = db
+          .prepare(`SELECT input_id FROM conversation_attempts
+          WHERE conversation_id=? AND id=? AND phase='submitting' AND controller_pid=?`)
+          .get(turn.conversation, turn.attempt, process.pid)
+        need(
+          active?.input_id === turn.input &&
+            saved.session === session &&
+            saved.workMode === turn.workMode &&
+            (saved.permissions === 'auto') === turn.auto,
+          'Stale permission request',
+        )
+        checkInput(db, turn.conversation, turn.input)
+        return true
+      })
+      need(current, 'Stale permission request')
+    },
     // Commit before invoking the adapter. A crash from here on is not proof of rejection.
     submitting(turn: Turn, session?: string | null) {
-      checkWorkspace()
       transaction((db) => {
+        checkWorkspace()
         const input = advance(db, turn, 'claimed', 'submitting')
-        const item = db
-          .prepare(
-            `SELECT kind,i.remote_source,i.request_id,(${eligible}) AS eligible FROM conversation_items i WHERE i.id=?`,
-          )
-          .get(input)
-        if (item?.kind === 'automation' && !item.eligible) throw new AutomationRevoked()
-        need(item?.eligible, 'Work input removed or stale')
-        const remote = readSource(item.request_id, item.remote_source)
-        need(
-          remote ? permissionFor(db, turn.conversation, remote) === 'allowed' : !authority?.remoteOnly,
-          'Remote access unavailable',
-        )
+        checkInput(db, turn.conversation, input)
         // A fresh one-shot CLI only names its session in its output. Bind it with the confirmed reply.
         if (native) {
           if (session === null) need(!recipient(db, turn.conversation).session, 'Conversation session changed')
@@ -1507,4 +1617,64 @@ export function conversations(
     },
     settle,
   }
+}
+
+// The local dashboard may browse the owner's profile. Device and thread requests always pass their verified roots.
+export function conversationIndex(
+  db: DatabaseSync,
+  owner: string,
+  roots?: [string, string],
+  id?: string,
+  device = false,
+) {
+  const visible = device ? deviceItem : ''
+  const filter = (roots ? 'AND c.origin_root_id IN (?,?)' : '') + (id === undefined ? '' : ' AND c.id=?')
+  const args = [...(roots ?? []), ...(id === undefined ? [] : [id])]
+  return db
+    .prepare(`SELECT c.origin_root_id,c.id,c.route,c.native_scope,c.paused,c.title,c.work_mode,c.permissions,a.phase,last.created_at,
+      first.automation_id,coalesce(rule.instruction,first.body) AS opening,
+      ${device ? "CASE WHEN last.kind IN ('first','send','reply','report') THEN substr(last.body,1,160) END AS preview," : ''}
+      CASE WHEN a.id IS NULL AND c.paused=0 THEN ${hasQueuedInput(visible)} END AS queued
+      FROM conversations c
+      JOIN conversation_items first ON first.sequence=(
+        SELECT min(sequence) FROM conversation_items WHERE conversation_id=c.id)
+      LEFT JOIN automations rule ON rule.id=first.automation_id
+      JOIN conversation_items last ON last.sequence=(
+        SELECT max(sequence) FROM conversation_items i WHERE conversation_id=c.id${visible})
+      LEFT JOIN conversation_attempts a ON a.conversation_id=c.id AND ${activeTurn}
+        ${device ? 'AND ' + visibleAttempt : ''}
+      WHERE c.owner=? ${filter} ORDER BY last.sequence DESC`)
+    .all(owner, ...args)
+    .map((row): ConversationSummary & { root: string } => {
+      const opening = String(row.opening ?? '')
+      const prefix = row.automation_id ? 'Automation ' + String(row.id).slice(-8) + ' · ' : ''
+      const paused = row.paused !== 0
+      let state: ConversationSummary['state']
+      if (row.phase === 'uncertain' || row.phase === 'mismatch') state = row.phase
+      else if (row.phase) state = 'running'
+      else if (paused) state = 'paused'
+      else state = row.queued ? 'queued' : 'idle'
+      return {
+        root: String(row.origin_root_id),
+        conversation: String(row.id),
+        route: row.route === null ? undefined : String(row.route),
+        storage: row.native_scope === null ? undefined : String(row.native_scope),
+        paused,
+        workMode: row.work_mode === 'workers' ? 'workers' : 'self',
+        opening,
+        permissions: row.permissions === 'auto' ? 'auto' : 'ask',
+        title:
+          row.title === null
+            ? (prefix + opening)
+                .trim()
+                .split(/[\r\n]/, 1)[0]
+                .trim()
+                .slice(0, 180)
+                .toWellFormed()
+            : String(row.title),
+        updatedAt: itemTime(row.created_at),
+        ...(typeof row.preview === 'string' ? { preview: row.preview } : {}),
+        state,
+      }
+    })
 }

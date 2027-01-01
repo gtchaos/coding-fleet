@@ -1,6 +1,7 @@
 import { taskRoot } from './project.ts'
 import { activeTurn } from '../../store/rules.ts'
-import { requireGitRun } from '../../store/workspace.ts'
+import { loadRun } from '../../store/db/runs/run-store.ts'
+import { requireGitRun, runCheckoutParent } from '../../store/workspace.ts'
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { existsSync, lstatSync } from 'node:fs'
@@ -8,7 +9,7 @@ import path from 'node:path'
 import type { Run } from '../../types.ts'
 import { attachArgs, attached, forkArgs, identified } from '../../agents/agents.ts'
 import { commit, git, need, safeWorkspace, snapshot } from '../../governance/git.ts'
-import { edit, id, read, task } from '../../store/store.ts'
+import { edit, id, task } from '../../store/store.ts'
 import { background } from '../jobs/client.ts'
 import { claiming } from '../agent-session/session.ts'
 import { waiting } from './protocol.ts'
@@ -145,18 +146,18 @@ export function newFork(s: Run, target: string, expected?: string) {
 export function prepareFork(dir: string, name: string, attempt: string, env = process.env) {
   const target = forkName.exec(name)?.[1]
   need(target && attempt, 'Select a confirmed session to fork')
-  const s = read(dir)
+  const { state: s, id: run } = loadRun(dir)
   const { nativeWorktree, argv, cwd, tool } = forkSource(s, target, attempt, env)
   if (nativeWorktree) return { cwd, argv, tool, retained: undefined }
 
   // Keep Fleet-created worktrees outside the source checkout.
   const key = name.slice(5),
     head = commit(cwd, 'HEAD')
-  const workspace = path.join(path.dirname(s.root), path.basename(s.root) + '-fleet', id(s.name), '.forks')
+  const workspace = path.join(runCheckoutParent(s.root, run), '.forks')
   safeWorkspace({ ...s, workspace })
   const dest = path.join(workspace, key)
   need(!lstatSync(dest, { throwIfNoEntry: false }), 'Fork checkout already exists')
-  git(s.root, 'worktree', 'add', '-b', 'fleet-fork/' + s.name + '/' + key, dest, head)
+  git(s.root, 'worktree', 'add', '-b', 'fleet-fork/' + run + '/' + key, dest, head)
 
   return { cwd: dest, argv, tool, retained: dest }
 }

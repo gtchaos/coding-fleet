@@ -1,3 +1,5 @@
+import { generateId } from '../src/store/db/generated-id.ts'
+import { runId } from '../src/store/db/runs/run-store.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -34,7 +36,7 @@ function owner(dir: string) {
 test('ten CLI clients share one runtime, claim once and recover a killed owner without replay', async (t) => {
   const r = repo(t)
   r.init()
-  const run = path.join(r.cwd, '.git/fleet-node/demo')
+  const run = r.runDir()
   const ids = edit(run, (s) => Array.from({ length: 10 }, (_, i) => post(s, 'api', 'user', 'item ' + i).id))
   const { socket, dir } = endpoint()
   const pages = await Promise.all(
@@ -154,7 +156,7 @@ test('a busy Run does not block another mailbox, and caller roles never leak bet
   const ws = workspace(r.cwd)
   const { dir } = endpoint()
   const lease = await attachRuntime()
-  const release = acquire(path.join(ws.home, 'demo'), 'writing')!
+  const release = acquire(r.runDir(), 'writing')!
   const read = { workspace: ws, run: 'demo', method: 'inbox' as const, args: {} }
   const waiting = callRuntime({ ...read, method: 'send', name: 'api', args: { message: 'queued' } })
   let completed = false
@@ -332,7 +334,7 @@ test('abandoned requests waiting for admission never mutate the Run', async (t) 
   const lease = await attachRuntime()
   const ws = workspace(r.cwd)
   const { dir, socket } = endpoint()
-  const release = acquire(path.join(ws.home, 'demo'), 'writing')!
+  const release = acquire(r.runDir(), 'writing')!
   try {
     const peer = createConnection(socket)
     await once(peer, 'connect')
@@ -377,7 +379,7 @@ test('dashboard launches a ready worker with its native environment and an atomi
     const { runClient } = await import('../src/runtime/rpc/run.ts')
     const ws = workspace(r.cwd)
     const client = runClient(ws)
-    const dir = path.join(ws.home, 'demo')
+    const dir = r.runDir()
     const initial = await client.snapshot(dir)
     assert.equal(await client.snapshot(dir), initial)
     const before = read(dir)
@@ -403,7 +405,7 @@ test('dashboard launches a ready worker with its native environment and an atomi
       await Promise.race([until(() => fs.existsSync(entered), 'worktree checkout', Boolean, 10000), launch])
       assert.equal(fs.existsSync(entered), true)
       assert.deepEqual((await callRuntime({ method: 'inbox', workspace: ws, run: 'demo', args: {} })).value, [])
-      assert.equal(fs.existsSync(path.join(r.cwd, '.git/fleet-node/demo/writing')), true)
+      assert.equal(fs.existsSync(path.join(r.runDir(), 'writing')), true)
     } finally {
       fs.writeFileSync(release, '')
     }
@@ -429,19 +431,24 @@ test('dashboard launches a ready worker with its native environment and an atomi
   }
 })
 
-test('first message resolves the workspace again if Git was initialized while the dashboard was open', async (t) => {
+test('a first Run draft stays in the selected folder when Git is initialized in an open dashboard', async (t) => {
   const r = repo(t)
   const { runClient } = await import('../src/runtime/rpc/run.ts')
   const folder = path.join(r.tmp, 'empty')
   fs.mkdirSync(folder)
-  const client = runClient(workspace(folder))
+  const original = workspace(folder)
+  const draft = runClient(original)
+  const agent = { tool: 'codex' as const, vendor: 'openai', provider: 'openai' }
   r.git(folder, 'init', '-q')
-  const dir = await client.create(
-    'Hello',
-    { tool: 'codex', vendor: 'openai', provider: 'openai' },
-    { permissions: 'auto' },
-  )
-  assert.equal(path.dirname(dir), workspace(folder).home)
+  await assert.rejects(draft.create('Hello', agent, { permissions: 'auto' }), /Workspace changed/)
+  const checkout = workspace(folder)
+  assert.equal(fs.existsSync(original.home), false)
+  assert.equal(fs.existsSync(checkout.home), false)
+  assert.equal(fs.existsSync(databaseFile()), false)
+
+  const client = runClient(checkout)
+  const dir = await client.create('Hello', agent, { permissions: 'auto' })
+  assert.equal(path.dirname(dir), checkout.home)
   assert.equal((await client.snapshot(dir)).leader?.goal, 'Hello')
   assert.equal((await client.list()).length, 1)
 })
@@ -474,7 +481,7 @@ for (const lost of ['dashboard', 'host']) {
     )
     r.init({ tasks: [task('api', { tool: 'codex' })] })
     const ws = workspace(r.cwd)
-    const dir = path.join(ws.home, 'demo')
+    const dir = r.runDir()
     if (lost === 'host')
       edit(dir, (s) => {
         s.leader = {
@@ -608,7 +615,7 @@ test('runtime coalesces concurrent wakes, releases the host and accepts the next
 test('malformed completion reports leave the reservation and Run untouched', async (t) => {
   const r = repo(t)
   r.init()
-  const dir = path.join(workspace(r.cwd).home, 'demo')
+  const dir = r.runDir()
   const pid = process.pid
   edit(dir, (s) => {
     const worker = s.tasks[0]
@@ -686,7 +693,7 @@ test('malformed completion reports leave the reservation and Run untouched', asy
 test('runtime rejects stale worker completion without changing the assignment', async (t) => {
   const r = repo(t)
   r.init()
-  const dir = path.join(workspace(r.cwd).home, 'demo')
+  const dir = r.runDir()
   edit(dir, (s) => {
     s.tasks[0].state = 'running'
     s.tasks[0].attempts.push({ id: 'new', owner: process.pid, state: 'running' })
@@ -709,7 +716,7 @@ test('runtime rejects stale worker completion without changing the assignment', 
 test('runtime protects a PR monitor from duplicate claims and stale release', async (t) => {
   const r = repo(t)
   r.init()
-  const dir = path.join(workspace(r.cwd).home, 'demo')
+  const dir = r.runDir()
   edit(dir, (s) => {
     s.autoPublish = 'merge'
     s.pr = pullRequest()
@@ -735,7 +742,7 @@ test('dashboard visits and read positions survive concurrent windows without ack
   const r = repo(t)
   r.init()
   const ws = workspace(r.cwd)
-  const dir = path.join(ws.home, 'demo')
+  const dir = r.runDir()
   const { runClient } = await import('../src/runtime/rpc/run.ts')
   const { unreadMail } = await import('../src/tui/thread.ts')
   const { watched } = await import('../src/store/presence.ts')
@@ -789,16 +796,14 @@ test('a lost dashboard connection releases notification suppression even without
   const r = repo(t)
   r.init()
   const ws = workspace(r.cwd)
-  const dir = path.join(ws.home, 'demo')
+  const dir = r.runDir()
   const { runClient } = await import('../src/runtime/rpc/run.ts')
   const { watched } = await import('../src/store/presence.ts')
   const client = runClient(ws)
-  // Start with the original orchestration schema in this isolated profile.
   const db = new DatabaseSync(databaseFile())
   try {
-    db.exec('DROP TABLE thread_read_positions; DROP TABLE run_viewers; DROP TABLE run_visits')
     const state = await client.snapshot(dir)
-    assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name='run_visits'").get(), undefined)
+    assert.equal(db.prepare('SELECT count(*) n FROM run_visits').get()?.n, 0)
     const connection = createConnection(endpoint().socket)
     t.after(() => connection.destroy())
     await once(connection, 'connect')
@@ -826,7 +831,7 @@ test('a lost dashboard connection releases notification suppression even without
 test('dashboard refreshes log activity even when the conversation revision is unchanged', async (t) => {
   const r = repo(t)
   r.init()
-  const dir = path.join(workspace(r.cwd).root, '.git/fleet-node/demo')
+  const dir = r.runDir()
   const log = path.join(r.tmp, 'activity.log')
   const line = (n: number) =>
     JSON.stringify({ type: 'turn.completed', usage: { input_tokens: n, output_tokens: 0 } }) + '\n'
@@ -883,7 +888,9 @@ test('CLI commands work with local SQLite access disabled in the client process'
   assert.equal(r.call('status', 'api').tasks[0].state, 'claimed')
   assert.equal(r.call('list')[0].run, 'demo')
   r.stub('claude', 'process.exit(0)')
-  assert.equal(r.call('doctor', '--agent', 'claude').local, 'ok')
+  const report = r.call('doctor', '--agent', 'claude')
+  assert.equal(report.local, 'ok')
+  assert.equal(report.workspaceUpgrade.roots[0].root, fs.realpathSync(r.cwd))
   assert.match(r.fail('gate').message, /Integrate every task/)
 })
 
@@ -919,8 +926,8 @@ test('a foreground client lost while loading a command cannot change settings', 
 test('foreground checkout rejects a stale turn and survives disconnect after admission', async (t) => {
   const r = repo(t)
   r.init()
-  const dir = path.join(workspace(r.cwd).home, 'demo')
-  const env = { ...r.env, FLEET_ROLE: 'leader', FLEET_RUN: 'demo', FLEET_TURN: 'stale' }
+  const dir = r.runDir()
+  const env = { ...r.env, FLEET_ROLE: 'leader', FLEET_RUN: runId(dir), FLEET_TURN: 'stale' }
   await assert.rejects(
     promisify(execFile)(process.execPath, [cli, 'claim', 'api'], { cwd: r.cwd, env }),
     /Stale sender/,
@@ -965,7 +972,7 @@ test('a second dashboard cannot silently reuse a changed permission choice', asy
 test('an expired leader cannot inspect, stop or recover a later turn', (t) => {
   const r = repo(t)
   r.init()
-  const dir = path.join(workspace(r.cwd).home, 'demo')
+  const dir = r.runDir()
   const log = path.join(dir, 'current.log')
   edit(dir, (s) => {
     s.leader = {
@@ -976,7 +983,7 @@ test('an expired leader cannot inspect, stop or recover a later turn', (t) => {
       attempts: [{ id: 'current', owner: process.pid, state: 'running', log }],
     }
   })
-  Object.assign(r.env, { FLEET_ROLE: 'leader', FLEET_RUN: 'demo', FLEET_TURN: 'expired' })
+  Object.assign(r.env, { FLEET_ROLE: 'leader', FLEET_RUN: runId(dir), FLEET_TURN: 'expired' })
   for (const args of [['stop', 'leader'], ['recover', 'leader'], ['history']])
     assert.match(r.fail(...args).message, /Stale sender/)
   assert.equal(fs.existsSync(log + '.stop'), false)
@@ -1020,7 +1027,7 @@ test('the runtime wakes a saved first message even when the dashboard never rece
   peer.end(JSON.stringify({ id: 'first', request }) + '\n', () => peer.destroy())
   const dir = await until(() => savedRuns(ws).list[0], 'new Run')
   const leader = await until(
-    () => readManaged(path.join(ws.home, dir)).leader,
+    () => readManaged(r.runDir(dir)).leader,
     'wake after disconnect',
     (leader) => ['idle', 'blocked'].includes(leader.state),
     15000,
@@ -1029,35 +1036,50 @@ test('the runtime wakes a saved first message even when the dashboard never rece
   assert.equal(fs.readFileSync(path.join(r.cwd, 'invocations'), 'utf8'), 'start\n')
 })
 
-test('an open dashboard never sends a draft or a wake to a replacement Run at the same path', async (t) => {
+test('an open dashboard never sends a draft or a wake to a replacement Run with the same name', async (t) => {
   const r = repo(t)
-  r.init()
   const ws = workspace(r.cwd)
-  const dir = path.join(ws.home, 'demo')
+  const dir = path.join(ws.home, generateId('run'))
   const { runClient } = await import('../src/runtime/rpc/run.ts')
   const { save } = await import('../src/store/store.ts')
+  const { emptyRun } = await import('./helpers.ts')
+  fs.mkdirSync(ws.home, { recursive: true })
+  save(dir, emptyRun(ws.root, 'demo'))
   edit(dir, (s) => {
-    s.leader = { id: 'leader', goal: 'original', state: 'idle', agent: s.tasks[0].agent, attempts: [] }
+    s.leader = {
+      id: 'leader',
+      goal: 'original',
+      state: 'idle',
+      agent: { tool: 'codex', vendor: 'openai', provider: 'openai' },
+      attempts: [],
+    }
   })
   const old = runClient(ws)
   const { state, next } = await old.screen(dir)
   const row = next.tasks.find((t) => t.task === 'leader')!
   const original = old.runId(dir)
+  assert.ok(original)
   fs.renameSync(ws.home, ws.home + '.old')
   fs.mkdirSync(ws.home)
   assert.ok(state.leader)
-  save(dir, { ...state, leader: { ...state.leader, goal: 'different' } })
-  await assert.rejects(old.send(dir, row, 'wrong recipient', undefined, 20, []), /Run replaced/)
-  await assert.rejects(old.rename(dir, 'wrong title'), /Run replaced/)
-  await assert.rejects(old.snapshot(dir), /Run replaced/)
-  await assert.rejects(old.screen(dir), /Run replaced/)
+  const replacement = path.join(ws.home, generateId('run'))
+  const { transaction } = await import('../src/store/db/orchestration-connection.ts')
+  transaction((db) => db.prepare('DELETE FROM runs WHERE id=?').run(original))
+  save(replacement, { ...state, leader: { ...state.leader, goal: 'different' } })
+  await assert.rejects(
+    old.send(dir, row, 'wrong recipient', undefined, 20, []),
+    /Unknown fleet|Unknown Run|Unknown or replaced Run/,
+  )
+  await assert.rejects(old.rename(dir, 'wrong title'), /Unknown fleet|Unknown Run|Unknown or replaced Run/)
+  await assert.rejects(old.snapshot(dir), /Unknown fleet|Unknown Run|Unknown or replaced Run/)
+  await assert.rejects(old.screen(dir), /Unknown fleet|Unknown Run|Unknown or replaced Run/)
   await assert.rejects(
     callRuntime({ method: 'job', dir, job: { kind: 'wake' }, env: r.env, runId: original }),
-    /Run replaced/,
+    /Unknown fleet|Unknown Run|Unknown or replaced Run/,
   )
   const fresh = runClient(ws)
-  const current = await fresh.screen(dir)
-  assert.notEqual(fresh.runId(dir), original)
+  const current = await fresh.screen(replacement)
+  assert.notEqual(fresh.runId(replacement), original)
   assert.equal(managedLeader(current.state).goal, 'different')
   assert.equal(current.state.mail.length, 0)
 })
@@ -1190,7 +1212,7 @@ test('passive Device previews never start Runtime, acquire agent access or postp
   const { deviceRegistry } = await import('../src/devices/registry.ts')
   const { conversations } = await import('../src/store/db/conversations.ts')
   const ws = workspace(r.cwd)
-  const repoGrants = deviceRegistry()
+  const repoGrants = deviceRegistry(ws)
   const origin = 'https://example.test'
   const { grant } = repoGrants.issue(
     { origin, page: origin, host: repoGrants.initialize(), workspace: scope(ws, origin) },

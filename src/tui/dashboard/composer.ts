@@ -30,7 +30,6 @@ export function composer(
   ui: DashboardState,
   { runtime, panes, tools, work, nav, run, chats, command, draw, refresh, show }: Deps,
 ) {
-  let choosePermissions = false
   function startChat(
     goal: string,
     agent: Route | undefined,
@@ -66,7 +65,7 @@ export function composer(
               ui.catalog.hasConversations = true
               if (remember) {
                 ui.catalog.permissions = permissions
-                choosePermissions = false
+                ui.choosePermissions = false
               }
               if (ui.navigation !== origin) return
               const saved = await run.client.summary(receipt.conversation)
@@ -83,7 +82,7 @@ export function composer(
             )
             if (remember) {
               ui.catalog.permissions = permissions
-              choosePermissions = false
+              ui.choosePermissions = false
             }
             committed()
             if (ui.navigation !== origin) {
@@ -109,7 +108,7 @@ export function composer(
       )
     }
     if (kind === 'conversation' && workMode === 'workers') return start('ask')
-    const permissions = ui.options.permissions ?? (choosePermissions ? undefined : ui.catalog.permissions)
+    const permissions = ui.options.permissions ?? (ui.choosePermissions ? undefined : ui.catalog.permissions)
     if (permissions) return start(permissions)
 
     // Keep the resolved recipient and attachments. A confirmation must not route the text a second time.
@@ -252,7 +251,7 @@ export function composer(
     startNewRun: startChat,
     /** Ask about permissions again before the next new chat starts. */
     askPermissions() {
-      choosePermissions = true
+      ui.choosePermissions = true
     },
   }
 }

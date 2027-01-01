@@ -3,9 +3,10 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
+import { runId } from '../src/store/db/runs/run-store.ts'
 import { randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { repo, sid, task, until } from './helpers.ts'
+import { codexPolicy, repo, sid, task, until } from './helpers.ts'
 import type { Fields, Run, Attempt } from '../src/types.ts'
 import { stalled } from '../src/agents/agents.ts'
 import { classifyFailure } from '../src/agents/stream.ts'
@@ -61,8 +62,8 @@ if(args[2]==='app-server'){
   require('readline').createInterface({input:process.stdin}).on('line',line=>{
     const m=JSON.parse(line)
     if(m.method==='initialize')send({id:m.id,result:{userAgent:'x'}})
-    if(m.method==='thread/resume')send({id:m.id,result:{thread:{id:m.params.threadId}}})
-    if(m.method==='thread/start')send({id:m.id,result:{thread:{id:'${sid}'}}})
+    if(m.method==='thread/resume')send({id:m.id,result:{${codexPolicy('m.params')},thread:{id:m.params.threadId}}})
+    if(m.method==='thread/start')send({id:m.id,result:{${codexPolicy('m.params')},thread:{id:'${sid}'}}})
     if(m.method==='turn/interrupt')send({method:'turn/completed',params:{turn:{id:m.params.turnId,status:'interrupted'}}})
     if(m.method==='turn/start'){
       const id='t'+(++n)
@@ -94,7 +95,7 @@ function managed(t: Parameters<typeof repo>[0], fields: Fields = {}) {
   r.stub('codex', script(r.tmp))
   r.init({ tasks: [{ ...task('api', codex), paths: ['api', 'README'] }], ...fields })
   process.env.PATH = r.env.PATH
-  const dir = path.join(r.cwd, '.git/fleet-node/demo')
+  const dir = r.runDir()
   const change = (fn: (s: Run) => void) => edit(dir, (s) => void fn(s))
   const go = () => fs.writeFileSync(path.join(r.tmp, 'go'), '')
   const turns = () =>
@@ -343,6 +344,20 @@ test('a launcher that died before its agent started shows as stale and is report
   assert.equal(r.state().tasks[0].state, 'dispatch_failed')
 })
 
+test('a worker keeps a legacy checkout parent and leaves an occupied Run ref alone', (t) => {
+  const r = managed(t)
+  const workspace = path.join(fs.realpathSync(r.cwd) + '-fleet', 'demo')
+  r.replaceState({ workspace })
+  const branch = 'fleet/' + runId(r.dir) + '/tasks/api'
+  r.git(r.cwd, 'branch', branch, r.base)
+
+  const claimed = r.call('claim', 'api')
+  assert.equal(path.dirname(claimed.worktree), workspace)
+  assert.match(claimed.branch, new RegExp('^' + branch + '-[0-9a-f]{8}$'))
+  assert.equal(r.git(claimed.worktree, 'branch', '--show-current'), claimed.branch)
+  assert.equal(r.git(r.cwd, 'rev-parse', 'refs/heads/' + branch), r.base)
+})
+
 test('a checkout that failed or was never recorded does not block its task', (t) => {
   const r = managed(t)
   r.go()
@@ -353,11 +368,16 @@ test('a checkout that failed or was never recorded does not block its task', (t)
   assert.equal(r.git(r.cwd, 'branch', '--list', 'fleet/*'), '')
   fs.unlinkSync(hook)
   const before = r.history()
-  const abandoned = r.call('claim', 'api').worktree
+  const run = runId(r.dir)
+  const { worktree: abandoned, branch } = r.call('claim', 'api')
+  assert.equal(path.basename(path.dirname(abandoned)), run)
+  assert.equal(branch, 'fleet/' + run + '/tasks/api')
   // What the database holds when the claiming process dies before its commit.
   r.replaceState(before)
   assert.equal(r.call('dispatch', 'api', '--wait').state, 'passed')
-  assert.notEqual(r.history().tasks[0].worktree, abandoned)
+  const retried = r.history().tasks[0]
+  assert.notEqual(retried.worktree, abandoned)
+  assert.match(retried.branch, new RegExp('^' + branch + '-[0-9a-f]{8}$'))
   assert.ok(fs.existsSync(abandoned))
 })
 

@@ -1,3 +1,4 @@
+import { runDirectory } from '../src/store/db/runs/run-store.ts'
 import { DashboardState } from '../src/tui/dashboard/state.ts'
 import { pendingWork } from '../src/tui/dashboard/work.ts'
 import { conversationScreen } from '../src/tui/dashboard/conversations.ts'
@@ -11,7 +12,7 @@ import { endpoint } from '../src/runtime/rpc/endpoint.ts'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { testFolder, until, cli, openScreen, typesKeys } from './helpers.ts'
+import { codexPolicy, testFolder, until, cli, openScreen, typesKeys } from './helpers.ts'
 import { route } from '../src/agents/agents.ts'
 import { conversationBinding, conversationHost, TurnStopped } from '../src/runtime/conversations/conversation.ts'
 import { tick, launchWork } from '../src/runtime/automations/automation.ts'
@@ -41,7 +42,7 @@ const agentStub = (turns: string, finish: string, fate?: 'lost' | 'lingers' | 'd
     // Every conversation has a session of its own.
     if(msg.method==='thread/start'||msg.method==='thread/resume'){
       const thread=msg.method==='thread/start'?require('crypto').randomUUID():msg.params.threadId
-      const open=()=>send({id:msg.id,result:{thread:{id:thread}}})
+      const open=()=>send({id:msg.id,result:{${codexPolicy()},thread:{id:thread}}})
       if(!${fate === 'slow'}) return open()
       fs.writeFileSync(${JSON.stringify(finish)}+'opening','')
       const wait=setInterval(()=>fs.existsSync(${JSON.stringify(finish)}+'start')&&(clearInterval(wait),open()),25)
@@ -62,8 +63,9 @@ const agentStub = (turns: string, finish: string, fate?: 'lost' | 'lingers' | 'd
     const id='turn-'+(++n), item={type:'agentMessage',phase:'final_answer',id:'reply'}
     send({id:msg.id,result:{turn:{id,status:'inProgress'}}})
     if(prompt.startsWith('Run ')) send({method:'item/started',params:{turnId:id,item:{type:'commandExecution',id:'cmd',command:prompt.slice(4)}}})
-    if(prompt==='Ask'){
-      send({id:'permit',method:'item/commandExecution/requestApproval',params:{turnId:id,command:'pwd'}})
+    if(prompt==='Ask'||prompt==='Local only'){
+      const additionalPermissions=prompt==='Local only'?{network:{enabled:true}}:undefined
+      send({id:'permit',method:'item/commandExecution/requestApproval',params:{turnId:id,command:'pwd',additionalPermissions}})
       const withdraw=setInterval(()=>{
         if(!fs.existsSync(${JSON.stringify(finish)}+'withdraw')) return
         clearInterval(withdraw)
@@ -865,6 +867,79 @@ test('a tool waits across viewer reconnects and accepts only one answer to its c
   assert.ok(!JSON.stringify(saved.history(conversation)).includes('pwd'))
 })
 
+test('a warm automatic chat keeps answering tools after the default for new chats changes', async (t) => {
+  const { client, agent, started, finish, saved } = setup(t)
+  const { update } = await import('../src/store/settings.ts')
+  const { conversation } = await client.send('Ask', { agent, options: { permissions: 'auto' } }, 'first')
+  const answers = () => (fs.existsSync(finish + 'answers') ? fs.readFileSync(finish + 'answers', 'utf8') : '')
+  await until(() => answers() === 'accept\n', 'automatic approval')
+  update((profile) => {
+    profile.chatPermissions = 'ask'
+  })
+  await client.send('Ask', { conversation }, 'second')
+  fs.writeFileSync(finish + '1', '')
+  await until(() => answers() === 'accept\naccept\n', 'second automatic approval')
+  assert.equal(started()[0].pid, started()[1].pid)
+  fs.writeFileSync(finish + '2', '')
+  await until(() => saved.history(conversation)?.length === 4, 'both automatic replies')
+})
+
+test('a local-only request stays private and an approval revoked in transit can be answered locally', async (t) => {
+  const { client, agent, ws, started, finish } = setup(t)
+  const { deviceRegistry } = await import('../src/devices/registry.ts')
+  const { scope } = await import('../src/devices/scope.ts')
+  const registry = deviceRegistry(ws)
+  const origin = 'https://example.test'
+  const target = { origin, page: origin, host: registry.initialize(), workspace: scope(ws, origin) }
+  const { grant } = registry.issue(target, ['read', 'approval'])
+  const { conversation } = await client.send('Local only', { agent }, 'first')
+  const local = await client.watch(conversation, () => {})
+  t.after(() => local.detach())
+  const remote = async (action: import('../src/runtime/conversations/device.ts').DeviceAction) =>
+    (
+      await callRuntime({
+        method: 'conversation',
+        workspace: ws,
+        wakeEnv: process.env,
+        args: { op: 'device', grant, action },
+      })
+    ).value
+  const answer = (request: string) =>
+    remote({ op: 'answer', conversation, attempt: local.stream.turnId!, request, choice: 0 })
+  const first = await until(() => local.stream.permission, 'local offer')
+  assert.ok(first)
+  const history = (await remote({ op: 'history', conversation })) as {
+    stream: LiveStreamState & { needsApproval?: boolean }
+  }
+  assert.equal(history.stream.needsApproval, true)
+  assert.equal(history.stream.permission, undefined)
+  assert.equal(await answer(first.id), false)
+  assert.ok(await client.answer(conversation, local.stream.turnId!, first.id, 1))
+  await until(() => !local.stream.permission, 'local refusal')
+  fs.writeFileSync(finish + '1', '')
+  await client.send('Ask', { conversation }, 'second')
+  const second = await until(() => local.stream.permission, 'ordinary offer')
+  assert.ok(second)
+  const { host } = started()[0]
+  process.kill(host, 'SIGSTOP')
+  try {
+    assert.equal(await answer(second.id), true)
+    registry.revoke(grant.id)
+  } finally {
+    process.kill(host, 'SIGCONT')
+  }
+  const retry = await until(
+    () => local.stream.permission,
+    'renewed offer',
+    (p) => p && p.id !== second.id,
+    5000,
+  )
+  assert.ok(retry)
+  assert.ok(await client.answer(conversation, local.stream.turnId!, retry.id, 1))
+  await until(() => fs.readFileSync(finish + 'answers', 'utf8') === 'decline\ndecline\n', 'only local decisions')
+  fs.writeFileSync(finish + '2', '')
+})
+
 test('a withdrawn tool request disappears and cannot be approved later', async (t) => {
   const { client, agent, finish, saved } = setup(t)
   const { conversation } = await client.send('Ask', { agent }, 'first')
@@ -1187,6 +1262,13 @@ test('the dashboard resumes a Conversation, redraws permission and stream events
   await screen.see('Open a conversation')
   screen.type('\r')
   await screen.see('Run command: pwd')
+  screen.type('\x1b')
+  await screen.see('Decision pending')
+  screen.type('/activity\r')
+  await screen.see('Decision · ' + conversation.slice(-8))
+  assert.equal(fs.existsSync(finish + 'answers'), false)
+  screen.type('\r')
+  await screen.see('Run command: pwd')
   screen.type('\x1b[B\r')
   await until(() => fs.existsSync(finish + 'answers'), 'the decision')
   assert.equal(fs.readFileSync(finish + 'answers', 'utf8'), 'decline\n')
@@ -1370,7 +1452,7 @@ test('linked work checks the approved base and routes each follow-up to its own 
   assert.equal((await client.linked(conversation, snapshot.version)).runs, undefined)
   const a = snapshot.runs![0]
   await assert.rejects(client.followWork(conversation, { ...a, transferId: 'stale' }, 'bad'), /Leader changed/)
-  const release = acquire(path.join(ws.home, a.name), 'writing')!
+  const release = acquire(runDirectory(ws, a.run), 'writing')!
   const waiting = client.followWork(conversation, a, 'only for A', undefined, 'specific')
   try {
     // Keep the Run busy until the same Runtime answers an independent request.
@@ -1384,7 +1466,7 @@ test('linked work checks the approved base and routes each follow-up to its own 
   assert.deepEqual(await client.followWork(conversation, a, 'only for A', undefined, 'specific'), reply)
   const { read } = await import('../src/store/store.ts')
   for (const [index, run] of snapshot.runs!.entries()) {
-    const state = read(path.join(ws.home, run.name))
+    const state = read(runDirectory(ws, run.run))
     assert.equal(state.permissions, 'ask')
     assert.deepEqual(
       state.mail.map((m) => m.body),
@@ -1492,7 +1574,16 @@ test('reopening the source chat recovers a committed Run which lost its first wa
   const receipt = await launchWork(store, ws, 'owner', conversation, rule, 'lost')
   const open = async () => {
     const viewer = await client.watch(conversation, () => {})
+    await viewer.admitted
     viewer.detach()
+  }
+  const dir = runDirectory(ws, receipt.run)
+  fs.renameSync(dir, dir + '.offline')
+  try {
+    await open()
+    assert.equal(store.queuedRuns(conversation).length, 1)
+  } finally {
+    fs.renameSync(dir + '.offline', dir)
   }
   await open()
   await open()
@@ -1980,6 +2071,105 @@ test('the dashboard confirms a linked goal and stays on the original chat', {
   await screen.see('idle')
 })
 
+test('Device model selection follows the explicit Self policy and cannot upgrade a text-only Pi draft', async (t) => {
+  const { r, ws } = setup(t)
+  const { deviceRegistry } = await import('../src/devices/registry.ts')
+  const { scope } = await import('../src/devices/scope.ts')
+  const { sourceOf } = await import('../src/devices/source.ts')
+  const { deviceCatalog } = await import('../src/runtime/conversations/device-catalog.ts')
+  const repo = deviceRegistry(ws)
+  const origin = 'https://example.test'
+  const target = { origin, page: origin, host: repo.initialize(), workspace: scope(ws, origin) }
+  const policy = { mode: 'self' as const, permissions: 'auto' as const, vendors: ['google', 'openai'] }
+  const source = sourceOf(repo.issue(target, ['chat', 'create'], policy).grant)
+  r.stub('claude', '')
+  r.stub('codex', "console.log(JSON.stringify({models:[{visibility:'list',slug:'gpt-test'}]}))")
+  r.stub(
+    'pi',
+    `if(process.argv.includes('--help')) {
+  for (const flag of ['--tools','--list-models','--session-id','--no-tools','--no-extensions','--no-mcp','--no-skills','--no-prompt-templates','--no-themes','--no-context-files','--no-approve']) console.log(flag+'  help')
+  } else console.log('provider model context\\nopenai first 10\\nother second 20')`,
+  )
+  const probe = path.join(r.tmp, 'agy-queried')
+  r.stub(
+    'agy',
+    `require('node:fs').writeFileSync(${JSON.stringify(probe)}, 'yes')
+  console.log('gemini-test\\tGemini Test')`,
+  )
+  const catalog = deviceCatalog(
+    ws.root,
+    r.env,
+    source,
+    { mode: 'self', settings: { chatPermissions: 'auto' } },
+    new AbortController().signal,
+  )
+  assert.ok(catalog.tools().find((entry) => entry.tool === 'agy')?.installed)
+  const codexOnly = await catalog.list(true, 'codex')
+  assert.deepEqual(
+    codexOnly.agents.map((agent) => agent.tool),
+    ['codex'],
+  )
+  assert.equal(fs.existsSync(probe), false)
+  const { agents, blocked } = await catalog.list(true)
+  assert.equal(fs.existsSync(probe), true)
+  assert.deepEqual(
+    agents.map((row) => [row.tool, row.models]),
+    [
+      ['codex', ['gpt-test']],
+      ['agy', ['gemini-test']],
+      ['pi', ['first']],
+    ],
+  )
+  assert.deepEqual(blocked, [{ tool: 'claude', reason: 'policy' }])
+  assert.equal((await catalog.select({ agent: 'agy', model: 'gemini-test' })).vendor, 'google')
+  assert.equal((await catalog.select({ agent: 'codex', model: 'gpt-test' })).vendor, 'openai')
+  await assert.rejects(catalog.select({ agent: 'agy', model: 'gemini-unknown' }), /Invalid model/)
+  const pi = { agent: 'pi', provider: 'openai', model: 'first' }
+  assert.deepEqual(
+    agents.map((a) => a.modes),
+    [
+      ['ask', 'edit', 'auto'],
+      ['ask', 'plan', 'edit', 'auto'],
+      ['text', 'read', 'edit', 'auto'],
+    ],
+  )
+  const { invocation } = await import('../src/agents/agents.ts')
+  const { savedRoute } = await import('../src/runtime/conversations/conversation.ts')
+  const { canSend } = await import('../src/runtime/conversations/access.ts')
+  for (const execution of ['text', 'read', 'edit', 'auto'] as const) {
+    const selected = await catalog.select({ ...pi, execution })
+    const pinned = savedRoute(conversationBinding(selected).route)
+    const { argv } = invocation(pinned, undefined, false, execution === 'auto')
+    assert.equal(argv.includes('--no-tools'), execution === 'text')
+    assert.ok(argv.includes('--no-mcp'))
+    if (execution === 'auto') assert.equal(argv[argv.indexOf('--tools') + 1], 'read,grep,find,ls,edit,write,bash')
+    if (execution === 'read' || execution === 'edit') {
+      assert.equal(
+        argv[argv.indexOf('--tools') + 1],
+        execution === 'edit' ? 'read,grep,find,ls,edit,write' : 'read,grep,find,ls',
+      )
+      assert.equal(
+        canSend(source, pinned, { mode: 'self', auto: false, settings: { chatPermissions: 'ask' } }),
+        execution === 'read',
+      )
+    }
+  }
+  await assert.rejects(catalog.select({ ...pi, execution: 'ask' }), /Device policy/)
+  const ask = deviceCatalog(
+    ws.root,
+    r.env,
+    { ...source, policy: { ...policy, permissions: 'ask' } },
+    { mode: 'self', settings: { chatPermissions: 'ask' } },
+    new AbortController().signal,
+  )
+  assert.deepEqual(
+    (await ask.list(true)).agents.map((row) => row.modes),
+    [['ask'], ['ask', 'plan'], ['text', 'read']],
+  )
+  await assert.rejects(ask.select({ agent: 'codex', execution: 'auto' }), /Device policy/)
+  await assert.rejects(ask.select({ ...pi, execution: 'edit' }), /Device policy/)
+})
+
 test('the host rechecks the pinned scope and device at claim without starting a local turn', async (t) => {
   const { ws, agent, prompts, finish, saved } = setup(t)
   const { deviceRegistry } = await import('../src/devices/registry.ts')
@@ -1987,7 +2177,7 @@ test('the host rechecks the pinned scope and device at claim without starting a 
   const { sourceOf, requestKey } = await import('../src/devices/source.ts')
   const { canSend, authorizeDevice } = await import('../src/runtime/conversations/access.ts')
   const { update } = await import('../src/store/settings.ts')
-  const repo = deviceRegistry()
+  const repo = deviceRegistry(ws)
   const origin = 'https://example.test'
   const target = { origin, page: origin, host: repo.initialize(), workspace: scope(ws, origin) }
   const policy = { mode: 'self' as const, permissions: 'auto' as const, vendors: [agent.vendor] }
@@ -1995,6 +2185,12 @@ test('the host rechecks the pinned scope and device at claim without starting a 
   const ordinary = sourceOf(repo.issue(target, ['chat', 'create']).grant)
   assert.equal(canSend(ordinary, agent, { mode: 'self', auto: true, settings: { chatPermissions: 'auto' } }), false)
   assert.equal(canSend(ordinary, agent, { mode: 'self', auto: false, settings: {} }), false)
+  const phoneAgent = { ...agent, deviceMode: 'auto' as const }
+  const execution = { mode: 'self' as const, auto: true, settings: { chatPermissions: 'ask' as const } }
+  assert.equal(canSend(ordinary, phoneAgent, execution), true)
+  assert.equal(canSend(sourceOf(repo.issue(target, ['chat']).grant), phoneAgent, execution), false)
+  assert.equal(canSend(ordinary, phoneAgent, { ...execution, mode: 'workers' }), false)
+  assert.equal(canSend(ordinary, phoneAgent, { ...execution, auto: false }), false)
   let source = sourceOf(authorizeDevice(ws, grant, 'chat'))
   const store = conversations(ws, 'owner', conversationBinding(agent))
   const send = (conversation?: string) =>
@@ -2050,7 +2246,7 @@ test('Device RPC persists the first reply without a viewer, shares one approval 
  send({type:'control_request',request_id:'tool',request:{subtype:'can_use_tool',tool_name:'Bash',input:{command:'pwd'}}})
  })`,
   )
-  const repo = deviceRegistry()
+  const repo = deviceRegistry(ws)
   const origin = 'https://example.test'
   const target = { origin, page: origin, host: repo.initialize(), workspace: scope(ws, origin) }
   const all = repo.issue(target, ['read', 'chat', 'create', 'decision', 'stop'])
@@ -2069,7 +2265,10 @@ test('Device RPC persists the first reply without a viewer, shares one approval 
   const requestId = crypto.randomUUID()
   const first = { op: 'create' as const, requestId, agent: 'claude', body: 'Ready?' }
   await assert.rejects(call(approval.grant, first), /denied/)
-  await assert.rejects(call(all.grant, { ...first, agent: 'codex' }), /compatible|supports/)
+  const provision = { ...first, workspace: 'sibling', members: ['web'] }
+  await assert.rejects(call(all.grant, provision), /Unexpected Device action field/)
+  assert.equal(await call(all.grant, { op: 'receipt', requestId }), null)
+  await assert.rejects(call(all.grant, { ...first, agent: 'codex', execution: 'text' }), /compatible|supports/)
   const receipt = (await call(all.grant, first)) as { conversation: string; input: string }
   const { conversation } = receipt
   const next = repo.renew(all.grant, all.token)
@@ -2079,13 +2278,15 @@ test('Device RPC persists the first reply without a viewer, shares one approval 
   await assert.rejects(call(next.grant, { ...first, body: 'Changed' }), /Request changed/)
   const history = async () =>
     (await call(approval.grant, { op: 'history', conversation })) as { stream?: LiveStreamState }
-  let stream: LiveStreamState | undefined
-  for (let i = 0; i < 100; i++) {
-    stream = (await history()).stream
-    if (stream?.permission) break
-    await new Promise((resolve) => setTimeout(resolve, 40))
+  async function offer() {
+    for (let i = 0; i < 100; i++) {
+      const stream = (await history()).stream
+      if (stream?.permission && stream.turnId) return { permission: stream.permission, turnId: stream.turnId }
+      await new Promise((resolve) => setTimeout(resolve, 40))
+    }
+    assert.fail('Missing permission request')
   }
-  assert.ok(stream?.permission && stream.turnId)
+  const stream = await offer()
   for (const op of ['history', 'preview'] as const) {
     const result = await call(next.grant, { op, conversation })
     const view = (op === 'preview' ? (result as { snapshot: unknown }).snapshot : result) as {
@@ -2109,6 +2310,12 @@ test('Device RPC persists the first reply without a viewer, shares one approval 
   assert.equal(fs.readFileSync(file, 'utf8'), 'Ready?\n')
   assert.equal(saved.history(conversation)?.length, 2)
   assert.ok(!JSON.stringify(await call(approval.grant, { op: 'list' })).includes(r.tmp))
+
+  await call(next.grant, { op: 'send', conversation, requestId: crypto.randomUUID(), body: 'Again?' })
+  const pending = await offer()
+  repo.revoke(next.grant.id)
+  await call(approval.grant, { ...answer, attempt: pending.turnId, request: pending.permission.id })
+  await until(() => saved.history(conversation)?.at(-1)?.body === 'deny', 'revoked input refused', Boolean, 5000)
 })
 
 test('an authorized Workers reply starts exactly one linked Auto Run without a viewer', async (t) => {
@@ -2120,7 +2327,7 @@ test('an authorized Workers reply starts exactly one linked Auto Run without a v
   update((profile) => {
     profile.chatPermissions = 'auto'
   })
-  const repo = deviceRegistry()
+  const repo = deviceRegistry(ws)
   const origin = 'https://example.test'
   const target = { origin, page: origin, host: repo.initialize(), workspace: scope(ws, origin) }
   const trusted = repo.issue(target, ['chat', 'create'], {
@@ -2129,6 +2336,19 @@ test('an authorized Workers reply starts exactly one linked Auto Run without a v
     vendors: ['anthropic'],
   })
   const ordinary = repo.issue(target, ['chat', 'create'])
+  const device = async (action: import('../src/runtime/conversations/device.ts').DeviceAction) =>
+    (
+      await callRuntime({
+        method: 'conversation',
+        workspace: ws,
+        wakeEnv: process.env,
+        args: { op: 'device', grant: ordinary.grant, action },
+      })
+    ).value
+  const bot = crypto.randomUUID()
+  await device({ op: 'createBot', agent: 'claude', execution: 'ask', name: 'Guide', role: 'Guide the user', id: bot })
+  const { bots } = (await device({ op: 'agents', options: true })) as { bots: { agent: { execution: string } }[] }
+  assert.equal(bots[0].agent.execution, 'ask')
   const send = async (grant: typeof trusted.grant, body: string) => {
     const action = { op: 'create' as const, agent: 'claude', body, requestId: crypto.randomUUID() }
     const { value } = await callRuntime({
@@ -2178,7 +2398,7 @@ test('Jobs recovers remote queue heads without a viewer and stops at local or re
   const { scope } = await import('../src/devices/scope.ts')
   const { sourceOf, requestKey } = await import('../src/devices/source.ts')
   const { update } = await import('../src/store/settings.ts')
-  const repo = deviceRegistry()
+  const repo = deviceRegistry(ws)
   const origin = 'https://example.test'
   const target = { origin, page: origin, host: repo.initialize(), workspace: scope(ws, origin) }
   const issue = () =>
@@ -2236,7 +2456,7 @@ test('Server coalesces admitted writes after Runtime loss and stops tracking onc
   update((p) => {
     p.chatPermissions = 'auto'
   })
-  const repo = deviceRegistry()
+  const repo = deviceRegistry(ws)
   const origin = 'https://example.test'
   const { grant } = repo.issue(
     { host: repo.initialize(), workspace: scope(ws, origin), origin, page: origin },
@@ -2258,11 +2478,14 @@ test('Server coalesces admitted writes after Runtime loss and stops tracking onc
     { body: 'Admitted', request: requestKey(grant, crypto.randomUUID()), options: { permissions: 'auto' } },
     sourceOf(grant),
   )
+  const answered = () => saved.history(conversation)?.at(-1)?.body === 'Re: Admitted'
   let probes = 0
+  let checkedAfterReply = false
   const watcher = monitorRecovery(
     ws,
     () => {
       probes++
+      checkedAfterReply ||= answered()
       return grant
     },
     () => true,
@@ -2271,17 +2494,139 @@ test('Server coalesces admitted writes after Runtime loss and stops tracking onc
   for (let n = 0; n < 20; n++) watcher.track()
   runtime.kill('SIGKILL')
   fs.writeFileSync(finish + '1', '')
-  await until(
-    () => saved.history(conversation)?.at(-1)?.body === 'Re: Admitted',
-    'recovered missed wake',
-    Boolean,
-    8000,
-  )
+  await until(answered, 'recovered missed wake', Boolean, 8000)
   await leaves(0, 'host done')
-  await until(() => probes >= 2, 'final probe')
+  // A busy host can still be answering when the second probe starts.
+  await until(() => checkedAfterReply && probes >= 2, 'probe after the queue drains', Boolean, 8000)
   const count = probes
   await new Promise((resolve) => setTimeout(resolve, 1350))
   assert.ok(count <= 4)
   assert.equal(probes, count)
   assert.deepEqual(prompts(), ['Admitted'])
+})
+
+test('Git Devices cannot list, stream or operate a Conversation saved before git init', async (t) => {
+  const r = testFolder(t)
+  const folder = workspace(r.cwd)
+  const initial = conversations(folder, 'owner')
+  const { conversation, input } = initial.send({ request: 'before', body: 'folder private' })
+  r.git(r.cwd, 'init', '-q')
+  const ws = workspace(r.cwd)
+  const local = conversations(ws, 'owner')
+  const current = local.send({ request: 'after', body: 'Git chat' })
+  assert.equal(local.list().length, 2)
+  const { deviceRegistry } = await import('../src/devices/registry.ts')
+  const { scope } = await import('../src/devices/scope.ts')
+  const devices = deviceRegistry(ws)
+  const origin = 'https://example.test'
+  const { grant } = devices.issue({ origin, page: origin, host: devices.initialize(), workspace: scope(ws, origin) }, [
+    'read',
+    'chat',
+    'stop',
+  ])
+  const call = async (action: import('../src/runtime/conversations/device.ts').DeviceAction) =>
+    (
+      await callRuntime({
+        method: 'conversation',
+        workspace: ws,
+        wakeEnv: r.env,
+        args: { op: 'device', grant, action },
+      })
+    ).value
+  const rows = (await call({ op: 'list' })) as { conversation: string }[]
+  assert.deepEqual(
+    rows.map((row) => row.conversation),
+    [current.conversation],
+  )
+  assert.match(JSON.stringify(await call({ op: 'history', conversation: current.conversation })), /Git chat/)
+  await assert.rejects(call({ op: 'history', conversation }), /Unknown conversation/)
+  await assert.rejects(call({ op: 'preview', conversation }), /Unknown conversation/)
+  await assert.rejects(call({ op: 'markRead', conversation, item: input }), /Unknown conversation/)
+  await assert.rejects(call({ op: 'stop', conversation, attempt: 'stale' }), /Unknown conversation/)
+  await assert.rejects(
+    call({ op: 'send', conversation, requestId: crypto.randomUUID(), body: 'wrong' }),
+    /Unknown conversation/,
+  )
+  assert.deepEqual(
+    local.history(conversation)?.map((item) => item.body),
+    ['folder private'],
+  )
+})
+
+test('workspace sessions keep two busy Codex conversations and their late replies on distinct roots', {
+  skip: !typesKeys,
+  timeout: 45000,
+}, async (t) => {
+  const { r, client, agent, finish, started, saved } = setup(t)
+  const sibling = path.join(r.tmp, 'sibling')
+  fs.mkdirSync(sibling)
+  const other = conversationClient(workspace(sibling))
+  const a = await client.send('alpha request', { agent }, 'alpha')
+  const b = await other.send('beta request', { agent }, 'beta')
+  await until(() => started().length === 2, 'two native turns')
+  const identities = () => query((db) => db.prepare('SELECT id,session FROM conversations ORDER BY id').all())!
+  const before = identities()
+  assert.equal(new Set(before.map((row) => row.session)).size, 2)
+  const screen = openScreen('node "' + cli + '"', 128, 28, {
+    cwd: r.cwd,
+    env: { ...r.env, TERM: 'xterm', NO_COLOR: '1' },
+  })
+  t.after(() => screen.child.kill())
+  await screen.see('Ask Fleet anything')
+  screen.type('/workspace\r')
+  await screen.see('Workspaces')
+  screen.type('\t')
+  const sessions = await screen.see('codex · alpha request')
+  assert.match(sessions, /codex · beta request/)
+  screen.type('alpha\r')
+  await screen.see('❯ alpha request')
+  screen.type('alpha draft\x18w')
+  await screen.see('Workspaces')
+  screen.type('\t')
+  await screen.see('codex · beta request')
+  screen.type('beta\r')
+  assert.doesNotMatch(await screen.see('❯ beta request'), /alpha draft/)
+  screen.type('beta draft')
+  fs.writeFileSync(finish + '1', '')
+  assert.doesNotMatch(await screen.see('Re: beta request'), /alpha request/)
+  await until(() => saved.history(a.conversation)?.some((item) => item.from === 'agent'), 'the offscreen reply')
+  screen.type('\x18w')
+  await screen.see('Workspaces')
+  screen.type('repo\r')
+  assert.match(await screen.see('alpha draft'), /Re: alpha request/)
+  screen.type('\x18w')
+  await screen.see('Workspaces')
+  screen.type('sibling\r')
+  assert.match(await screen.see('beta draft'), /Re: beta request/)
+  assert.equal((await other.summary(b.conversation))?.title, 'beta request')
+  assert.deepEqual(identities(), before)
+  assert.equal(started().length, 2)
+  screen.type('\x03\x04')
+  assert.equal(await screen.exited, 0)
+})
+
+test('after git init the local picker opens the original folder Conversation with its own draft', {
+  skip: !typesKeys,
+  timeout: 35000,
+}, async (t) => {
+  const { r, client, agent, finish, saved } = setup(t)
+  fs.writeFileSync(finish + '1', '')
+  const { conversation } = await client.send('folder question', { agent }, 'original')
+  await until(() => saved.history(conversation)?.some((item) => item.from === 'agent'), 'first folder answer')
+  r.git(r.cwd, 'init', '-q')
+  const screen = openScreen('node "' + cli + '"', 120, 28, {
+    cwd: r.cwd,
+    env: { ...r.env, TERM: 'xterm', NO_COLOR: '1' },
+  })
+  t.after(() => screen.child.kill())
+  await screen.see('Ask Fleet anything')
+  screen.type('/resume\r')
+  assert.match(await screen.see('Open a conversation'), /folder question.*Folder/)
+  screen.type('\r')
+  await screen.see('Re: folder question')
+  screen.type('only here')
+  await screen.see('only here')
+  screen.type('\x03\x04')
+  assert.equal(await screen.exited, 0)
+  assert.equal(saved.list().length, 1)
 })

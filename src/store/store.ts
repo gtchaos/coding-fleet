@@ -8,7 +8,7 @@ import { locked } from './lock.ts'
 export { locked }
 import path from 'node:path'
 import { createHash } from 'node:crypto'
-import { loadRun, runId, runNames, writeRun } from './db/runs/run-store.ts'
+import { loadRun, runId, runEntries, writeRun } from './db/runs/run-store.ts'
 export { launchReceipt as lookupLaunch } from './db/mutation-receipts/mutation-receipt-store.ts'
 import { workspace, folderHome } from './workspace.ts'
 import { need } from '../governance/git.ts'
@@ -24,19 +24,38 @@ export function location(repo: string, name?: string) {
 
 export function savedRuns(ws: ReturnType<typeof workspace>, name?: string) {
   const runs = selectRuns(ws)
-  return { ...runs, dir: name ? runs.runDir(id(name)) : null }
+  return { ...runs, dir: name && runs.list.includes(id(name)) ? runs.runDir(name) : null }
 }
 
 export function selectRuns(ws: ReturnType<typeof workspace>, only?: string, visibleOnly = false) {
+  return collectRuns(ws, only, visibleOnly, true)
+}
+
+// Git initialization preserves the local owner's folder history. A Device
+// paired to the Git checkout has no grant for the earlier folder.
+export function remoteRuns(ws: ReturnType<typeof workspace>, visibleOnly = true) {
+  return collectRuns(ws, undefined, visibleOnly, false)
+}
+
+function collectRuns(ws: ReturnType<typeof workspace>, only: string | undefined, visibleOnly: boolean, local: boolean) {
   const runs = new Map<string, string>()
   function collect(home: string) {
     if (!fs.existsSync(home)) return
-    for (const name of runNames(home, only, visibleOnly)) if (!runs.has(name)) runs.set(name, path.join(home, id(name)))
+    for (const [name, dir] of runEntries({ home, root: ws.root }, only, {
+      visibleOnly,
+      includeUnavailable: local && visibleOnly,
+      device: !local,
+    }))
+      if (!runs.has(name)) runs.set(name, dir)
   }
   collect(ws.home)
   // After git init, retain access to local conversations without copying or promoting their evidence.
-  if (ws.repository) collect(folderHome(ws.root))
-  const runDir = (key: string) => runs.get(key) ?? path.join(ws.home, key)
+  if (local && ws.repository) collect(folderHome(ws.root))
+  function runDir(key: string) {
+    const dir = runs.get(key)
+    need(dir, 'Unknown Run')
+    return dir
+  }
   return { ...ws, list: [...runs.keys()].sort(), runDir }
 }
 // A moved directory must not hide other Runs still visible in the workspace.
@@ -56,7 +75,6 @@ export function optionalRun(dir: string, mail: 'all' | 'none' | { pending: true 
   try {
     const s = loadRun(dir, mail).state
     if (
-      s.name === path.basename(dir) &&
       typeof s.updated === 'string' &&
       (!s.leader || (s.leader.agent && Array.isArray(s.leader.attempts))) &&
       Array.isArray(s.tasks) &&
@@ -72,11 +90,20 @@ export function optionalRun(dir: string, mail: 'all' | 'none' | { pending: true 
 
 export const receipt = (index: string, key: string) => path.join(index, createHash('sha256').update(key).digest('hex'))
 
-export function save(dir: string, state: NewRun, first?: Message, attachments?: DraftAttachment[]) {
+export function save(
+  dir: string,
+  state: NewRun,
+  {
+    run = path.basename(dir),
+    expectedOrigin,
+    first,
+    attachments,
+  }: { run?: string; expectedOrigin?: string; first?: Message; attachments?: DraftAttachment[] } = {},
+) {
   fs.mkdirSync(dir, { mode: 0o700 })
   try {
     if (first) attachFiles(dir, first, attachments)
-    writeRun(dir, { ...state, updated: new Date().toISOString() })
+    writeRun(dir, { ...state, updated: new Date().toISOString() }, { id: run, expectedOrigin })
   } catch (error) {
     // Remove only this launch's attachments. Never recursively remove a Run.
     try {
@@ -102,7 +129,11 @@ const admission = new AsyncLocalStorage<{ check?: (s: Run) => void }>()
 export function guardFirstWrite<T>(check: (s: Run) => void, work: () => T) {
   return admission.run({ check }, work)
 }
-export function edit<T>(dir: string, fn: (s: Run, prior?: Message) => T, operation?: RequestIdentity | 'pending') {
+export function edit<T>(
+  dir: string,
+  fn: (s: Run, prior: Message | undefined, run: string) => T,
+  operation?: RequestIdentity | 'pending',
+) {
   let change: [Run, Run] | undefined
   const result = locked(dir, () => {
     // Appends need only the leader queue indicator for notification policy.
@@ -122,10 +153,10 @@ export function edit<T>(dir: string, fn: (s: Run, prior?: Message) => T, operati
       delete guard.check
     }
     // A replay still passes actor and input checks. It cannot write a partial snapshot.
-    if (stored.replay) return fn(stored.state, stored.state.mail[0])
+    if (stored.replay) return fn(stored.state, stored.state.mail[0], stored.id)
     const before = stored.state
     const state = structuredClone(before)
-    const result = fn(state)
+    const result = fn(state, undefined, stored.id)
     state.updated = new Date().toISOString()
     try {
       writeRun(dir, state, stored)

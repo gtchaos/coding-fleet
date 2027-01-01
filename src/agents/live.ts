@@ -35,7 +35,12 @@ async function openAcpLive(agent: Route, cwd: string, env: NodeJS.ProcessEnv, op
   const adapter = adapters[agent.tool as Tool],
     binary = discover()[agent.tool]
   need(binary && adapter?.acp && (!agent.binary || binary === agent.binary), 'ACP CLI unavailable')
-  const { child, end } = startAgent(binary, adapter.acp, cwd, adapter.env ? { ...env, ...adapter.env } : env, opts)
+  const deviceMode = agent.tool === 'agy' ? agent.deviceMode : undefined
+  const args =
+    deviceMode && deviceMode !== 'auto'
+      ? [...adapter.acp, '--sandbox', '--include-default-customizations=false', '--process-per-session']
+      : adapter.acp
+  const { child, end } = startAgent(binary, args, cwd, adapter.env ? { ...env, ...adapter.env } : env, opts)
   let closed = false,
     closedBy = '',
     seq = 0,
@@ -159,16 +164,30 @@ async function openAcpLive(agent: Route, cwd: string, env: NodeJS.ProcessEnv, op
     for (const [category, wanted] of [
       ['model', agent.model],
       ['thought_level', agent.effort],
+      ['mode', deviceMode === 'edit' ? 'accept-edits' : deviceMode === 'ask' ? 'default' : deviceMode],
     ] as const) {
       if (!wanted) continue
+      // agy exposes families in configOptions and exact model/effort IDs
+      // in availableModels. Only select an exact ID advertised by this session.
       const { opt, legacy, values } = choices(category)
-      const matches = values?.filter((x: Fields) => x.value === wanted || x.name === wanted)
+      if (
+        category === 'model' &&
+        agent.tool === 'agy' &&
+        opt &&
+        !values?.some((x: Fields) => x.value === wanted || x.name === wanted) &&
+        session.models?.availableModels?.some((m: Fields) => m.modelId === wanted)
+      ) {
+        if (session.models.currentModelId !== wanted) await request('session/set_model', { sessionId, modelId: wanted })
+        continue
+      }
+      const matches = values?.filter((x: Fields) => x.value === wanted || (category !== 'mode' && x.name === wanted))
       need(matches?.length === 1 && typeof matches[0].value === 'string', 'Unconfirmed ACP ' + category)
       const value = matches[0].value
       if (legacy) {
         if (legacy.currentModelId !== value) await request('session/set_model', { sessionId, modelId: value })
       } else if (opt.currentValue !== value)
         config = (await request('session/set_config_option', { sessionId, configId: opt.id, value })).configOptions
+      if (category === 'mode') need(choices(category).opt?.currentValue === value, 'Unconfirmed ACP mode')
     }
   } catch (e) {
     lines.close()
@@ -265,6 +284,7 @@ export async function openLiveSession(
   env: NodeJS.ProcessEnv,
   opts: LiveOptions,
 ): Promise<LiveSession> {
+  if (agent.deviceMode) need(!!opts.auto === (agent.deviceMode === 'auto') && !opts.workers, 'Inconsistent Device mode')
   if (opts.workers) {
     requireWorkers(agent)
     need(!opts.auto, 'Workers cannot use automatic approval')

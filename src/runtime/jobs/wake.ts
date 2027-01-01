@@ -1,6 +1,16 @@
+import type { RunLocation } from '../../store/db/runs/home.ts'
 import { hold } from './hold.ts'
 import { binding } from '../../store/db/runs/binding.ts'
-import { loadRun } from '../../store/db/runs/run-store.ts'
+import { loadRun, runDirectory } from '../../store/db/runs/run-store.ts'
+
+export function ensureLinkedWake(ws: RunLocation, id: string, env: NodeJS.ProcessEnv) {
+  try {
+    ensureWake(runDirectory(ws, id), id, env)
+  } catch {
+    // An offline Run must not block its chat or other wakes. Reopening retries its durable queue.
+  }
+}
+
 // Give the live subscription first chance to stream the turn. A closed
 // dashboard may never receive the new directory or send its pump command.
 // Only retry a wake for the same Run with pending work, never the mutation.

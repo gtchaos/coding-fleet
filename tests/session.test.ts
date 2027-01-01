@@ -6,7 +6,7 @@ import path from 'node:path'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { fileURLToPath } from 'node:url'
-import { readManaged, repo, sid, cli, task, until } from './helpers.ts'
+import { codexPolicy, readManaged, repo, sid, cli, task, until } from './helpers.ts'
 import { openLiveSession } from '../src/agents/live.ts'
 import { route } from '../src/agents/agents.ts'
 import { chatSendLeader, wake } from '../src/runtime/orchestration/leader.ts'
@@ -61,7 +61,7 @@ test('a live session that opens as another one takes no turn, and the leader wai
       fs.appendFileSync(${JSON.stringify(calls)},msg.method+'\n')
       if(msg.method==='initialize') return send({id:msg.id,result:{}})
       // Asked for one thread, the CLI opens another.
-      if(msg.method==='thread/resume') return send({id:msg.id,result:{thread:{id:${JSON.stringify(other)}}}})
+      if(msg.method==='thread/resume') return send({id:msg.id,result:{${codexPolicy()},thread:{id:${JSON.stringify(other)}}}})
       if(msg.method==='turn/start') {
         send({id:msg.id,result:{turn:{id:'t1'}}})
         send({method:'item/agentMessage/delta',params:{turnId:'t1',delta:'written to the wrong thread'}})
@@ -70,7 +70,7 @@ test('a live session that opens as another one takes no turn, and the leader wai
     })`,
   )
   r.call('run', 'start goal', '--agent', 'codex', '-f', 'demo')
-  const dir = path.join(r.cwd, '.git/fleet-node/demo')
+  const dir = r.runDir()
   chatSendLeader(dir, 'build it')
   const child = spawn(process.execPath, [host, dir], { env: r.env, stdio: 'ignore' })
   t.after(() => child.kill('SIGKILL'))
@@ -100,6 +100,54 @@ test('a live session that opens as another one takes no turn, and the leader wai
   assert.deepEqual(writers(r), [])
 })
 
+for (const [refusal, error] of [
+  ['policy', /permission policy/],
+  ['sandbox', /permission policy/],
+  ['workspace', /workspace/],
+  ['rpc', /requested thread/],
+  ['invalid', /missing thread id/],
+] as const)
+  test(
+    'an incompatible Codex resume blocks the leader without a prompt or background fallback (' + refusal + ')',
+    async (t) => {
+      const r = repo(t)
+      const calls = path.join(r.tmp, 'calls')
+      r.stub(
+        'codex',
+        String.raw`
+    const fs=require('fs'), send=m=>console.log(JSON.stringify(m))
+    fs.appendFileSync(${JSON.stringify(calls)},process.argv[2]+'\n')
+    if(process.argv[2]!=='app-server') {${started};return}
+    require('readline').createInterface({input:process.stdin}).on('line',line=>{
+      const msg=JSON.parse(line)
+      if(msg.method==='initialize') return send({id:msg.id,result:{}})
+      if(msg.method==='thread/resume'){
+        if (${refusal === 'rpc'}) return send({id:msg.id,error:{code:-1,message:'refused'}})
+        const result={${codexPolicy()},thread:{id:msg.params.threadId}}
+        if (${refusal === 'policy'}) result.approvalPolicy='on-failure'
+        if (${refusal === 'sandbox'}) result.sandbox={type:'readOnly'}
+        if (${refusal === 'workspace'}) result.cwd='/different'
+        if (${refusal === 'invalid'}) result.thread.id=''
+        return send({id:msg.id,result})
+      }
+      if(msg.method==='turn/start') fs.appendFileSync(${JSON.stringify(calls)},'prompt')
+    })`,
+      )
+      r.call('run', 'start goal', '--agent', 'codex', '-f', 'demo')
+      const dir = r.runDir()
+      chatSendLeader(dir, 'build it')
+      const child = spawn(process.execPath, [host, dir], { env: r.env, stdio: 'ignore' })
+      t.after(() => child.kill('SIGKILL'))
+      await once(child, 'exit')
+      const { leader, mail } = readManaged(dir)
+      assert.equal(leader.state, 'blocked')
+      assert.match(String(leader.error), error)
+      assert.equal(mail.find((m) => m.body === 'build it')!.ack, undefined)
+      assert.deepEqual(fs.readFileSync(calls, 'utf8').trim().split('\n'), ['exec', 'app-server'])
+      assert.deepEqual(writers(r), [])
+    },
+  )
+
 test('a Claude turn that answers under another session ID is not accepted', { timeout: 60000 }, async (t) => {
   const r = repo(t)
   r.stub(
@@ -115,7 +163,7 @@ test('a Claude turn that answers under another session ID is not accepted', { ti
     })`,
   )
   r.call('run', 'start goal', '--agent', 'claude', '-f', 'demo')
-  const dir = path.join(r.cwd, '.git/fleet-node/demo'),
+  const dir = r.runDir(),
     asked = readManaged(dir).leader.attempts[0].session
   chatSendLeader(dir, 'build it')
   const child = spawn(process.execPath, [host, dir], { env: r.env, stdio: 'ignore' })
@@ -157,7 +205,7 @@ test('a live ACP session that loads as another one takes no turn either', { time
     })`,
   )
   r.call('run', 'start goal', '--agent', 'agy', '--transport', 'acp', '--model', 'Gemini High', '-f', 'demo')
-  const dir = path.join(r.cwd, '.git/fleet-node/demo')
+  const dir = r.runDir()
   assert.equal(readManaged(dir).leader.attempts[0].session, 'first')
   chatSendLeader(dir, 'build it')
   const child = spawn(process.execPath, [host, dir], { env: r.env, stdio: 'ignore' })
@@ -194,7 +242,7 @@ test('only its own thread and turn can reach a live turn, and a thread that refu
     require('readline').createInterface({input:process.stdin}).on('line',line=>{
       const msg=JSON.parse(line)
       if(msg.method==='initialize') return send({id:msg.id,result:{}})
-      if(msg.method==='thread/start') return send({id:msg.id,result:{thread:{id:thread}}})
+      if(msg.method==='thread/start') return send({id:msg.id,result:{${codexPolicy()},thread:{id:thread}}})
       if(msg.method!=='turn/start') return
       const id='t'+(++turn)
       if(turn===3) return send({id:msg.id,error:{message:'thread is busy'}})
@@ -260,7 +308,7 @@ const stuck = (go: string) => String.raw`
   require('readline').createInterface({input:process.stdin}).on('line',line=>{
     const msg=JSON.parse(line)
     if(msg.method==='initialize') return send({id:msg.id,result:{}})
-    if(msg.method==='thread/resume') return send({id:msg.id,result:{thread:{id:${JSON.stringify(sid)}}}})
+    if(msg.method==='thread/resume') return send({id:msg.id,result:{${codexPolicy()},thread:{id:${JSON.stringify(sid)}}}})
     if(msg.method!=='turn/start') return
     const id='t'+(++turn)
     send({id:msg.id,result:{turn:{id}}})
@@ -279,7 +327,7 @@ test('a leader host that dies takes its agent with it, and the leader can then b
     go = path.join(r.tmp, 'go')
   r.stub('codex', stuck(go))
   r.call('run', 'start goal', '--agent', 'codex', '-f', 'demo')
-  const dir = path.join(r.cwd, '.git/fleet-node/demo')
+  const dir = r.runDir()
   chatSendLeader(dir, 'build it')
   const first = spawn(process.execPath, [host, dir], { env: r.env, stdio: 'ignore' })
   t.after(() => first.kill('SIGKILL'))
@@ -326,7 +374,7 @@ test('a turn ended to release its session stays ended when the agent goes', { ti
   const r = repo(t)
   r.stub('codex', stuck(path.join(r.tmp, 'go')))
   r.call('run', 'start goal', '--agent', 'codex', '-f', 'demo')
-  const dir = path.join(r.cwd, '.git/fleet-node/demo')
+  const dir = r.runDir()
   chatSendLeader(dir, 'build it')
   const child = spawn(process.execPath, [host, dir], { env: r.env, stdio: 'ignore' })
   t.after(() => child.kill('SIGKILL'))
@@ -408,7 +456,7 @@ test('two Runs that resume one session at the same moment get one writer', { tim
   )
   const runs = ['one', 'two'].map((name) => {
     r.call('run', 'work', '--agent', 'codex', '-f', name)
-    const dir = path.join(r.cwd, '.git/fleet-node', name)
+    const dir = r.runDir(name)
     chatSendLeader(dir, 'go on')
     return {
       dir,
@@ -454,10 +502,10 @@ test('a session claimed for a change that was never saved is free for the next t
     console.log(JSON.stringify({type:'turn.completed'}))`,
   )
   r.init({ singleVendorReason: 'offline test', tasks: [task('api', { tool: 'claude' })], reviewer: { tool: 'claude' } })
-  const dir = path.join(r.cwd, '.git/fleet-node/demo')
+  const dir = r.runDir()
   r.fail('dispatch', 'api', '--wait')
   r.call('run', 'start goal', '--agent', 'codex', '-f', 'lead')
-  const lead = path.join(r.cwd, '.git/fleet-node/lead')
+  const lead = r.runDir('lead')
   asUser(t, r)
   // The disk refuses the one write that would have recorded the attempt.
   const unsaved = <T>(act: () => Promise<T>) => {
@@ -496,7 +544,7 @@ test('a stop that was asked for is kept when the record of it was lost', { timeo
     tasks: [task('api', { tool: 'codex' }), task('web', { tool: 'codex' })],
     reviewer: { tool: 'codex' },
   })
-  const dir = path.join(r.cwd, '.git/fleet-node/demo')
+  const dir = r.runDir()
   const attempt = (name: string) =>
     read(dir)
       .tasks.find((task) => task.id === name)!
@@ -536,13 +584,12 @@ test('asking twice to stop the same attempt is one request', (t) => {
   r.stub('codex', started)
   r.init({ singleVendorReason: 'offline test', tasks: [task('api', { tool: 'codex' })], reviewer: { tool: 'codex' } })
   r.call('run', 'start goal', '--agent', 'codex', '-f', 'lead')
-  const home = path.join(r.cwd, '.git/fleet-node')
   // Both attempts are in progress under a controller that is alive: this process.
   for (const [run, name] of [
     ['lead', 'leader'],
     ['demo', 'api'],
   ]) {
-    const dir = path.join(home, run)
+    const dir = r.runDir(run)
     edit(dir, (s) => {
       const owner = name === 'leader' ? managedLeader(s) : s.tasks[0]
       owner.state = 'running'

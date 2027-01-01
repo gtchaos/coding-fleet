@@ -76,16 +76,23 @@ async function start(dir: string) {
   }
 }
 
-export async function callDaemon(request: Request, beforeCreate?: () => void): Promise<Reply> {
+// Older protocol 4 peers ignore unknown request fields. Probe once per
+// elected Daemon before sending any Device operation, including a stop.
+let scopedEpoch: string | undefined
+export async function callDaemon(request: Request, authorize?: () => void): Promise<Reply> {
   const dir = terminalDirectory()
-  if (request.call.op === 'create')
-    return admit(dir, async () => {
-      const owner = await start(dir)
-      beforeCreate?.()
-      return exchange(owner, request)
-    })
+  async function send(owner: Peer) {
+    if (request.device && scopedEpoch !== owner.epoch) {
+      const reply = await exchange(owner, { owner: '', inventory: true, call: { op: 'list' } })
+      need(reply.status === 'inventory' && reply.scopedShells, 'Terminal daemon cannot verify the paired root')
+      scopedEpoch = owner.epoch
+      authorize?.()
+    } else if (request.call.op === 'create') authorize?.()
+    return exchange(owner, request)
+  }
+  if (request.call.op === 'create') return admit(dir, async () => send(await start(dir)))
   const owner = discover(dir)
-  if (owner) return exchange(owner, request)
+  if (owner) return send(owner)
   if (request.call.op === 'list') return { status: 'list', items: [] }
   if (request.call.op === 'lookup' || request.call.op === 'receipt') return { status: 'unknown' }
   throw Error('Terminal lost')
@@ -93,7 +100,7 @@ export async function callDaemon(request: Request, beforeCreate?: () => void): P
 
 // A maintenance probe must never launch a Daemon or renew a writer.
 export async function terminalInventory() {
-  const owner = discover(terminalDirectory())
+  const owner = discover(terminalDirectory(false))
   if (!owner) return { active: 0, present: false }
   const reply = await exchange(owner, { owner: '', inventory: true, call: { op: 'list' } })
   need(

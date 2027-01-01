@@ -2,9 +2,11 @@
 
 **Proposed** · [RFC index](README.md) · [Fleet Server](0004-fleet-server.md) · [Bots](0001-fleet-bots.md) · [Offline prototype](0005-mobile.html)
 
-On an iPhone, ask a development machine to review a PR, lock the phone, switch networks and come back to the same conversation. See the answer or the one decision that needs attention. A second machine can go offline throughout this flow without changing the first request.
+**First TestFlight goal.** Pair an iPhone with a Mac, open a workspace, send a photo to a chosen model, then lock the phone mid-reply. On return, see the saved answer or the one decision that needs attention. Switch to another computer and back without losing a draft or sending twice.
 
-Ship that experience before requiring a Bot registry. A **template** prepares an editable draft. A **Bot** gives a recurring teammate a durable identity and a Home on the Host. Neither selecting a template nor saving a Bot should start an agent.
+**Ready for M0.** [Fleet Web on main](https://github.com/gtchaos/coding-fleet/commit/1fb7582849686b235d1c1510d553e8dc9cdc8831) is the interaction reference. A native build still needs its own pairing contract, credential storage and foreground recovery. Complete M1 before enabling real writes. A Web pairing remains valid in its browser.
+
+**Scope of the prototype.** The earlier study below illustrates template discovery and receipt recovery with fixtures. Follow the [current navigation and composer](#phone-interaction) for the app. A one-off template prepares an editable draft. Saving a Bot stores a reusable role. Neither starts an agent.
 
 ![Fleet Mobile study showing a Host-bound Bot form, searchable templates and a template preview in Chinese](0005-mobile.png)
 
@@ -19,14 +21,32 @@ The study demonstrates the proposed interaction. It cannot test TLS, pairing, de
 
 1. Build one TypeScript app with Expo, React Native and Expo Router. Deliver iPhone first and run Android builds and recovery tests from the first slice. Keep the CLI independent of mobile tooling.
 2. Keep [RFC 0004's connection ownership](0004-fleet-server.md#future-ios-and-android-apps). Use native views for navigation, pairing, forms, recipient choice and the composer. Start with bundled, isolated Fleet Web views for rich reading surfaces where reuse saves work.
-3. Keep **Chats, Activity, More**. Offer templates directly from New chat. Place recurring teammates under **More → Bots** and their active Homes in Chats. Revisit a dedicated tab after measuring repeat use.
-4. Consider a narrow change to [RFC 0001's phone permissions](0001-fleet-bots.md#api-and-permissions) for creating a Bot on a trusted target. This is a separate decision. Declining it still allows the first release and later interaction with locally enabled Bots.
+3. Keep the five-place [Web tab bar](../../src/web/client/navigation.js) and Fleet purple. Ship existing Device Bots, image-capable chats and workspace selection together. Leave the richer template gallery optional.
+4. Use one independently paired client per verified Host and origin. A workspace opened under that pairing shares its credential and has its own target identity. The Host remains the authority for every action.
 
 ### Starting point
 
-At [910fbd0](https://github.com/gtchaos/coding-fleet/commit/910fbd0c0935eaa707d780ea4111435c719e82c4), Fleet Server and Web support Conversations, linked Runs, device grants and workspace shells. [Web pairs only with its own origin](../remote.md#use-more-than-one-host). The single-Host Web check passed. Testing a single client against multiple physical Hosts moves to native acceptance. Bots, Home and Rooms remain planned. Existing manual and scheduled Automation can already queue a Workers turn or start a Run independently.
+| Available in Web at [#368](https://github.com/gtchaos/coding-fleet/pull/368) | Work specific to Mobile |
+| --- | --- |
+| A browser pairs with its own origin. The [single-Host Web check](0004-fleet-server.md#implementation-status) passed. | Add multiple independently paired Hosts, protected credentials and app-specific admission. Test more than one physical Host. |
+| Conversations, Device Bot profiles, first-message Home creation, images and [shared workspaces](../remote.md#add-workspaces-on-a-paired-phone). | Bind navigation, media selection, drafts and pending receipts to the original target. Recover after process death. |
+| Activity, linked Runs, usage by agent, scheduled work, tasks and workspace shells. | Verify foreground refresh and physical keyboard behavior. Deliver the terminal separately. |
 
-Use [the phone guide](../remote.md#pair-a-phone-with-tailscale) as the control. In a test workspace run `fleet serve --tailscale`, then `fleet pair --qr --allow chat,create,decision` in another terminal. This pairs a browser today. Bare pairing gives status only. Use a separate trusted test grant for terminal access or an Agent policy. Both can confer full OS account access. Keep Server running for remote access.
+Use [the phone guide](../remote.md#pair-a-phone-with-tailscale) as the Web control. Bare pairing gives status only. A trusted Device with `chat,create` and no explicit Agent policy can select Auto in Self mode. This can grant full OS account access. Show that authority during pairing. A new app grant never inherits a browser's authority.
+
+### Phone interaction
+
+| Surface | Behavior to preserve |
+| --- | --- |
+| Navigation | Default to 动态 · Bots · 对话 · 活动 · 更多 when available. Pin Updates and More at the ends, allow reordering the middle three, highlight one active destination. Show the computer name and Settings on Updates. Keep usage, automations and tasks in More when unpinned. |
+| Chats | Keep the selected workspace visible. Search in a single bottom field with Clear. Use one new-chat action. Opening or cancelling a sheet keeps the list position. Never flash a Server title during navigation. |
+| Composer | Focus the draft immediately. Bottom left has attachment **＋**, model and mode. Bottom right has a round Send button. Keep the controls clear of the keyboard. Disable Send until the selected model, mode and inputs are valid. |
+| Agent and mode | Read installed tools when the picker opens. Only load models for the selected agent. Preserve typed text and ignore late responses from other selections. Display Auto (YOLO) as one option. Changing a pinned route starts a new chat explicitly. |
+| Photos | Enable **＋** by model capability and upload limits. Pi's **No tools** setting controls tool execution independently of image input. Preserve the chosen photo on a model change and explain how to resolve a mismatch. Never send text alone by silently dropping a photo. |
+| Bot Home | Keep the Bot name and avatar during first send, refresh, foreground return and reconnect. Show a quiet reply indicator followed by the saved answer. Keep raw tool labels, intermediate text and role prefixes out of the timeline. Preserve permission requests, Stop and delivery warnings. Ordinary chats keep their live replies. |
+| Workspace | From Chats, select an existing folder or repository or create a folder under the Host's configured directory. Switch only after verifying the returned target. Keep the previous draft and running work in place. Offer a return to the primary workspace if the folder disappears. |
+
+Use the [Bot flow](#save-for-later) for templates and role details. Keep only one sheet open at a time. Test Back, keyboard dismissal and interrupted selection with a draft.
 
 ### What to borrow from Orca
 
@@ -65,7 +85,18 @@ Web and Mobile independently call the public Server. The local TUI continues to 
 
 ## Direct connections and pairing
 
-A Host can expose multiple workspaces or origins. Group by verified Host ID. Scope credentials, drafts, receipts, cursors and the selected view to **Host ID + exact HTTPS origin + workspace + Device ID**, then the relevant conversation, recipient or terminal. Labels are presentation only. The phone talks directly to each Host over a reachable network such as Tailscale. A, B and C need no route to each other.
+A, B and C can be reachable from the phone without a route between them. Group by verified Host ID for display. Treat names as labels only.
+
+| Owner | Key and lifetime |
+| --- | --- |
+| Pairing | Host ID, exact HTTPS origin, primary workspace and primary Device ID. One protected credential reference per pairing. |
+| Workspace view | Pairing plus the selected workspace and its effective Device ID from the verified descriptor. A child has a `primary` reference. It receives no token of its own. |
+| Draft and recovery | Workspace view plus conversation or unsent recipient and operation ID where applicable. Keep draft text in protected local storage. Hold selected media in memory until send or cancellation. After process death require reselection for an unsent draft. |
+| Visible screen | Workspace view plus a disposable generation. Retire it before switching. Reject late picker callbacks, stream updates and network completions for the old screen. Preserve unresolved operations under their original target. |
+
+Follow [target.js](../../src/web/client/target.js) and the [Host workspace selector](../../src/runtime/workspaces/mobile.ts). Discover workspace access from the primary workspace snapshot. Send list and selection requests with the primary workspace header. For a child use the original pairing's credential and the selected workspace header. Revalidate the Host, origin, primary reference, selected workspace, Device and grant revision before restoring private UI. Enumerate only Host-provided choices. A picker key identifies a candidate directory. A workspace key identifies an admitted target.
+
+On a lost folder creation response, refresh the primary list and let the user confirm the result. Never retry creation based on a matching name. On renewal resolve every child against the renewed primary before use. On revocation discard the primary and all its child views. Losing access to a single child leaves the primary intact.
 
 ### Proposed native admission
 
@@ -73,7 +104,7 @@ Today [Server](../../src/server/server.ts) checks Host and Origin. Browser pairi
 
 1. Add an app-specific invitation to the existing pairing command, for example `fleet pair --app --qr --allow chat,create,decision`. This flag and the following app exchange are proposals. Bind the short-lived, single-use secret to the target, purpose, expiry, grants and policy. Show the destination, workspace and authority before pairing. Support manual entry when camera access is denied.
 2. Scan inside the app. Treat the address as unverified until confirmed. Require trusted TLS and the exact origin. Reject redirects, embedded credentials, cookies and cross-origin preflights. Send the secret only in the body of a dedicated `POST /pair/app` exchange. Require the native request shape and reject browser Origin. Missing Origin and a client header prove nothing on their own. Validate and atomically consume only a valid app invitation. On lost exchange response, inspect and revoke any orphan grant locally, then issue a new code.
-3. Bind the returned token to the expected target. Require Bearer, `X-Fleet-Host` and `X-Fleet-Workspace` on all app resource and action requests, including reads and streams. Verify `GET /descriptor` against the invitation and redeemed Device before saving a pairing. Enforce a separate grant kind on both request paths. Reject app tokens on browser paths and vice versa. Never invent a page origin for the app.
+3. Bind the returned token to the expected target. Reserve a proposed `/app/v1` prefix for authenticated native requests. Route its validated operations into the same handlers listed below. The tables omit this prefix. Require Bearer, `X-Fleet-Host` and `X-Fleet-Workspace` on all app resource and action requests, including reads and streams. Verify the primary descriptor against the invitation and redeemed Device before saving a pairing. A Host without app support stays unavailable in the app. Offer Web separately and never downgrade a native exchange. Enforce a separate grant kind on both request paths. Reject app tokens on browser paths and vice versa. Never invent a page origin for the app.
 4. Carry the verified caller through resource handlers, Run actions, Runtime rechecks, queued work, subscriptions and revocation. Update [Device scope checks](../../src/devices/scope.ts) and [terminal authorization](../../src/runtime/terminal/service.ts) to dispatch on the verified grant kind. Preserve page equality for Web and validate the native binding for app clients, including during lease handoff. Keep the same business operations. A same-scope renewal rotates the secret and revision while preserving Device ID. A replacement is a new identity. Recheck authority before returning a cached result or committing a write.
 5. Put secrets in [SecureStore](https://docs.expo.dev/versions/latest/sdk/securestore/) with device-only, unlocked access on iOS and Android backup exclusions. Keep only references in the catalog. A reinstall with inconsistent local state requires revalidation. Forget removes local credentials and cached private state. Revoke on the Host invalidates remote access. Never log secrets, drafts, messages, terminal output or invitation URLs.
 
@@ -84,17 +115,22 @@ Use the current [resource parser](../../src/server/resources.ts), [Device action
 | Intent | Existing public contract | Client behavior |
 | --- | --- | --- |
 | Open a target | `GET /descriptor`, `GET /conversations`, `GET /runs`, `GET /runs/{id}` | Use features, grants, policy, expiry and per-conversation send eligibility. A status-only grant gets no lists or counts. |
-| Choose an agent | `GET /conversations/agents` | Requires create. These are eligible tools for ordinary chat. Bot-specific choices must also respect the binding. |
-| First and later messages | `POST /conversations` with `{agent, body, requestId}`, then `POST /conversations/{id}/messages` with `{body, requestId}` | Creating requires chat and create. A template yields ordinary text. No extra Bot fields. |
-| Recover | `GET /conversations/receipts/{requestId}`, `GET /conversations/{id}/history`, optional before segment, and `GET /conversations/{id}/events` | Query the original receipt, refresh history and reconcile foreground snapshots. |
-| Respond or stop | Conversation `permissions` and `stop` scoped to the current attempt. Run `/actions/decision`, `/actions/approval` and `/actions/stop` use their own fields | Show the original question. Recheck the attempt or gate. Keep decision, tool approval and cancellation distinct. |
-| View a file | `GET /conversations/{id}/attachments/{item}/{marker}` | Load a visible image on demand. Do not infer Conversation upload support from Run attachments. |
+| Select a workspace | `GET /events` exposes availability. `GET /workspaces` lists choices. `POST /workspaces` takes exactly one of `{name}` or `{pick}` | Use the primary pairing. Adopt the returned descriptor only after target verification. A child can have fewer permissions. |
+| Select a model | `GET /conversations/tools`, then `GET /conversations/options/{tool}` | Use the returned provider, models, image capability and eligible modes. A saved Pi route may need a capability check in the background. The Host rechecks on send. |
+| List chats and Bots | `GET /conversations/inbox` | Join by the exact Home conversation ID. Never match by title. |
+| Save a Bot | `POST /conversations/bots` with `id`, `name`, `role`, `agent` and eligible provider, model and execution fields | Persist the proposed ID before sending. Reconcile through the inbox. A Bot save has no Conversation receipt. |
+| First input | `POST /conversations` with `agent`, `body`, `requestId`, selected route fields and optional `bot` and `attachments` | For a Bot send the profile ID and its pinned choice. The Host supplies the role. A one-off template sends ordinary text. |
+| Continue | `POST /conversations/{id}/messages` with `body`, `requestId` and optional `attachments` | Respect send eligibility. Never resubmit route or role fields. |
+| Recover | `GET /conversations/receipts/{requestId}`, `GET /conversations/{id}/history` with optional before segment and `GET /conversations/{id}/events` | Look up the original receipt. Treat stream changes as invalidations. A just-fetched history page takes precedence over its triggering snapshot. |
+| Respond or stop | Conversation `permissions` and `stop` scoped to the current attempt. Run `/actions/decision`, `/actions/approval` and `/actions/stop` use their own fields | Recheck the attempt or gate. Keep decision, tool approval and cancellation distinct. |
+| View a photo | `GET /conversations/{id}/attachments/{item}/{marker}` | Load on demand. A photo-only message needs a single visible affordance. |
+| Usage and schedules | `GET /conversations/usage`, `GET /conversations/automations` | Show reported usage by agent and an overview. Keep scheduling and execution on the Host. |
 
-Use [Expo streaming fetch](https://docs.expo.dev/versions/latest/sdk/expo/) first. Test actual Content-Type, Content-Length, the 32,768-byte JSON limit, UTF-8 split across chunks, blank-line framing, heartbeats, duplicate snapshots, stale, unavailable, expired and 429 responses. Verify cancellation, redirects and certificate errors on real devices. Change only the platform adapter if necessary.
+Test [Expo streaming fetch](https://docs.expo.dev/versions/latest/sdk/expo/) first. Verify Content-Type, Content-Length and the [parser's per-operation bounds](../../src/server/resources.ts). Ordinary Conversation JSON is limited to 32,768 bytes. Image-bearing requests have a separate encoded limit. Honor the descriptor's decoded budget, currently six images totaling 8 MiB. Test UTF-8 split across chunks, blank-line framing, heartbeats, duplicate snapshots, stale, unavailable, expired and 429 responses. Verify cancellation, redirects and certificate errors on devices before selecting the transport.
 
 ### Suspension and uncertain delivery
 
-Before sending, store a fresh lowercase UUIDv4, operation, stable target and minimal recovery locator in protected local storage. Keep unsent drafts separate. Never keep terminal input or attachment bytes in a resend queue. Disable duplicate submission while pending.
+Before sending a Conversation input, store a fresh lowercase UUIDv4, operation, stable target and minimal recovery locator in protected local storage. Keep unsent drafts separate. Never keep terminal input or attachment bytes in a resend queue. Disable duplicate submission while pending.
 
 | Observation | Next action |
 | --- | --- |
@@ -104,7 +140,7 @@ Before sending, store a fresh lowercase UUIDv4, operation, stable target and min
 | App returns or restarts | Coalesce foreground events. Revalidate descriptor, recover pending receipts, refresh authorized history, restore the reading anchor and open one active Conversation stream. Keep other targets on demand. |
 | Offline, denied or throttled | Show last connection time. Hide private previews while authorization cannot be refreshed and purge that target’s cached private data on confirmed revocation. Freeze invalid targets, distinguish one denied action from revoked access, and back off read retries. Never move a pending action to an eligible sibling. |
 
-Keep [existing Web request keys](../../src/devices/source.ts) stable. Use a distinct app namespace with verified identity and client request ID. Exclude bearer token, revision and view generation. Equal retries return the same IDs after authorization. Reject mismatched intent. Test recovery across renewal and work snapshot restore.
+Keep [existing Web request keys](../../src/devices/source.ts) stable. Use a distinct app namespace with verified identity and client request ID. Exclude bearer token, revision and view generation. For operations with receipts, recover the same IDs after authorization. Reject mismatched intent. Workspace selection and Bot saves have their own recovery rules. Test recovery across renewal and work snapshot restore.
 
 ## Templates and Bots
 
@@ -123,35 +159,32 @@ Start with PR review, bug investigation and release readiness. The prototype als
 | Screen | Behavior |
 | --- | --- |
 | Bots | Show only the current target's accessible roles. Keep an unavailable draft pinned when offline. Hide unsupported creation on older Hosts. |
-| New Bot | Pin Host and workspace. Offer a replaceable avatar, name, purpose, eligible agent and Use template. Loading choices must not block editing. Show retry or Host setup if unavailable. Require valid fields before enabling Create. |
-| Templates | Open a tall sheet with search, horizontal category filters and grouped rows. Preview before applying. Preserve the form on cancel, the selected agent on apply and the search on Back. Suggest an editable name on collision. The Host resolves races. |
+| New Bot | Pin Host and workspace. Show a stable avatar, editable name, purpose, eligible agent, mode and Use template. Loading choices must not block editing. Show retry or Host setup if unavailable. Require valid fields before enabling Create. |
+| Templates | Open a tall sheet with search, horizontal category filters and grouped rows. Preview before applying. Preserve the form on cancel, the selected agent on apply and the search on Back. Suggest an editable name on collision. Identify the result by ID. |
 | Home | Creation saves the role and returns an empty Home. No model, native session, Run or schedule starts. First send opens the Conversation. Keep a pending creation visible in Activity if its response is lost. |
 | Later import | Preview a declarative role, avatar and template version. Reject grants, commands, directories, credentials, scripts and schedules. Links never send or start work. |
 
 Use system appearance, dynamic type, safe areas, keyboard avoidance, accessible labels, 44 pt touch targets on iPhone and Android Back. Respect marked text during IME composition. The attachment button, recipient selector and send button have distinct jobs as in the [mobile study](0001-mobile.md). Inspecting a participant leaves the draft addressed to its original recipient.
 
-### Separate amendment for trusted creation
+### Device Bot or shared teammate?
 
-RFC 0001 reserves Bot definition for the local owner today. Start with local identity, one active verified workspace binding and Home (1A), then remote addressing, visibility and receipts (1D). Rooms need not ship first.
+Use the [existing Device Bot store](../../src/store/db/device-bots.ts) for M2. A profile belongs to one Device and workspace. The Device can save a name, role and eligible route with `chat,create`. Use its ID for identity. The current Server does not persist an avatar or require unique display names. Derive the face consistently from the ID. The prototype's editable avatar and name suggestions are exploratory.
 
-**Proposed exception.** Let an owner explicitly grant `botCreate` to a trusted Device in this workspace alongside chat and create. Require an enabled workspace audience and disclose who can access the new Bot. If the Host cannot enforce that audience, keep definition local. Keep rebind, lifecycle administration, memory, schedules, provider defaults and global policy local. Agent and publication authority cannot be embedded in a template. Existing grants acquire no new powers on upgrade. Include the new capability only in newly issued, explicitly disclosed full grants.
+- **Lost creation response.** Look up the original ID in that Device's inbox. If absent, retain the unresolved form. On explicit retry reuse the same ID and unchanged fields. A changed payload with that ID must fail. Never use a name match or a Conversation receipt to claim success.
+- **First send.** The Host stores the role as ordinary text in the first input and reserves Home in the same transaction. Anyone with workspace read access can read that Conversation, including the role. Keep secrets out of it. If another first send wins, refresh the Home and preserve the losing draft for explicit send. Never silently open a second chat.
+- **Browser to app.** A new app pairing has its own Device ID. It can read authorized history, but it does not inherit Web's Bot profiles or drafts. Show a readable thread as a Conversation when its profile is absent. Do not infer profile ownership from a title or copy a role out of history. Keep the original Web pairing usable.
 
-Proposed operations below require Host support end to end. Keep RFC 0001's `botAddressingV1` for addressing and advertise `botCreateV1` separately for definition. Check the feature and the Device grant. Unsupported targets retain ordinary chat and the original draft. Never redirect an addressed message to plain chat automatically.
+A shared teammate, private audience, cross-Device profile transfer, Rooms and automatic memory belong to [RFC 0001](0001-fleet-bots.md#api-and-permissions). They require a separate ownership decision. M2 introduces no new Bot privilege or parallel Bot endpoint.
 
-| Proposed operation | Runtime responsibility |
-| --- | --- |
-| `GET /bots` | Return scoped public summaries and eligible actions only. Omit inaccessible roles even from counts. |
-| `POST /bots` | Check request ID, expected workspace generation, name, purpose, avatar key, approved agent and optional template provenance. Derive target from the authenticated context. Return Bot ID, revision, binding and Home address. |
-| `POST /bots/{id}/messages` | Use a separate request ID, binding generation, expected role revision, Home generation and text. Validate recipient and permissions. Resolve or create one active Conversation for that Home, then use normal history and updates. |
-| `GET /bots/receipts/{requestId}` | Reauthorize the same Device and target before returning an original definition or message result. Recover without execution. |
+### Grant and storage rollout
 
-Commit identity, binding, Home address and creation receipt together. Rename preserves Bot ID. Template changes do not mutate a saved role. A replaced checkout invalidates the binding. Concurrent first sends create at most one active Home Conversation and retain both distinct inputs. Preserve private Home history, separate native session claims and the [Run ownership rules](0002-conversations.md). Use Host Automation for scheduled work. The app never owns a timer that must run for a Bot to work.
+The [Device registry](../../src/devices/registry.ts) reads formats 1 and 2. The current format and reader compatibility number are both 2. Existing records require a Web page origin. [Remote sources and request keys](../../src/devices/source.ts) use version 1 and include the page. Design a discriminated Web/app grant and source representation before admitting native clients.
 
-### Upgrade in place
+1. Preserve the Web key calculation, primary and child Device IDs, directory evidence, permissions, expiry, revocations and revision. Existing records are Web records. Never infer app authority from missing fields.
+2. Stage compatible readers across Server, Runtime and the Terminal Daemon before writing the first new record. Use a locked atomic registry update with interrupted-write and mixed-reader fixtures. An incompatible reader must refuse service. Test a pending Web message across the change. Preserve the original receipt and keep revoked access revoked.
+3. If app admission is disabled, refuse new native connections and let Web continue on the compatible build. Keep the newer registry and outstanding receipts intact. Rolling back to a reader that cannot interpret the registry requires a separately verified conversion.
 
-Keep Bot state in the existing orchestration database. Add numbered steps to the [Store upgrade path](../../src/store/db/schema/upgrade.ts) when implementing it. Check old populated profiles, failure rollback, repeated opens, snapshot restore and rejection of unknown newer versions. No database migration runs merely because the app connects.
-
-The [Device registry](../../src/devices/registry.ts) currently stores format 1. The grant **reader** compatibility number is 2. Keep these distinct. Introduce a tagged Web or app target with a locked, atomic registry upgrade. Preserve existing Web page restrictions, Device IDs, revocations, revisions and request keys. Do not re-enable retired cross-origin grants. Coordinate readers and the existing file move before writing an incompatible format. Version [queued source validation](../../src/devices/source.ts) too. A work restore cannot resurrect a revoked Device. Migrate local mobile drafts independently without submitting them.
+The [Store](../../src/store/db/schema/profile.ts) checks schema 20 and follows the [fresh profile decision](0006-workspaces.md#fresh-profiles). Reuse its optional Device Bot table. Pairing does not migrate or replace the orchestration database. Migrate app-local drafts independently without submitting them.
 
 ## Terminal and Activity
 
@@ -170,17 +203,28 @@ The [Device registry](../../src/devices/registry.ts) currently stores format 1. 
 
 | Slice | Scope | Exit evidence |
 | --- | --- | --- |
-| M0 · Design and shared rules | One-shot template drafts on Web, shared fixtures, independent Expo development builds | No write before Send. Search, Back, edits and cancellation work on both platforms. |
-| M1 · Pairing | Tagged Device migration, app-only exchange, descriptor, trusted storage and read-only lists | Real iPhone pairs directly. Reject cross-purpose codes, token swapping, stale origins, redirects, replay and expired invitations. Browser behavior stays intact. |
-| M2 · First TestFlight | Chats, templates, Activity, linked Runs, decisions, direct Host switching, foreground SSE and receipts | Send the PR request, lose the reply, terminate the app and recover the original result. One input and no duplicate Run. Android passes pairing and recovery smoke tests. |
+| M0 · Offline phone flow | Independent Expo project, shared lifecycle and receipt fixtures, two simulated Hosts, Chats, Bots and a workspace picker | Run the walkthrough below. Record iPhone and Android development-build evidence separately. No live credentials or Server changes. |
+| M1 · Direct pairing | App admission, tagged grants, protected storage, descriptor and read-only lists | A physical iPhone pairs directly. Verify the Web/app permission matrix, renewal, revocation, child selection and stale callbacks. No conversation writes yet. |
+| M2 · First TestFlight | Real chats, Device Bot creation and Home, workspace creation, images, Activity, linked Runs, decisions, Host switching and receipt recovery | Send a photo, lose the response and terminate the app. Recover exactly one input on return. Test the multi-Host and mobile interaction cases below. Android passes pairing and recovery checks. |
 | M3 · Terminal | Inventory, create, attach, input, resize, detach and stop | Two shells and an active agent survive network changes and Server restart. Another authorized Device resumes a shell after revocation. |
-| Bot work in parallel | 1A identity and Home, then 1D addressing, then separately approved trusted creation | Zero model calls on save. Retry returns one identity. Concurrent first sends, stale workspaces and audience changes are covered. |
-| Later | Android distribution, attachments, optional notifications and import | Verify each feature separately. Rooms and rule editing do not block the mobile release. |
+| Later | Android distribution, optional notifications, template gallery, one-off templates and import | Verify each independently. Shared Bot profiles, Rooms and rule editing do not block TestFlight. |
+
+### M0 walkthrough
+
+Build a single development-only fixture transport behind the same typed operations that M1 will implement. Keep a separate mobile package and lockfile. The Fleet CLI install, test and release paths must work without the mobile SDK. Use fictional profiles and no credentials. Label simulated delivery clearly. Keep fixtures out of production builds.
+
+1. Open Chats on Mac A. Start typing in Chinese while the model list is delayed. Open Pi, select an image-capable model in No tools mode, attach a sample photo, cancel the picker and check that the draft survives. Changing to an incompatible model must leave the photo present and block sending.
+2. Open Bots. Save a role with no agent invocation. Send once, inject an intermediate Git tool event and switch to another workspace. Restore the same Home. Its title stays stable, the tool label stays out of the transcript and a real approval fixture remains actionable.
+3. Drop the response after a simulated commit. Send the app to the background and resume twice. Verify one active stream, one accepted input and receipt lookup on the original target. A missing receipt leaves a visible unresolved action. No automatic resubmission.
+4. Switch to Mac B with identically named workspaces and Bots. Deliver late callbacks from A. Check that B keeps its own draft, counts and title. Return to A and recover the original answer. Opening a different workspace never starts a new pairing.
+5. Capture light and dark layouts at narrow and regular widths with the keyboard up. Verify every button, empty state, cancellation path, list anchor and accessibility label. Report fixture results separately from simulator, physical-device and signed-build evidence.
+
+M0 is ready for review when the shared tests, offline walkthrough and mobile typecheck are repeatable from a clean checkout. Close the platform build checks before advancing to M1. No live pairing, paid inference or App Store distribution is part of M0.
 
 ### First engineering passes
 
 - **Host.** Extend [remote tests](../../tests/remote.test.ts) and [resource tests](../../tests/server-resources.test.ts) with a Web/app admission matrix before adding native grants. Test migrations with active and revoked records and a pending message. Follow the [repository verification rules](../../AGENTS.md#verification).
-- **Web.** Test the template draft through [Web scenarios](../../tests/remote-web.test.ts). Share behavior fixtures across platforms, including lost responses. Keep the current single-origin boundary.
+- **Web.** Use the [Web scenarios](../../tests/remote-web.test.ts) as behavior references. Share fixtures for delivery recovery, Bot identity and target changes. Keep the current single-origin boundary.
 - **Mobile.** Set bundle and application IDs, signing team and test devices. Use an [Expo development build](https://docs.expo.dev/develop/development-builds/introduction/). Once the project exists, run `npx expo install --check`, `npx expo run:ios --device` and `npx expo run:android` inside `mobile/`. Use a controlled build environment. Avoid forcing mobile dependencies on CLI users.
 - **Distribution.** Exercise camera denial, local network permissions, certificate failures, keychain reinstall, Android restore and system Back. Request only used permissions. Begin with internal TestFlight. Provide an isolated review target or working demo, document remote execution and privacy, and check [distribution requirements](https://developer.apple.com/app-store/review/guidelines/) before submission.
 
@@ -191,9 +235,9 @@ The [Device registry](../../src/devices/registry.ts) currently stores format 1. 
 | A, B and C cannot reach one another. Phone reaches each over Tailscale. Disable A and cold-start on C. Revoke B while C is active. | C remains usable. No Host is a directory or relay. No B previews survive revocation. |
 | Change Hosts with identically named Bots, a late reply, pending decision and draft on B | No response, credential, draft or action crosses targets. |
 | Interrupt a stream mid-character, throttle reads, lock the phone and switch Wi-Fi to cellular | No corrupted text or duplicate live stream. Restore the correct thread and reader position. |
-| Drop create and first-send replies independently, renew a grant, then repeat with replacement | Recover the original IDs under renewal. The replacement cannot read another Device's receipts. |
+| Drop Bot creation and first-send replies independently, renew a grant, then repeat with replacement | Recover the original IDs under renewal. The replacement cannot read another Device's receipts. |
 | Race controllers, lose an input receipt, revoke offline, then explicitly stop from a second Device | No duplicate input. Same shell PID after handoff. No restart after explicit stop. |
-| Upgrade a populated profile and an old client, then open a Host without Bot support | Preserved authorized history, no resurrected grants, no fake Bot and no draft rerouting. |
+| Upgrade a populated grant registry and open a Host without app support | Existing Web pairings and authorized history remain available. No resurrected grants, fabricated Bot or draft rerouting. |
 | Narrow screen, long names, Chinese IME, large type, screen reader, dark and light modes | Every action reachable, no accidental sends, clear pending and offline state. |
 
 **Proposed measurements.** Report device, OS, build, network and sample size. With a reachable Host on a stable private network, target p95 under three seconds to the first verified snapshot over 30 foreground returns. Inject 100 faults each for lost responses, target switching and interrupted streams. Require zero duplicate side effects and zero cross-target disclosures. Check scrolling and typing with 1,000 history items. Collect timings and counts only. These targets still need measurement.

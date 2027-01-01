@@ -1,13 +1,17 @@
+import { origin, ensureOrigin, checkLaunch } from '../workspaces/access.ts'
+import { rootId, findRoot, checkAvailable, type Location } from '../workspaces/catalog.ts'
+import fs from 'node:fs'
+import { isDeepStrictEqual } from 'node:util'
+import { insertTaskFolder } from './sources.ts'
 import { findReceipt, type RequestIdentity } from '../mutation-receipts/mutation-receipt-store.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import { prepareRun, runMetadata, type RunHistoryRow } from './leader-attempts.ts'
-import { checkBinding } from './binding.ts'
-import { directory, homeKey } from './home.ts'
+import { checkBinding, writeGuard } from './binding.ts'
+import { directory, directoryId, homeKey, runPattern, dataPath, type RunLocation } from './home.ts'
 import path from 'node:path'
 import { need } from '../../../governance/git.ts'
 import type { Run, NewRun } from '../../../types.ts'
 import { query, transaction } from '../orchestration-connection.ts'
-import { generateId } from '../generated-id.ts'
 import {
   checkFollowUp,
   linkedConversation,
@@ -20,21 +24,87 @@ import { loadTasks, saveTasks } from '../tasks/task-store.ts'
 import { messageChanges, saveMessages } from '../messages/message-insert.ts'
 import { loadMessages, type MailFilter } from '../messages/message-store.ts'
 
-export function runNames(home: string, only?: string, visibleOnly = false) {
+// Only a non-Git parent can authorize a task folder through a single
+// pairing. A Git root cannot expose multi-repository work to its Device.
+function deviceFilter(device: boolean) {
+  return device
+    ? " AND (task_folder IS NULL OR origin_root_id IN (SELECT id FROM workspace_roots WHERE kind='folder'))"
+    : ''
+}
+
+function visibilityFilter(visibleOnly: boolean) {
+  return visibleOnly ? ' AND id NOT IN (SELECT run_id FROM archived_runs)' : ''
+}
+
+export function runEntries(
+  { home, root }: RunLocation,
+  only?: string,
+  { visibleOnly = false, includeUnavailable = false, device = false } = {},
+) {
   return (
     query((db) => {
-      const key = homeKey(db, home)
-      if (only !== undefined)
-        return db.prepare('SELECT 1 FROM runs WHERE home=? AND name=?').get(key, only) ? [only] : []
-      const exclude = visibleOnly && db.prepare("SELECT 1 FROM sqlite_schema WHERE name='archived_runs'").get()
-      return db
-        .prepare(
-          'SELECT name FROM runs WHERE home=?' + (exclude ? ' AND id NOT IN (SELECT run_id FROM archived_runs)' : ''),
-        )
-        .all(key)
-        .map((row) => String(row.name))
+      const key = homeKey(home)
+      const owner = rootId(origin({ home, root }))
+      const selector = only === undefined ? '' : runPattern.test(only) ? ' AND id=?' : ' AND name=?'
+      // A damaged Run is still visible to the local owner for diagnosis.
+      const filter = includeUnavailable && only === undefined ? '' : ' AND json_valid(metadata)'
+      const statement = db.prepare(
+        'SELECT id,name FROM runs WHERE home=? AND origin_root_id=?' +
+          filter +
+          deviceFilter(device) +
+          selector +
+          visibilityFilter(visibleOnly),
+      )
+      const rows = statement.all(key, owner, ...(only === undefined ? [] : [only]))
+      return rows.map((row) => [only ?? String(row.name), dataPath(home, String(row.id))] as const)
     }) ?? []
   )
+}
+
+// A linked action already has an ID. Resolve it within its original home
+// before acquiring a write slot or scheduling a wake.
+export function runDirectory(ws: RunLocation, run: string, visibleOnly = false) {
+  return resolveDirectory(ws, run, visibleOnly, false)
+}
+
+export function deviceRunDirectory(ws: RunLocation, run: string) {
+  return resolveDirectory(ws, run, true, true)
+}
+
+function resolveDirectory({ home, root }: RunLocation, run: string, visibleOnly: boolean, device: boolean) {
+  need(fs.existsSync(home), 'Unknown Run')
+  const row = query((db) =>
+    db
+      .prepare(
+        `SELECT directory FROM runs WHERE home=? AND id=? AND origin_root_id=? AND json_valid(metadata)` +
+          deviceFilter(device) +
+          visibilityFilter(visibleOnly),
+      )
+      .get(homeKey(home), run, rootId(origin({ home, root }))),
+  )
+  need(row, 'Unknown Run')
+  const dir = dataPath(home, run)
+  // A missing or replaced directory is outside the Device's visible set.
+  if (visibleOnly) need(directoryId(dir) === row.directory, 'Unknown Run')
+  else need(directory(dir) === row.directory, 'Run directory changed')
+  return dir
+}
+
+export function storedRun(run: string) {
+  need(runPattern.test(run), 'Invalid Run ID')
+  const result = query((db) => {
+    const row = db.prepare('SELECT home FROM runs WHERE id=?').get(run)
+    need(row, 'Unknown Run')
+    const key = String(row.home)
+    const [home] = JSON.parse(key)
+    need(path.isAbsolute(home), 'Invalid Run location')
+    const dir = dataPath(home, run)
+    const saved = snapshot(db, dir, 'none')
+    need(saved.id === run, 'Run replaced')
+    return { dir, state: saved.state }
+  })
+  need(result, 'Unknown Run')
+  return result
 }
 
 export function runId(dir: string) {
@@ -43,10 +113,21 @@ export function runId(dir: string) {
   return id
 }
 
-export function runIdentity(db: DatabaseSync, dir: string) {
+function byDirectory(db: DatabaseSync, dir: string, fields: 'r.*' | 'r.id,r.revision,r.directory,r.origin_root_id') {
+  const home = path.dirname(dir)
   const row = db
-    .prepare('SELECT id,revision,directory FROM runs WHERE home=? AND name=?')
-    .get(homeKey(db, path.dirname(dir)), path.basename(dir))
+    .prepare(`SELECT ${fields},o.path AS origin_path FROM runs r
+    JOIN workspace_roots o ON o.id=r.origin_root_id WHERE r.home=? AND r.id=?`)
+    .get(homeKey(home), path.basename(dir))
+  if (row) {
+    const root = row.origin_path
+    need(typeof root === 'string' && rootId(origin({ home, root })) === row.origin_root_id, 'Workspace changed')
+  }
+  return row
+}
+
+export function runIdentity(db: DatabaseSync, dir: string) {
+  const row = byDirectory(db, dir, 'r.id,r.revision,r.directory,r.origin_root_id')
   need(row && row.directory === directory(dir), 'Unknown or replaced Run')
   checkBinding(dir, row.id)
   return { id: String(row.id), version: String(row.id) + '/' + row.revision }
@@ -61,9 +142,7 @@ type RunRow = RunHistoryRow & {
 
 type Projection = 'all' | 'none' | MailFilter
 export function snapshot(db: DatabaseSync, dir: string, mail: Projection, request?: RequestIdentity) {
-  const row = db
-    .prepare('SELECT * FROM runs WHERE home=? AND name=?')
-    .get(homeKey(db, path.dirname(dir)), path.basename(dir)) as RunRow | undefined
+  const row = byDirectory(db, dir, 'r.*') as RunRow | undefined
   need(row, 'Unknown Run')
   need(row.directory === directory(dir), 'Run directory changed')
   checkBinding(dir, row.id)
@@ -94,14 +173,63 @@ export function loadRun(dir: string, mail: Projection = 'all', request?: Request
   return result
 }
 
-export function writeRun(dir: string, state: NewRun & { updated: string }, previous?: ReturnType<typeof loadRun>) {
-  const { name, tasks, mail, updated, startRequest, ...rest } = state
-  need(name === path.basename(dir), 'Run identity changed')
+// Names span the member roots of one workspace. Git refs span the common repository.
+export function checkNewRunName(ws: RunLocation, name: string, expected?: string) {
+  const location = origin(ws)
+  const ownerId = rootId(location)
+  need(expected === undefined || expected === ownerId, 'Workspace changed. Reopen Fleet before sending.')
+  const taken = query((db) => {
+    checkAvailable(db, ws.root)
+    const owner = findRoot(db, location)
+    return owner && db.prepare('SELECT 1 FROM runs WHERE workspace_id=? AND name=?').get(owner.workspace_id, name)
+  })
+  need(!taken, 'Run name unavailable. Choose a new name.')
+  return ownerId
+}
+
+function checkIntegrationOwner(db: DatabaseSync, location: Location, run: string, ref: string) {
+  need(location.kind === 'git', 'Integration requires a Git checkout')
+  const other = db
+    .prepare(`SELECT 1 FROM runs r JOIN workspace_roots o ON o.id=r.origin_root_id
+    WHERE o.common_path=? AND o.common_identity=? AND r.id<>? AND json_extract(r.metadata,'$.ref')=? LIMIT 1`)
+    .get(location.commonDir.path, location.commonDir.identity, run, ref)
+  need(!other, 'Integration branch belongs to another Run')
+}
+
+// Check before touching Git, then again in the write transaction for concurrent plans.
+export function checkIntegrationBranch(ws: RunLocation, run: string, ref: string) {
+  query((db) => checkIntegrationOwner(db, origin(ws), run, ref))
+}
+
+export function writeRun(
+  dir: string,
+  state: NewRun & { updated: string },
+  source: { id: string; expectedOrigin?: string } | ReturnType<typeof loadRun>,
+) {
+  const previous = 'state' in source ? source : undefined
+  const { name, tasks, mail, updated, startRequest, project, root, ...rest } = state
+  need(
+    runPattern.test(source.id) && path.basename(dir) === source.id && (!previous || previous.state.name === name),
+    'Run identity changed',
+  )
+  if (previous)
+    need(previous.state.root === state.root && isDeepStrictEqual(previous.state.project, project), 'Run source changed')
+  const originPath = project?.parent ?? root
   const changes = messageChanges(mail ?? [], previous?.state.mail ?? [])
   const { metadata, historyCount, saveHistory } = prepareRun(rest, previous?.state.leader?.attempts)
-  const run = previous?.id ?? generateId('run')
+  const run = source.id
   const binding = directory(dir)
+  const home = path.dirname(dir)
+  const ws = { root: originPath, home }
+  const location = origin(ws)
+  const owner = rootId(location)
+  if ('expectedOrigin' in source && source.expectedOrigin !== undefined)
+    need(source.expectedOrigin === owner, 'Workspace changed')
+  const key = homeKey(home)
   transaction((db) => {
+    writeGuard.getStore()?.()
+    need(rootId(origin(ws)) === owner && homeKey(home) === key && directory(dir) === binding, 'Workspace changed')
+    if (state.ref && state.ref !== previous?.state.ref) checkIntegrationOwner(db, location, run, state.ref)
     if (previous) {
       // A rule can be revoked without advancing the Run revision. Check
       // authority inside the same transaction that claims the external action.
@@ -127,14 +255,20 @@ export function writeRun(dir: string, state: NewRun & { updated: string }, previ
         need(workAutomation(db, run)?.active, 'Automation stopped before launch')
       const result = db
         .prepare(`UPDATE runs SET metadata=?,history_count=?,updated_at=?,revision=revision+1
-        WHERE id=? AND revision=? AND directory=?`)
-        .run(metadata, historyCount, updated, run, previous.revision, binding)
+        WHERE id=? AND revision=? AND directory=? AND origin_root_id=? AND home=?`)
+        .run(metadata, historyCount, updated, run, previous.revision, binding, owner, key)
       need(result.changes === 1, 'Run changed during update. Refresh first.')
     } else {
-      db.prepare(`INSERT INTO runs(id,home,name,directory,metadata,history_count,updated_at,launch_key,launch_request)
-        VALUES(?,?,?,?,?,?,?,?,?)`).run(
+      const workspace = ensureOrigin(db, location)
+      if (startRequest) checkLaunch(db, workspace, location, startRequest.key)
+      if (startRequest?.origin) {
+        need(!project, 'A multi-repository Run cannot join a Conversation')
+        need(startRequest.origin.scope === owner, 'Conversation workspace changed')
+      }
+      db.prepare(`INSERT INTO runs(id,home,name,directory,metadata,history_count,updated_at,launch_key,launch_request,task_folder,workspace_id,origin_root_id)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).run(
         run,
-        homeKey(db, path.dirname(dir)),
+        key,
         name,
         binding,
         metadata,
@@ -142,7 +276,11 @@ export function writeRun(dir: string, state: NewRun & { updated: string }, previ
         updated,
         startRequest?.key ?? null,
         startRequest?.request ?? null,
+        project ? run : null,
+        workspace,
+        owner,
       )
+      if (project) insertTaskFolder(db, run, state.root, project)
       if (startRequest?.origin) linkWork(db, startRequest.origin, run, state)
     }
     saveHistory(db, run)

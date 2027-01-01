@@ -61,7 +61,10 @@ export function conversationHost(
   const store = conversations(ws, owner, { route, storage: scope }, admission(ws, agent, remoteOnly))
   const logs = path.join(path.dirname(databaseFile()), 'chat-logs')
   const log = (attempt: string) => path.join(logs, attempt + '.log')
-  const sessions = new Map<string, { live: LiveSession; writer: NonNullable<ReturnType<typeof claimSession>> }>()
+  const sessions = new Map<
+    string,
+    { live: LiveSession; writer: NonNullable<ReturnType<typeof claimSession>>; auto: boolean; workers: boolean }
+  >()
 
   const previews = new Map<string, ReturnType<typeof previewWriter>>()
   const background = new Map<string, AbortController>()
@@ -96,7 +99,10 @@ export function conversationHost(
   async function open(conversation: string, auto: boolean, workers: boolean, old?: string) {
     need(scope === storage(), 'Native storage changed')
     const current = sessions.get(conversation)
-    if (current && !current.live.closed && old && current.live.sessionId === old) return current.live
+    if (current && !current.live.closed && old && current.live.sessionId === old) {
+      need(current.auto === auto && current.workers === workers, 'Chat session policy changed')
+      return current.live
+    }
     close(conversation)
     const controller = new AbortController()
     opening.set(conversation, controller)
@@ -142,7 +148,7 @@ export function conversationHost(
       writer ??= claimSession(conversation, 'chat', agent, id, { live: true, fresh: true })
       need(writer, 'Missing session writer')
       if (live.pid && !old) writer.track(live.pid)
-      sessions.set(conversation, { live, writer })
+      sessions.set(conversation, { live, writer, auto, workers })
       return live
     } catch (error) {
       try {
@@ -245,11 +251,13 @@ export function conversationHost(
     const file = log(claim.attempt)
     let writer: ReturnType<typeof claimSession>
     let submitted = false
+    let imageDir: string | undefined
     const attempt: Attempt = { id: claim.attempt, log: file }
     try {
       need(!stopped() && !signal.aborted, 'Chat session closed')
       need(scope === storage(), 'Native storage changed')
-      if (store.images(claim).length) throw new UnsupportedImages()
+      const images = store.images(claim)
+      if (images.length && agent.tool !== 'pi') throw new UnsupportedImages()
       const previous = session ? { session, evidence: 'observed' as const } : undefined
       const start = invocation(agent, previous, false, claim.auto, !ws.repository)
       Object.assign(attempt, start)
@@ -262,10 +270,23 @@ export function conversationHost(
       // Pi also reads @ arguments as files, even after an end-of-options marker.
       const positional = prompt.startsWith('-') || (agent.tool === 'pi' && prompt.startsWith('@'))
       const input = positional ? ' ' + prompt : prompt
+      const files: string[] = []
+      if (images.length) {
+        // Pi takes local @files. Never interpret a supplied filename or the
+        // user's prompt as a path. The store verified the bytes and MIME.
+        const dir = file + '.images'
+        fs.mkdirSync(dir, { mode: 0o700 })
+        imageDir = dir
+        for (const image of images) {
+          const name = path.join(imageDir, image.index + '.' + image.mimeType.slice(6))
+          fs.writeFileSync(name, image.bytes, { flag: 'wx', mode: 0o600 })
+          files.push('@' + name)
+        }
+      }
       store.submitting(claim, session ?? null)
       submitted = true
       const outcome = await execute(
-        [...start.argv, input],
+        [...start.argv, ...files, input],
         ws.root,
         file,
         claim.timeout,
@@ -296,11 +317,16 @@ export function conversationHost(
       failed(conversation, () => store.release(claim), error)
     } finally {
       if (writer) release(conversation, writer)
-      if (submitted) removeLogs(claim.attempt)
+      if (imageDir || submitted) removeLogs(claim.attempt)
     }
   }
 
   function removeLogs(attempt: string) {
+    try {
+      fs.rmSync(log(attempt) + '.images', { recursive: true, force: true })
+    } catch {
+      // Cleanup cannot change delivery.
+    }
     for (const suffix of ['', '.err', '.stop']) {
       try {
         fs.unlinkSync(log(attempt) + suffix)
@@ -382,7 +408,24 @@ export function conversationHost(
             if (claim.workMode === 'workers' || stopped() || !identified(attempt) || withdrawn.aborted) return
             const automatic = claim.auto ? autoAllow(request) : undefined
             const choice = automatic ?? (await view?.permit?.(request, withdrawn))
-            if (!stopped() && identified(attempt) && !withdrawn.aborted) return choice
+            if (
+              choice === undefined ||
+              stopped() ||
+              !identified(attempt) ||
+              withdrawn.aborted ||
+              !attempt.session ||
+              live.closed ||
+              sessions.get(conversation)?.live !== live ||
+              scope !== storage()
+            )
+              return
+            try {
+              store.checkPermission(claim, attempt.session)
+              return choice
+            } catch {
+              // A stale or unverifiable offer is a refusal, never a new prompt.
+              return
+            }
           },
           onPhase: shown(view?.onPhase),
           onProgress: shown(view?.onProgress),
@@ -481,8 +524,9 @@ export function conversationHost(
 const routeFields = ['tool', 'transport', 'vendor', 'provider', 'model', 'effort', 'binary'] as const
 /** What a conversation is bound to: its route, and where that tool keeps sessions in this process's environment. */
 export function conversationBinding(agent: Route, env = process.env) {
+  const policy = agent.deviceMode ?? (agent.restricted ? 'restricted' : undefined)
   return {
-    route: JSON.stringify([...routeFields.map((field) => agent[field]), ...(agent.restricted ? ['restricted'] : [])]),
+    route: JSON.stringify([...routeFields.map((field) => agent[field]), ...(policy ? [policy] : [])]),
     storage: JSON.stringify([agent.tool, sessionStorage(agent.tool, env)]),
   }
 }
@@ -490,7 +534,15 @@ export function conversationBinding(agent: Route, env = process.env) {
 export function savedRoute(route: string) {
   const saved: unknown[] = JSON.parse(route)
   const agent = Object.fromEntries(routeFields.map((field, at) => [field, saved[at] ?? undefined])) as unknown as Route
-  if (saved[routeFields.length] === 'restricted') agent.restricted = true
+  const policy = saved[routeFields.length]
+  if (policy === 'ask' || policy === 'read' || policy === 'edit' || policy === 'plan' || policy === 'auto')
+    agent.deviceMode = policy
+  if (
+    policy === 'restricted' ||
+    (policy === 'edit' && agent.tool === 'claude') ||
+    ((policy === 'read' || policy === 'edit') && agent.tool === 'pi')
+  )
+    agent.restricted = true
   return agent
 }
 

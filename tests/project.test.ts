@@ -1,13 +1,26 @@
+import { generateId } from '../src/store/db/generated-id.ts'
+import { workspaceUpgrade } from '../src/runtime/workspaces/preview.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { workersPolicy, readManaged, testFolder, sid, openScreen, cli, typesKeys, until } from './helpers.ts'
+import {
+  codexPolicy,
+  workersPolicy,
+  readManaged,
+  testFolder,
+  sid,
+  openScreen,
+  cli,
+  typesKeys,
+  until,
+} from './helpers.ts'
 import { attachTarget } from '../src/runtime/orchestration/attach.ts'
 import { createTask, projectMembers, taskRoot } from '../src/runtime/orchestration/project.ts'
-import { scope, remoteDirectory } from '../src/devices/scope.ts'
+import { remoteDirectory } from '../src/devices/scope.ts'
 import { registry } from '../src/server/devices.ts'
+import { conversations } from '../src/store/db/conversations.ts'
 import { workspace } from '../src/store/workspace.ts'
 import { runId as identity } from '../src/store/db/runs/run-store.ts'
 import { callRuntime } from '../src/runtime/rpc/client.ts'
@@ -36,6 +49,8 @@ test('one native conversation edits two isolated repositories and keeps its laun
     'codex',
     `const fs=require('node:fs')
  if(!process.env.FLEET_ROLE)process.exit(0)
+ const status=require('node:child_process').execFileSync(process.execPath,[${JSON.stringify(cli)},'status','--json'])
+ if(JSON.parse(status).project.root!==process.cwd())process.exit(8)
  for(const name of ['web','api'])fs.appendFileSync(name+'/file',' updated')
  console.log(JSON.stringify({type:'thread.started',thread_id:'${sid}'}))
  console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'Both changed'}}))
@@ -48,7 +63,18 @@ test('one native conversation edits two isolated repositories and keeps its laun
   const ws = workspace(r.cwd)
   const dir = selectRuns(ws).runDir('two')
   const saved = read(dir)
+  const report = (await workspaceUpgrade()).roots[0]
+  assert.equal(report.root, ws.root)
+  assert.equal(report.status, 'ready')
+  assert.equal(report.branches, 2)
+  assert.equal(report.checkouts, 2)
   assert.equal(saved.root, p.root)
+  for (const dir of [p.root, path.join(p.root, 'web')]) {
+    const chat = conversations(workspace(dir), 'owner')
+    assert.throws(() => chat.send({ request: 'nested', body: 'independent' }), /reserved by a Run/)
+  }
+  assert.equal(path.basename(p.root), identity(dir))
+  assert.equal(p.branch, 'fleet/' + identity(dir) + '/project')
   assert.equal(saved.project?.parent, fs.realpathSync(r.cwd))
   const priorPath = process.env.PATH
   try {
@@ -74,8 +100,8 @@ test('one native conversation edits two isolated repositories and keeps its laun
 
   const origin = 'https://example.test'
   fs.mkdirSync(remoteDirectory(), { recursive: true, mode: 0o700 })
-  const devices = registry(scope(ws, origin), origin)
-  const device = devices.identify(devices.exchange(devices.invite(['chat', 'create'], workersPolicy()))!)
+  const devices = registry(ws, origin)
+  const device = devices.identify((await devices.exchange(devices.invite(['chat', 'create'], workersPolicy())))!)
   assert.ok(device)
   const runId = identity(dir)
   fs.renameSync(p.root, p.root + '-moved')
@@ -100,16 +126,24 @@ test('task creation rejects invalid members and cleans up a partial checkout wit
   fs.symlinkSync(r.cwd + '/web', r.cwd + '/linked')
   assert.deepEqual(projectMembers(r.cwd), ['api', 'other', 'web'])
   for (const invalid of ['linked', '../api', 'web,web', 'web,unknown', '/api', 'web,'])
-    await assert.rejects(createTask(r.cwd, invalid, 'task', () => {}))
+    await assert.rejects(createTask(r.cwd, invalid, generateId('run'), () => {}))
+  await assert.rejects(
+    createTask(r.cwd, 'web', generateId('run'), () => {
+      throw Error('No project access')
+    }),
+    /No project access/,
+  )
+  assert.equal(fs.existsSync(r.tmp + '/fleet-worktrees'), false)
   for (const dirty of [false, true]) {
     let count = 0
     await assert.rejects(
-      createTask(r.cwd, 'web,api', 'task', () => {
-        if (++count === 3) {
-          if (dirty) {
-            const home = r.tmp + '/fleet-worktrees'
-            fs.writeFileSync(home + '/' + fs.readdirSync(home)[0] + '/web/file', 'save me')
-          }
+      createTask(r.cwd, 'web,api', generateId('run'), () => {
+        if (++count === 4) {
+          const home = r.tmp + '/fleet-worktrees'
+          const member = path.join(home, fs.readdirSync(home)[0], 'web')
+          const chat = conversations(workspace(member), 'owner')
+          assert.throws(() => chat.send({ request: 'pending', body: 'independent' }), /reserved by a Run/)
+          if (dirty) fs.writeFileSync(path.join(member, 'file'), 'save me')
           throw Error('Revoked')
         }
       }),
@@ -124,10 +158,12 @@ test('phone creation and per-repo review bind the project, device, selected memb
   const ws = workspace(r.cwd)
   fs.mkdirSync(remoteDirectory(), { recursive: true, mode: 0o700 })
   const origin = 'https://example.test'
-  const devices = registry(scope(ws, origin), origin)
-  const grant = (...allow: Capability[]) =>
-    devices.identify(devices.exchange(devices.invite(allow, allow.includes('create') ? workersPolicy() : undefined))!)!
-  const device = grant('projects', 'chat', 'create', 'code', 'publish')
+  const devices = registry(ws, origin)
+  const grant = async (...allow: Capability[]) =>
+    devices.identify(
+      (await devices.exchange(devices.invite(allow, allow.includes('create') ? workersPolicy() : undefined)))!,
+    )!
+  const device = await grant('projects', 'chat', 'create', 'code', 'publish')
   r.stub(
     'codex',
     "console.log(JSON.stringify({type:'thread.started',thread_id:'" +
@@ -146,7 +182,7 @@ test('phone creation and per-repo review bind the project, device, selected memb
         args: { input: request, device: id, origin },
       })
     ).value as Fields
-  await assert.rejects(start(grant('chat', 'create')), /revoked/)
+  await assert.rejects(start(await grant('chat', 'create')), /revoked/)
   const first = await start(device)
   assert.equal((await start(device)).runId, first.runId)
   await assert.rejects(start(device, { ...input, members: 'other' }), /different request/)
@@ -161,7 +197,8 @@ test('phone creation and per-repo review bind the project, device, selected memb
   assert.ok(validHostFields('repository', { ...summary, member: 'web' }))
   assert.deepEqual(view({}).members, ['api', 'web'])
   assert.throws(() => view({ member: 'other' }))
-  assert.throws(() => view({ member: 'api' }, grant('code')))
+  const codeOnly = await grant('code')
+  assert.throws(() => view({ member: 'api' }, codeOnly))
   assert.throws(() => view({ member: 'api' }, device, 'merge'))
   const web = view({ member: 'web' })
   r.git(r.cwd + '/web', 'remote', 'add', 'origin', 'https://github.com/example/shop-web.git')
@@ -214,7 +251,7 @@ test('select repositories from a fresh chat and open the task folder in a local 
       if(method==='initialize')return send({id,result:{}})
       if(method==='thread/start'){
         if(params.cwd!==process.cwd() || !fs.existsSync('api/file') || !fs.existsSync('web/file'))process.exit(3)
-        return send({id,result:{thread:{id:'${sid}'}}})
+        return send({id,result:{${codexPolicy('params')},thread:{id:'${sid}'}}})
       }
       if(method==='turn/start'){
         fs.appendFileSync('calls','turn')
@@ -246,15 +283,15 @@ test('select repositories from a fresh chat and open the task folder in a local 
   assert.equal(fs.readFileSync(r.cwd + '/web/file', 'utf8'), 'web')
   screen.type('Update both\r')
   await screen.see('Both done', 25000)
-  screen.type('!echo from-task > web/file && git -C api branch --show-current\r')
-  await screen.see(/fleet\/run-[a-z0-9-]+-[a-zA-Z0-9]+/)
+  const scope = selectRuns(workspace(r.cwd))
+  const dir = scope.runDir(scope.list[0])
+  const task = read(dir)
+  screen.type('!echo from-task > web/file && echo checked=$(git -C api branch --show-current)\r')
+  await screen.see('checked=' + task.project!.branch)
   screen.type('/diff web\r')
   await screen.see('+from-task')
   screen.type('\x1b')
   await screen.see('Both done')
-  const scope = selectRuns(workspace(r.cwd))
-  const dir = scope.runDir(scope.list[0])
-  const task = read(dir)
   r.git(task.root + '/web', 'switch', '-q', '--detach')
   screen.type('One more change\r')
   await until(() => readManaged(dir).leader.state === 'blocked', 'reject changed task worktree', Boolean, 15000)
@@ -289,8 +326,8 @@ test('project creation stops if the parent becomes a repository during checkout'
   const r = project(t)
   let calls = 0
   await assert.rejects(
-    createTask(r.cwd, 'web', 'task', () => {
-      if (++calls === 2) r.git(r.cwd, 'init', '-q')
+    createTask(r.cwd, 'web', generateId('run'), () => {
+      if (++calls === 3) r.git(r.cwd, 'init', '-q')
     }),
     /Project folder changed/,
   )
@@ -304,12 +341,12 @@ test('a failed second checkout leaves no branch and never redirects writes to th
   fs.writeFileSync(api + '/.git/info/attributes', 'file filter=required\n')
   r.git(api, 'config', 'filter.required.smudge', 'false')
   r.git(api, 'config', 'filter.required.required', 'true')
-  await assert.rejects(createTask(r.cwd, 'web,api', 'task', () => {}))
+  await assert.rejects(createTask(r.cwd, 'web,api', generateId('run'), () => {}))
   for (const member of ['web', 'api']) assert.equal(r.git(r.cwd + '/' + member, 'branch', '--list', 'fleet/*'), '')
   let step = 0
   await assert.rejects(
-    createTask(r.cwd, 'web', 'task', () => {
-      if (++step !== 2) return
+    createTask(r.cwd, 'web', generateId('run'), () => {
+      if (++step !== 3) return
       const home = r.tmp + '/fleet-worktrees'
       const dir = home + '/' + fs.readdirSync(home).find((p) => fs.existsSync(home + '/' + p + '/web')) + '/web'
       fs.renameSync(dir, dir + '-moved')

@@ -16,7 +16,7 @@ import { acquire } from '../store/lock.ts'
 import { callRuntime, agentManager, type AgentCommand } from '../runtime/rpc/client.ts'
 import { workspace } from '../store/workspace.ts'
 import type { Fields } from '../types.ts'
-import { remoteDirectory, scope } from '../devices/scope.ts'
+import { remoteDirectory } from '../devices/scope.ts'
 import { registry } from './devices.ts'
 import { previewOrigins } from './agents.ts'
 import { maintenance } from './maintenance.ts'
@@ -133,6 +133,7 @@ function endpoint(value: string | undefined, port: number) {
 function remoteDefaults(): {
   port?: number
   origin?: string
+  workspaceDirectories?: Record<string, string>
   previews?: string[]
   agentCommands?: AgentCommand[]
   projects?: { workspace: string; origin: string; port: number }[]
@@ -224,14 +225,14 @@ export async function remote(action: string | undefined, id: string | undefined,
     let ready = !manager
     const accessHost = { ...host, switching: () => !ready || host.switching() }
     const listeners = endpoints.map(({ origin, port, ws }) => {
-      const devices = registry(scope(ws, origin.origin), origin.origin)
+      const devices = registry(ws, origin.origin)
       return {
         ws,
         name: clean(path.basename(ws.root)),
         origin: origin.origin,
         port,
         devices,
-        ...gateway(ws, origin, devices, accessHost, agents, previews),
+        ...gateway(ws, origin, devices, accessHost, agents, previews, defaults.workspaceDirectories),
       }
     })
     const control = net.createServer((peer) => {

@@ -143,15 +143,19 @@ export function claimSession(
 type Claim = (name: string, agent: Route, id?: string | null, options?: ClaimOptions) => ReturnType<typeof claimSession>
 /** Change a Run's state together with the sessions that change takes. A session claimed for a change
  *  that was never saved is released, so the next try finds it free. */
-export function claiming<T>(dir: string, change: (s: Run, claim: Claim) => T) {
+export function claiming<T>(dir: string, change: (s: Run, claim: Claim, run: string) => T) {
   const held: NonNullable<ReturnType<typeof claimSession>>[] = []
   try {
-    return edit(dir, (s) =>
-      change(s, (...claimed) => {
-        const writer = claimSession(dir, ...claimed)
-        if (writer) held.push(writer)
-        return writer
-      }),
+    return edit(dir, (s, _, run) =>
+      change(
+        s,
+        (...claimed) => {
+          const writer = claimSession(dir, ...claimed)
+          if (writer) held.push(writer)
+          return writer
+        },
+        run,
+      ),
     )
   } catch (e) {
     for (const writer of held) writer.release()

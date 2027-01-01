@@ -10,9 +10,6 @@ CREATE TABLE IF NOT EXISTS saved_messages (
 export const archivedTable =
   'CREATE TABLE IF NOT EXISTS archived_runs(run_id TEXT PRIMARY KEY REFERENCES runs(id),archived_at TEXT NOT NULL) STRICT'
 
-export const deletedTable =
-  'CREATE TABLE IF NOT EXISTS deleted_launches(home TEXT NOT NULL, launch_key TEXT NOT NULL, PRIMARY KEY(home,launch_key)) STRICT'
-
 export const user_settings = `CREATE TABLE IF NOT EXISTS user_settings (
       id INTEGER PRIMARY KEY CHECK (id=1),
       work_mode TEXT NOT NULL DEFAULT 'self' CHECK(work_mode IN ('self','workers')),
@@ -40,3 +37,16 @@ export const discardedRequests =
   'CREATE TABLE IF NOT EXISTS discarded_requests(caller_fingerprint TEXT NOT NULL, request_id TEXT NOT NULL, PRIMARY KEY(caller_fingerprint,request_id)) STRICT'
 
 export const retiredRevisions = 'CREATE TABLE IF NOT EXISTS retired_revisions(revision INTEGER PRIMARY KEY) STRICT'
+
+export const deviceBotsTable = `CREATE TABLE IF NOT EXISTS device_bots (
+  workspace TEXT NOT NULL,
+  device TEXT NOT NULL,
+  id TEXT NOT NULL,
+  name TEXT NOT NULL COLLATE NOCASE,
+  role TEXT NOT NULL,
+  route TEXT NOT NULL,
+  storage TEXT NOT NULL,
+  home TEXT UNIQUE REFERENCES conversations(id),
+  PRIMARY KEY(workspace,device,id),
+  UNIQUE(workspace,device,name)
+) STRICT`

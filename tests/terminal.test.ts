@@ -1,3 +1,5 @@
+import { codexPolicy } from './helpers.ts'
+import { generateId } from '../src/store/db/generated-id.ts'
 import { settings, update as updateSettings } from '../src/store/settings.ts'
 import { databaseFile } from '../src/store/db/orchestration-connection.ts'
 import { DatabaseSync } from 'node:sqlite'
@@ -156,7 +158,7 @@ for (const tool of ['codex', 'claude', 'agy', 'gemini', 'pi', 'opencode']) {
 test('read-only CLI lists fleets, requires explicit selection and escapes terminal controls', (t) => {
   const r = repo(t)
   r.init()
-  r.init({ name: 'second', tasks: [task('docs')] })
+  r.init({ name: 'second', branch: undefined, tasks: [task('docs')] })
   assert.deepEqual(
     r
       .call('list')
@@ -458,7 +460,7 @@ test('chat leaves leader questions untouched and restores the reading position',
   r.init()
   const { brief } = r.call('claim', 'api')
   r.call('bind', 'api', '--brief', brief.id, '--session', 'host-api')
-  const dir = path.join(r.cwd, '.git/fleet-node/demo')
+  const dir = r.runDir()
   const state = r.call('history')
   state.leader = {
     id: 'leader',
@@ -757,6 +759,7 @@ test('bare fleet starts fresh even with a saved run and creates nothing until th
   const s = openScreen('node "' + cli + '"', 100, 24, { cwd: r.cwd, env: { ...r.env, TERM: 'xterm-256color' } })
   t.after(() => s.child.kill())
   const blank = await s.see('Ask a question')
+  assert.doesNotMatch(blank, /Workspace upgrade preview/)
   assert.doesNotMatch(blank, /original message|answer recorded|publication enabled/)
   s.type('\x12')
   await s.see('No prompts yet in this chat')
@@ -922,7 +925,7 @@ test('--resume prefers an exact custom name over a generated short ID', {
 }, async (t) => {
   const r = repo(t)
   r.init({ name: 'run-233d95c3', tasks: [task('generated')] })
-  r.init({ name: '233d95c3', tasks: [task('custom')] })
+  r.init({ name: '233d95c3', branch: undefined, tasks: [task('custom')] })
   for (const [name, worker] of [
     ['233d95c3', 'custom'],
     ['run-233d95c3', 'generated'],
@@ -1450,9 +1453,9 @@ for (const width of [60, 120])
       `
       const send=m=>console.log(JSON.stringify(m))
       require('readline').createInterface({input:process.stdin}).on('line',line=>{
-        const {id,method}=JSON.parse(line)
+        const {id,method,params}=JSON.parse(line)
         if(method==='initialize') return send({id,result:{}})
-        if(method==='thread/start') return send({id,result:{thread:{id:'${sid}'}}})
+        if(method==='thread/start') return send({id,result:{${codexPolicy('params')},thread:{id:'${sid}'}}})
         if(method!=='turn/start') return
         send({id,result:{turn:{id:'t',status:'inProgress'}}})
         send({method:'item/completed',params:{turnId:'t',item:{type:'agentMessage',text:'**检查完成**'}}})
@@ -2821,8 +2824,8 @@ test('local /ps attaches to the exact shell after Device revocation and stops it
   const { deviceRegistry } = await import('../src/devices/registry.ts')
   const { workspace } = await import('../src/store/workspace.ts')
   const { terminal } = await import('../src/runtime/terminal/service.ts')
-  const devices = deviceRegistry()
   const ws = workspace(r.cwd)
+  const devices = deviceRegistry(ws)
   const origin = 'https://test.example'
   const target = { host: devices.initialize(), workspace: scope(ws, origin), origin, page: origin }
   const { grant } = devices.issue(target, ['terminal'])
@@ -3023,7 +3026,10 @@ test('fork a Claude worker at committed HEAD and rejoin only from the original R
   const parent = path.join(before.workspace, '.forks'),
     dest = path.join(parent, fs.readdirSync(parent)[0])
   assert.equal(fs.readFileSync(path.join(dest, 'fork-only'), 'utf8'), worker.attempts.at(-1).session)
-  assert.match(r.git(dest, 'branch', '--show-current'), /^fleet-fork\/demo\/api-/)
+  assert.equal(
+    r.git(dest, 'branch', '--show-current'),
+    'fleet-fork/' + path.basename(before.workspace) + '/' + path.basename(dest),
+  )
   assert.equal(r.git(dest, 'rev-parse', 'HEAD'), r.git(worker.worktree, 'rev-parse', 'HEAD'))
   assert.equal(fs.existsSync(path.join(dest, 'api')), false)
   assert.equal(fs.readFileSync(path.join(worker.worktree, 'api'), 'utf8'), 'managed')
@@ -3515,10 +3521,11 @@ test('/usage opens global statistics from an empty folder without creating a Run
   r.stub('codex', 'process.exit(1)')
   const { save } = await import('../src/store/store.ts')
   const agent = { tool: 'codex' as const, provider: 'openai', vendor: 'openai' }
-  const dir = path.join(r.cwd, '.git', 'fleet-node', 'saved')
+  const root = fs.realpathSync(r.cwd)
+  const dir = path.join(root, '.git', 'fleet-node', generateId('run'))
   fs.mkdirSync(path.dirname(dir), { recursive: true })
   save(dir, {
-    ...emptyRun(r.cwd, 'saved'),
+    ...emptyRun(root, 'saved'),
     leader: {
       id: 'leader',
       goal: 'Coordinate',

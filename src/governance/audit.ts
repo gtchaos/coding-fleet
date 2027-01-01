@@ -1,4 +1,4 @@
-import { requirePlan } from '../store/workspace.ts'
+import { checkoutIdentity, requirePlan } from '../store/workspace.ts'
 import type {
   Background,
   Launched,
@@ -21,6 +21,7 @@ import {
   git,
   gitResult,
   planRef,
+  requireDirectBranch,
   commit,
   ancestor,
   inside,
@@ -102,6 +103,7 @@ async function isolated(s: Run, record: Isolated, head: string, fn: (cwd: string
   record.worktree = dir
   git(s.root, 'worktree', 'add', '--detach', dir, head)
   try {
+    record.worktreeIdentity = checkoutIdentity(dir)
     await fn(dir)
     need(intact(dir, head), 'Audit checkout changed')
   } finally {
@@ -221,7 +223,11 @@ function validChecks(s: PlannedRun, a: CheckRecord | undefined) {
 }
 
 export async function audit(dir: string, options: Fields, background?: Background) {
-  const { state: s, record: a } = edit(dir, (s) => {
+  const {
+    state: s,
+    record: a,
+    run,
+  } = edit(dir, (s, _, run) => {
     requirePlan(s)
     need(
       !process.env.FLEET_ROLE || s.audits.at(-1)?.reviewAttempt?.failure !== 'login_required',
@@ -262,7 +268,7 @@ export async function audit(dir: string, options: Fields, background?: Backgroun
     }
     if (design) record.plan = designInput(s)
     s.audits.push(record)
-    return { state: s, record }
+    return { state: s, record, run }
   })
   const publish = () =>
     edit(dir, (state) => {
@@ -335,7 +341,7 @@ export async function audit(dir: string, options: Fields, background?: Backgroun
               [...attempt.argv, prompt],
               cwd,
               attempt.log,
-              { ...process.env, FLEET_ROLE: 'review', FLEET_RUN: s.name, FLEET_TURN: a.id },
+              { ...process.env, FLEET_ROLE: 'review', FLEET_RUN: run, FLEET_TURN: a.id },
               attempt.acp,
             ),
           )
@@ -400,6 +406,7 @@ export function requireDetached(s: Run) {
 export function gate(dir: string, expectedAudit?: string) {
   const s = read(dir)
   requirePlan(s)
+  requireDirectBranch(s.root, s.ref)
   const head = commit(s.root, s.ref),
     a = s.audits.at(-1)
   need(expectedAudit === undefined || expectedAudit === a?.id, 'Audit changed')
@@ -501,6 +508,7 @@ export function amend(dir: string, command: string, options: Fields) {
       ;(t.retained ??= []).push(claimed(t).worktree)
       ;(t.failedChecks ??= []).push({ ...t.verification, reason: options.reason })
       delete t.worktree
+      delete t.worktreeIdentity
       delete t.transfer
       delete t.verification
       t.state = 'pending'

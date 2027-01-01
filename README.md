@@ -4,15 +4,21 @@
 
 Ask one coding agent a question or let it split a task across your local agents. Coding Fleet keeps their sessions in one terminal, gives each worker a Git worktree and checks the exact commit you want to publish.
 
-[Install](#install) · [Guide](docs/guide.md) · [Multi-repo projects](docs/guide.md#multi-repo-projects) · [Commands](docs/guide.md#chat-commands) · [Notifications](docs/guide.md#notifications) · [Fleet Remote](docs/remote.md) · [Design](docs/design.md) · [Changelog](CHANGELOG.md)
+[Install](#install) · [Guide](docs/guide.md) · [Multi-repo projects](docs/guide.md#multi-repo-projects) · [Commands](docs/guide.md#chat-commands) · [Notifications](docs/guide.md#notifications) · [Fleet Server](docs/remote.md) · [Design](docs/design.md) · [Changelog](CHANGELOG.md)
 
 ![Codex assigns two Claude Code tasks to fix duplicate orders. The first commit passes review. A follow-up fails review despite passing all 15 tests.](docs/images/checkout.svg)
 
 *Four moments from a local run on a development build. The first fix passed review. On the follow-up, all 15 tests passed, but Codex found a way to bypass the cart check. Nothing was published.*
 
-[Startup screen](docs/images/welcome.png) · [Unreleased changes](CHANGELOG.md#unreleased)
+[Startup screen](docs/images/welcome.png) · [Release notes](CHANGELOG.md)
 
 ## Install
+
+**Upgrading from v0.8.0 or earlier?** Start v1.0.0 with a fresh Fleet profile. It requires SQLite schema 20 and cannot open earlier databases or restore their snapshots. Running `fleet update` alone will not convert your profile.
+
+Finish active work and back up with the matching build (`fleet storage backup` on v0.8.0). Stop Fleet processes and keep the old build, `~/.coding-fleet`, backups and checkouts together. A separate OS account lets you try v1.0.0 without changing the old profile. If you run Fleet Server, review the [Device upgrade notes](docs/remote.md) before reconnecting.
+
+Each workspace has its own Run names and launch keys. Two linked worktrees in different workspaces can each have a Run called `demo`. Each Run uses its ID for storage. An explicit integration branch still belongs to one Run across the whole repository. Use `/doctor` to check saved work and missing or replaced directories.
 
 Install with Node.js 24+, curl and tar on macOS or Linux. Open Fleet in any trusted folder. Sign in to a [coding agent](#components) to chat. Team worktrees, audits and delivery require Git 2.38+ and a repository with a commit.
 
@@ -30,8 +36,6 @@ The installer tracks the [stable release](https://github.com/gtchaos/coding-flee
 ### Install with npm
 
 On macOS or Linux with Node.js 24+, choose one installation method per machine. For releases that include `coding-fleet.tgz`, install or upgrade directly from GitHub without an npm account. Finish active Runs before replacing the global package.
-
-**Development branch** — Fleet upgrades v13 and v14 profiles in place to v15 on first open. Close native panes with their original Fleet build first. An unresolved attachment blocks the upgrade until the original owner releases it. Older builds cannot open an upgraded profile. Keep pre-v13 profiles and older snapshots with their matching Fleet build. Restore accepts only snapshots of the current schema.
 
 ```sh
 npm install -g https://github.com/gtchaos/coding-fleet/releases/latest/download/coding-fleet.tgz
@@ -56,7 +60,9 @@ To try an unreleased build from a checkout, run `npm ci --ignore-scripts`, `npm 
 | Press **←** at an empty prompt | Browse the team. Press **→** to return or **Enter** to open an agent. |
 | `@backend Test retries` | Send a task directly to an existing worker. Type `@leader` to return. |
 | `@claude` | Open Claude Code or [reconnect to its terminal](docs/guide.md#return-to-a-native-terminal). **Ctrl+X** then **F** returns to Fleet. |
-| `/resume` | Reopen a Conversation or Run. Managed tasks can keep running while Fleet is closed. |
+| `/workspace` | Switch workspaces or find a session by tool. Use Ctrl+X W with a draft. |
+| `/resume` | Reopen a Conversation or Run. Tab changes the search scope. |
+| `/activity` | See pending decisions and recent work across local workspaces. |
 | `/usage` | Check [reported limits and token history](docs/guide.md#usage) for this project or across local projects. |
 | `/notify` | Check where alerts go. [Set up desktop alerts, chat webhooks or Telegram](docs/guide.md#notifications). |
 

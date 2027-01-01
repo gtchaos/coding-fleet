@@ -8,7 +8,7 @@ import { truncateToWidth } from '@earendil-works/pi-tui'
 import { confirmAction, modelPicker, agentPicker, authPicker, diagnostics } from '../agent-controls.ts'
 import type { Tool } from '../../types.ts'
 import { type NotificationView, notificationPicker } from '../notify.ts'
-import { nextLabel } from '../words.ts'
+import type { workspacePicker } from './workspaces.ts'
 import type { chatThreads } from './chats.ts'
 import type { composer } from './composer.ts'
 import type { decisionPrompts } from './decisions.ts'
@@ -22,6 +22,7 @@ import type { DashboardState } from './state.ts'
 import type { Board, Host, Panes, Runtime } from './host.ts'
 
 interface Deps extends Pick<Host, 'draw' | 'refresh' | 'show' | 'chatWidth' | 'rows'> {
+  picker: ReturnType<typeof workspacePicker>
   folder: boolean
   runtime: Runtime
   panes: Panes
@@ -42,6 +43,7 @@ export function commandHandlers(
   {
     runtime,
     folder,
+    picker,
     panes,
     board,
     tools,
@@ -322,7 +324,7 @@ export function commandHandlers(
     doctor() {
       const request = ui.inputSequence
       ui.notice = 'Checking local environment…'
-      void diagnostics(ui.repo).then(
+      void diagnostics(ui.repo, show).then(
         (result) => {
           if (request !== ui.inputSequence) return
           ui.notice = ''
@@ -451,55 +453,9 @@ export function commandHandlers(
       decisions.reopen()
       refresh()
     },
-    resume() {
-      const ticket = ui.inputSequence
-      work.queue(async () => {
-        const [runs, saved] = await Promise.all([runtime.list(), session.client.list()])
-        if (ticket !== ui.inputSequence) return
-        const threads = saved.conversations.filter(
-          (item) => item.route && (item.conversation !== ui.thread?.id || ui.thread.disconnected),
-        )
-        const available = runs.filter((r) => r.state !== 'unavailable' && (!ui.dir || r.run !== ui.data.run))
-        if (!available.length && !threads.length) throw Error('No other conversations or Runs in this workspace')
-        show({
-          id: 'resume',
-          title: threads.length ? 'Open a conversation or Run' : 'Open a run',
-          search: threads.length ? 'Search conversations and Runs' : 'Search runs',
-          hint: '↑↓ choose · Enter open · Esc cancel',
-          items: [
-            ...threads.map((item) => ({
-              value: 'conversation:' + item.conversation,
-              label: clean(item.title),
-              description: ['Conversation', item.state, item.updatedAt].join(' · '),
-            })),
-            ...available.map((r) => ({
-              value: r.run,
-              label: clean(r.title ?? r.objective ?? r.run),
-              description: [
-                threads.length ? 'Run' : '',
-                nextLabel(r.state),
-                r.tasks ? r.done + '/' + r.tasks + ' done' : '',
-                r.run,
-                r.title && r.objective ? clean(r.objective) : '',
-              ]
-                .filter(Boolean)
-                .join(' · '),
-            })),
-          ],
-          pick: (name) =>
-            work.queue(async () => {
-              const thread = threads.find((item) => 'conversation:' + item.conversation === name)
-              if (!thread) return session.openRun(available.find((r) => r.run === name)!.dir)
-              if (tools.allowed.length && !tools.allowed.includes(views.savedRoute(thread.route!).vendor))
-                throw Error('Provider outside authorized vendors')
-              if (thread.conversation === ui.thread?.id) return ui.thread.watch()
-              chats.requireNoDrafts()
-              await session.openConversation(thread)
-            }),
-        })
-        draw()
-      })
-    },
+    resume: picker.resume,
+    workspace: picker.workspace,
+    activity: picker.activity,
     help() {
       board.commands(ui.index)
       ui.chat = ''

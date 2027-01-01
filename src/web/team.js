@@ -141,6 +141,8 @@ function chatHeader(run, current) {
   roster.replaceChildren()
   roster.hidden = true
   roster.onclick = null
+  delete roster.dataset.details
+  roster.setAttribute('aria-label', 'Chat members')
   if (!run) return
   const runs = data.snapshot.runs
   topic.textContent = runs.find((r) => r.id === run.team)?.title ?? run.title
@@ -208,7 +210,7 @@ function mentionMenu(editor, field, draft, inline) {
   refresh()
   return refresh
 }
-function fileTray(parent, draft, id, changed) {
+function fileTray(parent, draft, id, changed, chat) {
   const tray = add(parent, 'div', '', 'file-tray')
   function draw() {
     tray.replaceChildren()
@@ -246,7 +248,7 @@ function fileTray(parent, draft, id, changed) {
     localFiles.set(draft, files)
     if (files.length) draft.hasFiles = true
     else delete draft.hasFiles
-    fleetInbox.saveDraft(id)
+    if (!chat) fleetInbox.saveDraft(id)
     draw()
     changed()
   }
@@ -256,12 +258,14 @@ function fileTray(parent, draft, id, changed) {
     input.hidden = true
     input.type = 'file'
     input.multiple = true
-    if (photo) input.accept = 'image/*'
-    const limits = data.uploads
+    if (photo) input.accept = chat ? 'image/jpeg,image/png,image/webp,image/gif' : 'image/*'
+    const limits = chat?.limits ?? data.uploads
     input.onchange = () => {
       const files = [...(localFiles.get(draft) ?? []), ...input.files]
       input.remove()
-      if (draft.requestId || drafts.get(id) !== draft) return
+      if (draft.requestId || (chat ? !chat.active() : drafts.get(id) !== draft)) return
+      if (chat && files.some((file) => !/^image\/(png|gif|jpeg|webp)$/.test(file.type)))
+        return notify('Choose a JPEG, PNG, GIF or WebP image.')
       if (files.length > limits.count || files.reduce((sum, f) => sum + f.size, 0) > limits.bytes)
         return notify('Up to ' + limits.count + ' attachments, ' + limits.bytes / 1048576 + ' MiB total.')
       if (files.some((f) => !f.size || f.name.length > 255)) return notify('Choose nonempty files with shorter names.')

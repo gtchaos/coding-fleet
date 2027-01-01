@@ -19,6 +19,8 @@ export type Checks = Record<string, string[]>
 export type Tool = keyof typeof import('./agents/adapters.ts').adapters
 export interface Route {
   restricted?: true
+  // Native policy pinned to the Device conversation across resumes.
+  deviceMode?: 'ask' | 'read' | 'edit' | 'plan' | 'auto'
   tool: Tool | 'native'
   provider: string
   vendor: string
@@ -210,6 +212,7 @@ export interface Task {
   attempts: Attempt[]
   // Its checkout, once claimed.
   worktree?: string
+  worktreeIdentity?: string
   branch?: string
   base?: string
   /** The commit it finished with, the paths that commit changed and the protected ones among them. */
@@ -326,6 +329,7 @@ export interface Message {
 }
 /** Work done in a checkout of its own, which is removed afterwards unless the code in it was changed. */
 export interface Isolated {
+  worktreeIdentity?: string
   worktree?: string
   cleaned?: boolean
 }

@@ -1,11 +1,13 @@
+import { workingTree } from '../workspaces/files.ts'
 import { reviewMember } from './project.ts'
 import { isDeepStrictEqual } from 'node:util'
 import { commit, git, gitResult, need } from '../../governance/git.ts'
 import { checks, github } from '../../integrations/github.ts'
-import { devicePermissions } from '../../devices/scope.ts'
-import { findRunById, selectRuns, read, locked } from '../../store/store.ts'
-import { runId } from '../../store/db/runs/run-store.ts'
-import { binding } from '../../store/db/runs/binding.ts'
+import { requireCurrentGrant } from '../../devices/registry.ts'
+import { deviceGrant } from '../../devices/scope.ts'
+import { read, locked } from '../../store/store.ts'
+import { deviceRunDirectory } from '../../store/db/runs/run-store.ts'
+import { binding, writeGuard } from '../../store/db/runs/binding.ts'
 import { requireProject, workspace } from '../../store/workspace.ts'
 import type { Fields } from '../../types.ts'
 import { reviewAction } from './follow-pr.ts'
@@ -31,6 +33,7 @@ export function repository(root: string, head: string, base: string | undefined,
     return { body }
   }
   need(input.kind === 'summary', 'Invalid operation')
+  const tree = base ? undefined : workingTree(root)
   const paths = files(root, head)
   const diff = git(
     root,
@@ -38,10 +41,13 @@ export function repository(root: string, head: string, base: string | undefined,
     '--no-ext-diff',
     '--no-textconv',
     '--no-color',
+    '--submodule=short',
+    '--ignore-submodules=dirty',
     ...(base ? [base, head] : [workingBase ?? head]),
     '--',
+    ...(tree?.exclude ?? []),
   )
-  return {
+  const summary = {
     head,
     files: paths.slice(0, 5000).map((row) => row.path),
     total: paths.length,
@@ -49,6 +55,17 @@ export function repository(root: string, head: string, base: string | undefined,
     truncated: diff.length > maxText,
     log: git(root, 'log', '-12', '--format=%h %s', head, '--').slice(0, 5000),
   }
+  if (!tree) return summary
+  const listing = gitResult(root, ['ls-files', '--others', '--exclude-standard', '-z', '--', ...tree.exclude])
+  need(listing.status === 0, 'Untracked file count unavailable')
+  tree.verify()
+  // Only the scoped project task view lists names. Workspace review gets a count.
+  if (workingBase) {
+    const untracked = new TextDecoder('utf8', { fatal: true }).decode(listing.stdout).split('\0').filter(Boolean)
+    return { ...summary, untracked: untracked.slice(0, 500), truncated: summary.truncated || untracked.length > 500 }
+  }
+  const untrackedCount = listing.stdout.reduce((count, byte) => (byte === 0 ? count + 1 : count), 0)
+  return { ...summary, untrackedCount }
 }
 
 // This operation runs in an isolated job host. No browser path, revision, Git
@@ -56,38 +73,30 @@ export function repository(root: string, head: string, base: string | undefined,
 export function remoteCode({ origin, device, revision, ws, input, action }: Fields) {
   const authorize = () => {
     need(!process.env.FLEET_ROLE && isDeepStrictEqual(workspace(ws.root), ws), 'Workspace changed')
-    const grants = devicePermissions(ws, origin, device, revision)
+    const grant = deviceGrant(ws, origin, device, revision)
+    need(grant, 'Access revoked')
+    const grants = grant.allow
     if (!ws.repository || input.member !== undefined) need(grants.includes('projects'), 'Project access required')
     need(grants.includes('code') && (action === 'repository' || grants.includes('publish')), 'Access revoked')
+    return grant
   }
-  authorize()
+  const deviceAccess = authorize()
   if (ws.repository) {
     requireProject(ws)
     need(input.member === undefined, 'Unexpected project member')
   } else need(action === 'repository' && input.runId, 'Select a project task')
   if (action === 'repository' && !input.runId) {
     const result = repository(ws.root, commit(ws.root, 'HEAD'), undefined, input)
-    if (input.kind === 'file') return result
-    // A clean tracked patch can still have new files. Workspace review
-    // exposes the count only. File reads stay pinned to regular Git blobs.
-    const listing = gitResult(ws.root, ['ls-files', '--others', '--exclude-standard', '-z'])
-    need(listing.status === 0, 'Untracked file count unavailable')
-    const untrackedCount = listing.stdout.reduce((count, byte) => (byte === 0 ? count + 1 : count), 0)
-    return {
-      ...result,
-      workspaceBranch: git(ws.root, 'branch', '--show-current').trim() || 'Detached HEAD',
-      untrackedCount,
-    }
+    const workspaceBranch = git(ws.root, 'branch', '--show-current').trim() || 'Detached HEAD'
+    authorize()
+    return input.kind === 'file' ? result : { ...result, workspaceBranch }
   }
-  const runs = selectRuns(ws, undefined, true)
-  const dir = findRunById(runs, input.runId)
-  need(dir, 'Unknown Run')
+  const dir = deviceRunDirectory(ws, input.runId)
   function admission() {
     authorize()
-    const visible = selectRuns(ws, undefined, true)
-    need(visible.list.some((name) => visible.runDir(name) === dir) && runId(dir!) === input.runId, 'Unknown Run')
+    need(deviceRunDirectory(ws, input.runId) === dir, 'Unknown Run')
   }
-  return binding.run({ dir, id: input.runId }, () => {
+  const response = binding.run({ dir, id: input.runId }, () => {
     const s = read(dir)
     if (!ws.repository) {
       need(s.project && s.project.parent === ws.root && !s.base && !s.ref, 'Unknown project')
@@ -96,8 +105,11 @@ export function remoteCode({ origin, device, revision, ws, input, action }: Fiel
       if (input.member === undefined && input.kind === 'summary') return { members: names }
       const { root, base } = reviewMember(s, input.member)
       const head = commit(root, 'HEAD')
-      if (input.kind === 'file') return repository(root, head, undefined, input)
-      const untracked = git(root, 'ls-files', '--others', '--exclude-standard', '-z').split('\0').filter(Boolean)
+      if (input.kind === 'file') {
+        const file = repository(root, head, undefined, input)
+        reviewMember(s, input.member)
+        return file
+      }
       let target, pr
       try {
         const client = github(root, 'refs/heads/' + branch)
@@ -118,7 +130,7 @@ export function remoteCode({ origin, device, revision, ws, input, action }: Fiel
       // GitHub already compares the published head. Show only the local
       // edits on top when the PR is current.
       const changes = repository(root, head, undefined, input, pr ? head : base)
-      admission()
+      reviewMember(s, input.member)
       return {
         ...changes,
         members: names,
@@ -126,11 +138,9 @@ export function remoteCode({ origin, device, revision, ws, input, action }: Fiel
         base,
         target,
         pr,
-        untracked: untracked.slice(0, 500),
-        truncated: changes.truncated || untracked.length > 500,
       }
     }
-    need(s.ref && workspace(s.root).home === ws.home, 'Unknown project')
+    need(s.ref && s.root === ws.root, 'Unknown project')
     const head = commit(s.root, s.ref)
     if (action === 'repository' && input.kind === 'file') return repository(s.root, head, s.base, input)
     const audit = s.audits.at(-1)
@@ -190,24 +200,30 @@ export function remoteCode({ origin, device, revision, ws, input, action }: Fiel
       return { status: 'merged' }
     }
     need(action === 'publish', 'Unknown action')
-    const result = delivery(dir, 'allow', { base: target.base }, undefined, (grant, current) => {
-      admission()
-      need(
-        !current.follow &&
-          current.autoPublish !== 'merge' &&
-          current.gated === target.audit &&
-          (current.pr?.number ?? null) === target.number,
-        'Target changed',
-      )
-      need(
-        grant.audit === target.audit &&
-          grant.repo === target.repo &&
-          grant.branch === target.branch &&
-          grant.head === target.head &&
-          grant.base === target.base,
-        'Publication changed',
-      )
-    })
+    const result = writeGuard.run(
+      () => requireCurrentGrant(deviceAccess),
+      () =>
+        delivery(dir, 'allow', { base: target.base }, undefined, (grant, current) => {
+          admission()
+          need(
+            !current.follow &&
+              current.autoPublish !== 'merge' &&
+              current.gated === target.audit &&
+              (current.pr?.number ?? null) === target.number,
+            'Target changed',
+          )
+          need(
+            grant.audit === target.audit &&
+              grant.repo === target.repo &&
+              grant.branch === target.branch &&
+              grant.head === target.head &&
+              grant.base === target.base,
+            'Publication changed',
+          )
+        }),
+    )
     return { status: 'allowed' in result && result.allowed ? 'allowed' : 'unknown' }
   })
+  if (action === 'repository') admission()
+  return response
 }

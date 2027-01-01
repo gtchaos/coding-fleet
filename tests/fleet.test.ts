@@ -1,3 +1,4 @@
+import { runId } from '../src/store/db/runs/run-store.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -443,6 +444,65 @@ test('advisory paths, hidden index and custom policy are distinct', (t) => {
   assert.equal(verify(r.cwd, r.base, 'HEAD').code, 0)
 })
 
+test('generated integration branches use the Run ID and keep accepted changes separate', (t) => {
+  const r = repo(t)
+  r.init({ branch: undefined })
+  const owner = runId(r.runDir())
+  const ref = 'refs/heads/fleet/' + owner + '/integration'
+  assert.equal(r.history().ref, ref)
+  assert.equal(r.git(r.cwd, 'rev-parse', ref), r.base)
+  const { worktree, brief } = r.call('claim', 'api')
+  r.call('bind', 'api', '--brief', brief.id, '--session', 'host-api')
+  fs.writeFileSync(path.join(worktree, 'api'), 'change')
+  const head = r.commit(worktree)
+  r.git(r.cwd, 'symbolic-ref', ref, 'refs/heads/integration')
+  assert.match(r.fail('finish', 'api', '--session', 'host-api').message, /direct integration branch/)
+  assert.equal(r.git(r.cwd, 'rev-parse', 'HEAD'), r.base)
+  r.git(r.cwd, 'symbolic-ref', '--delete', ref)
+  r.git(r.cwd, 'update-ref', ref, r.base, '')
+  r.call('finish', 'api', '--session', 'host-api')
+  assert.equal(r.git(r.cwd, 'rev-parse', ref), head)
+  assert.equal(r.git(r.cwd, 'rev-parse', 'HEAD'), r.base)
+  r.init({ name: 'second', branch: undefined })
+  assert.notEqual(r.history('second').ref, ref)
+  assert.equal(r.git(r.cwd, 'rev-parse', r.history('second').ref), r.base)
+})
+
+test('only one concurrent plan can own an explicit integration branch', async (t) => {
+  const r = repo(t)
+  assert.throws(() => r.init({ branch: 'fleet' }), /Reserved Fleet branch/)
+  const names = ['first', 'second']
+  const codes = await Promise.all(
+    names.map(async (name) => {
+      const plan = r.file(
+        {
+          name,
+          base: r.base,
+          branch: 'integration',
+          tasks: [task()],
+          reviewer: native,
+          checks: { unit: ['true'] },
+        },
+        name + '.json',
+      )
+      const child = spawn(process.execPath, [cli, 'init', plan], { cwd: r.cwd, env: r.env })
+      let error = ''
+      child.stderr.on('data', (data) => {
+        error += data
+      })
+      const [code] = await once(child, 'close')
+      if (code) assert.match(error, /belongs to another Run/)
+      return code
+    }),
+  )
+  assert.deepEqual([...codes].sort(), [0, 2])
+  assert.equal(r.history(names[codes.indexOf(0)]).ref, 'refs/heads/integration')
+  assert.equal(r.call('list').length, 1)
+  assert.throws(() => r.init({ name: 'another' }), /belongs to another Run/)
+  r.git(r.cwd, 'symbolic-ref', 'refs/heads/redirect', 'refs/heads/integration')
+  assert.throws(() => r.init({ name: 'another', branch: 'redirect' }), /direct integration branch/)
+})
+
 test('init creates a missing integration branch at the base and records the startup policy', (t) => {
   const r = repo(t)
   const base = r.git(r.cwd, 'rev-parse', 'HEAD')
@@ -664,7 +724,10 @@ test('design findings block assignment, revision binds a new brief and code revi
   assert.equal(rejected.state, 'fail')
   assert.equal(rejected.checks.length, 0)
   assert.match(r.fail('claim', 'api').message, /audit --design/)
+  const legacy = path.join(fs.realpathSync(r.cwd) + '-fleet', 'demo')
+  r.replaceState({ workspace: legacy })
   r.init({ ...plan, design: 'Use a reversible change and check rollback' })
+  assert.equal(r.history().workspace, legacy)
   const fresh = r.review(r.base)
   assert.notEqual(JSON.parse(fs.readFileSync(fresh, 'utf8')).brief, rejected.review.brief)
   assert.equal(r.call('audit', '--design', '--review', fresh).state, 'pass')

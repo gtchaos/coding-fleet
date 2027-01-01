@@ -32,7 +32,7 @@ const specs = {
   project: { description: 'Choose repositories for a task or show its worktrees', argumentHint: '[web,api | -]' },
   diff: { description: 'View changes in a worker or project worktree', argumentHint: '[repository]' },
   decide: { description: 'Answer a decision you set aside' },
-  resume: { description: 'Open a conversation or Run in this workspace' },
+  resume: { description: 'Open a conversation or Run' },
   notify: {
     description: 'Show or choose how Fleet notifies you',
     argumentHint: '[test NAME | enable NAME | disable NAME | events LIST | off]',
@@ -53,6 +53,8 @@ const specs = {
     unrecalled: true,
   },
   usage: { description: 'Agent limits, project and global token history' },
+  workspace: { description: 'Switch workspaces or browse sessions by tool' },
+  activity: { description: 'Find pending decisions and recent work' },
   doctor: { description: 'Check local tools, sign-in and workspace access' },
   ps: { description: 'View or stop a background terminal or local command' },
   quit: { description: 'Leave the dashboard', aliases: ['exit', 'q'] },

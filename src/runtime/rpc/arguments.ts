@@ -58,7 +58,7 @@ export type Inspection =
       raw?: boolean
     }
   | { op: 'observe'; selected?: string; toolPath?: string; checkHead?: boolean; approval?: Device; passive?: true }
-  | { op: 'chatHistory'; selected: string; mode: 'before' | 'message'; cursor: string }
+  | { op: 'chatHistory'; selected: string; mode: 'before' | 'message'; cursor: string; approval?: Device }
 
 export type RunArgs = {
   watch: { dir: string }
@@ -74,9 +74,11 @@ export type WorkspaceArgs = {
   access: { committed: boolean }
   list: { dir?: string }
   catalog: { dir?: string }
+  navigation: { dir?: string; target?: import('../workspaces/navigation.ts').Destination; run?: string }
   usage: { dir?: string; scope?: UsageScope }
   storage: { action: string; target?: string; confirm?: boolean }
   create: Policy & {
+    expectedOrigin?: string
     dir?: string
     permissions: Run['permissions']
     timeout?: number
