@@ -1,4 +1,3 @@
-import type { Place, Thread } from '../../runtime/workspaces/navigation.ts'
 import { isDeepStrictEqual } from 'node:util'
 import { views } from '../runtime.ts'
 import type { Route } from '../../types.ts'
@@ -8,6 +7,10 @@ import { nextLabel } from '../words.ts'
 import type { Host, Runtime } from './host.ts'
 import type { DashboardState } from './state.ts'
 import type { pendingWork } from './work.ts'
+
+type Navigation = Awaited<ReturnType<Runtime['navigation']>>
+export type Place = Navigation['places'][number]
+type Thread = Navigation['threads'][number]
 
 export interface Selection {
   place: Place
