@@ -1,3 +1,4 @@
+import { boundId } from '../../../../store/db/runs/binding.ts'
 import { loadRun } from '../../../../store/db/runs/run-store.ts'
 import type { Fields, Run, Attempt } from '../../../../types.ts'
 import { need, text } from '../../../../governance/git.ts'
@@ -86,7 +87,7 @@ export async function screen(dir: string, known?: string, gitPath?: string) {
 }
 
 export async function inspect(
-  { workspace, args: a, name, run, role, turn }: RuntimeRequest<'inspect'>,
+  { workspace, args: a, name, run, runId, role, turn }: RuntimeRequest<'inspect'>,
   signal: AbortSignal,
   emit: (line: string) => void | Promise<void>,
 ) {
@@ -125,6 +126,7 @@ export async function inspect(
     return listRuns(ws)
   }
   const dir = await locate(ws, { ...a, run })
+  if (role && runId) need(boundId(dir) === runId, 'Wrong Run')
   if (a.op === 'locate') return dir
   if (role) {
     need(text(turn) && text(run), 'Missing active turn')

@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import fs from 'node:fs'
-import { basename, dirname } from 'node:path'
+import { runId } from '../src/store/db/runs/run-store.ts'
+import { dirname } from 'node:path'
 import { pullRequest, repo, testFolder, native, task, until } from './helpers.ts'
 import { init } from '../src/store/plan.ts'
 import { bind, claim, finish } from '../src/runtime/orchestration/workers.ts'
@@ -923,7 +924,7 @@ test('a local gate and its result commit together; a later Run cannot take the w
     db.exec(`CREATE TRIGGER full BEFORE INSERT ON conversation_results BEGIN SELECT RAISE(ABORT,'no space'); END`),
   )
   assert.throws(() => gate(dir), /no space/)
-  const leaderEnv = { FLEET_ROLE: 'leader', FLEET_TURN: 'explaining', FLEET_RUN: basename(dir) }
+  const leaderEnv = { FLEET_ROLE: 'leader', FLEET_TURN: 'explaining', FLEET_RUN: runId(dir) }
   Object.assign(r.env, leaderEnv)
   try {
     assert.match(r.fail('gate', '--audit-id', 'old', '--rationale', rationale).message, /current passing/)
@@ -1118,7 +1119,7 @@ test('a linked leader queues one attributed owner question; answering it targets
   const question = ask().id
   assert.equal(ask().id, question)
   const original = r.env
-  Object.assign(original, { FLEET_ROLE: 'leader', FLEET_TURN: 'warm', FLEET_RUN: basename(dir) })
+  Object.assign(original, { FLEET_ROLE: 'leader', FLEET_TURN: 'warm', FLEET_RUN: runId(dir) })
   try {
     assert.equal(r.call('ask', 'Which API?', '--owner', '--key', 'ask').id, question)
     original.FLEET_ROLE = ':chat'

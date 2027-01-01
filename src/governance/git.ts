@@ -23,6 +23,13 @@ const gitArgs = (repo: string, args: string[]) => [
   'core.whitespace=blank-at-eol,blank-at-eof,space-before-tab',
   ...args,
 ]
+export function discoveryEnvironment() {
+  // An agent or Git hook may have inherited another checkout's environment.
+  const env: NodeJS.ProcessEnv = { ...process.env, LC_ALL: 'C' }
+  for (const key of Object.keys(env)) if (key.startsWith('GIT_')) delete env[key]
+  return env
+}
+
 export function gitResult(repo: string, args: string[], env: NodeJS.ProcessEnv = process.env) {
   const p = spawnSync('git', gitArgs(repo, args), { env, maxBuffer: 32 * 1024 * 1024 })
   if (p.error) throw p.error

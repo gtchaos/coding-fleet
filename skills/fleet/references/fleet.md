@@ -1,6 +1,6 @@
 # Fleet host workflow
 
-Use the installed Fleet CLI. After init pass `--repo PATH --run NAME` on Run operations. Use `--json` and consult `fleet COMMAND [ACTION] --help` for flags. Keep credentials, secrets and raw logs private.
+Use the installed Fleet CLI. From a host shell, pass `--repo PATH --run NAME` after init. Managed agents run the supplied CLI prefix in their assigned checkout. Leave `FLEET_RUN` unchanged. It carries the global Run ID while the plan uses the supplied short name. Use `--json` and consult `fleet COMMAND [ACTION] --help` for flags. Keep credentials, secrets and raw logs private.
 
 ## Managed leader
 

@@ -3,7 +3,17 @@ import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { git, gitResult, need } from '../governance/git.ts'
+import { directory } from './db/runs/home.ts'
+import { git, gitResult, need, discoveryEnvironment } from '../governance/git.ts'
+
+export function checkoutIdentity(root: string) {
+  const result = gitResult(root, ['rev-parse', '--absolute-git-dir'], discoveryEnvironment())
+  need(result.status === 0, 'Cannot verify assignment checkout')
+  const gitDir = fs.realpathSync(new TextDecoder('utf8', { fatal: true }).decode(result.stdout).replace(/\n$/, ''))
+  return createHash('sha256')
+    .update(JSON.stringify([directory(root), gitDir, directory(gitDir)]))
+    .digest('hex')
+}
 
 export function runCheckoutParent(root: string, run: string) {
   need(/^run_[a-f0-9]{24}$/.test(run), 'Invalid Run ID')
@@ -22,7 +32,7 @@ export function workspace(repo: string) {
   need(fs.statSync(cwd).isDirectory(), 'Select a directory')
   let top
   try {
-    top = gitResult(cwd, ['rev-parse', '--show-toplevel', '--git-common-dir'], { ...process.env, LC_ALL: 'C' })
+    top = gitResult(cwd, ['rev-parse', '--show-toplevel', '--git-common-dir'], discoveryEnvironment())
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
   }
@@ -35,10 +45,12 @@ export function workspace(repo: string) {
   }
   // Git separates the paths with LF. Query them separately only when a path itself contains LF.
   const paths = new TextDecoder('utf8', { fatal: true }).decode(top.stdout).replace(/\n$/, '').split('\n')
-  const [worktree, shared] =
-    paths.length === 2
-      ? paths
-      : ['--show-toplevel', '--git-common-dir'].map((flag) => git(cwd, 'rev-parse', flag).replace(/\n$/, ''))
+  const pathFor = (flag: string) => {
+    const result = gitResult(cwd, ['rev-parse', flag], discoveryEnvironment())
+    need(result.status === 0, 'Cannot verify Git checkout')
+    return new TextDecoder('utf8', { fatal: true }).decode(result.stdout).replace(/\n$/, '')
+  }
+  const [worktree, shared] = paths.length === 2 ? paths : ['--show-toplevel', '--git-common-dir'].map(pathFor)
   const root = fs.realpathSync(worktree)
   const common = fs.realpathSync(path.resolve(cwd, shared))
   return { root, home: path.join(common, 'fleet-node'), repository: true }
@@ -46,7 +58,7 @@ export function workspace(repo: string) {
 
 export function workspaceHead({ root, repository }: ReturnType<typeof workspace>) {
   if (!repository) return ''
-  const result = gitResult(root, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'])
+  const result = gitResult(root, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], discoveryEnvironment())
   if (result.status === 1) return ''
   need(result.status === 0, result.stderr.toString().trim() || 'Cannot read Git HEAD')
   return result.stdout.toString().trim()

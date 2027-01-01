@@ -1,3 +1,4 @@
+import { managedRunId } from '../runtime/orchestration/caller.ts'
 import {
   background,
   callRuntime,
@@ -49,6 +50,7 @@ export async function mailboxCommand(method: MailboxMethod, name: string | undef
   const caller = {
     workspace: workspace(a.repo ?? '.'),
     run: a.run,
+    runId: managedRunId(),
     role: process.env.FLEET_ROLE,
     turn: process.env.FLEET_TURN,
   }

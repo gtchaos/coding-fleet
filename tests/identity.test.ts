@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { repo, task, sid } from './helpers.ts'
+import { repo, task, sid, cli } from './helpers.ts'
 
 test('a zero exit without a matching resume event cannot deliver work', (t) => {
   const r = repo(t)
@@ -45,6 +45,8 @@ test('a Claude review as the real CLI sends it: fenced JSON, the model from init
       [
         review,
         "if(!process.argv.includes('--strict-mcp-config')) process.exit(9)",
+        'if(!/^run_[0-9a-f]{24}$/.test(process.env.FLEET_RUN))process.exit(10)',
+        "require('child_process').execFileSync(process.execPath,[" + JSON.stringify(cli) + ",'status','--json'])",
         "console.log(JSON.stringify({type:'system',subtype:'init',session_id:'" + sid + "',model:'claude-test-1'}))",
         "console.log(JSON.stringify({type:'result',subtype:'success',is_error:false,session_id:'" +
           sid +

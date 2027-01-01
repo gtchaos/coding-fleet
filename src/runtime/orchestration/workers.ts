@@ -3,7 +3,7 @@ import { remoteTargets } from './remote.ts'
 import type { ProcessResult } from '../rpc/completion.ts'
 import { callHost } from '../jobs/actions.ts'
 import { byPriority } from '../../store/db/messages/message-priority-order.ts'
-import { requirePlan } from '../../store/workspace.ts'
+import { checkoutIdentity, requirePlan } from '../../store/workspace.ts'
 import type {
   Background,
   Fields,
@@ -109,7 +109,7 @@ function checkout(s: Run, t: Task, run: string, base: string, suffix = '') {
       gitResult(s.root, ['branch', '-D', branch])
     throw Error('Cannot create the worktree: ' + made.stderr.toString().trim().slice(-300))
   }
-  return Object.assign(t, { base, branch, worktree })
+  return Object.assign(t, { base, branch, worktree, worktreeIdentity: checkoutIdentity(worktree) })
 }
 export function available(s: Run): asserts s is PlannedRun {
   requirePlan(s)
@@ -280,9 +280,9 @@ function requestStop(attempt: Attempt) {
 }
 
 export function control(dir: string, name: string, a: Fields, command: string) {
-  return edit(dir, (s) => {
+  return edit(dir, (s, _, run) => {
     const who = actor(s)
-    need(who === 'user' || (who === 'leader' && a.run === s.name), 'Wrong controller')
+    need(who === 'user' || (who === 'leader' && a.run === run), 'Wrong controller')
     if (a.remote) {
       const owner = name === 'leader' ? s.leader : s.tasks.find((t) => t.id === name)
       need(
@@ -388,7 +388,13 @@ export function authorizeAttempt(s: Run, t: Task, a: Fields) {
 }
 
 export async function launch(dir: string, name: string, a: Fields, command: string) {
-  const { attempt, t, prompt, runName, writer } = claiming(dir, (s, claim, run) => {
+  const {
+    attempt,
+    t,
+    prompt,
+    run: runId,
+    writer,
+  } = claiming(dir, (s, claim, run) => {
     available(s)
     const t = ready(s, name)
     if (a.dispatch)
@@ -436,6 +442,10 @@ export async function launch(dir: string, name: string, a: Fields, command: stri
         (t.transfer && tree !== git(s.root, 'rev-parse', t.base + '^{tree}').trim()),
       'Verification requires a recorded attempt',
     )
+    const assignment = claimed(t)
+    const identity = checkoutIdentity(assignment.worktree)
+    need(!assignment.worktreeIdentity || assignment.worktreeIdentity === identity, 'Worker checkout changed')
+    assignment.worktreeIdentity = identity
     const attempt: Launched = {
       ...invocation(t.agent, retryStart ? undefined : last, false, s.permissions !== 'ask'),
       agent: t.agent,
@@ -481,7 +491,7 @@ export async function launch(dir: string, name: string, a: Fields, command: stri
     t.attempts.push(attempt)
     t.state = 'running'
     const writer = claim(name, t.agent, attempt.session, { fresh: !attempt.resuming })
-    return { attempt, t: claimed(t), prompt, runName: s.name, writer }
+    return { attempt, t: claimed(t), prompt, run, writer }
   })
   let result
   try {
@@ -496,7 +506,7 @@ export async function launch(dir: string, name: string, a: Fields, command: stri
           Object.assign(selected(task(s, name), { attempt: attempt.id }), { pid, guard })
         })
       },
-      { ...process.env, FLEET_ROLE: name, FLEET_TURN: attempt.id, FLEET_RUN: runName },
+      { ...process.env, FLEET_ROLE: name, FLEET_TURN: attempt.id, FLEET_RUN: runId },
       attempt.acp,
       (request, signal, pause) => permission(dir, name, attempt.id, request, signal, pause),
     )
