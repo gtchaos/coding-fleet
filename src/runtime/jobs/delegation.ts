@@ -1,4 +1,3 @@
-import path from 'node:path'
 import { hostRoute } from '../../agents/agents.ts'
 import { requireWorkers } from '../../agents/live.ts'
 import { need } from '../../governance/git.ts'
@@ -8,12 +7,11 @@ import { checkSource } from '../../devices/source.ts'
 import { scope } from '../../devices/scope.ts'
 import { settings } from '../../store/settings.ts'
 import { workspace } from '../../store/workspace.ts'
-import { id } from '../../store/store.ts'
 import { localOwner } from '../conversations/actions.ts'
 import { canSend } from '../conversations/access.ts'
 import { conversationBinding, savedRoute } from '../conversations/conversation.ts'
 import { checkWorkspace } from '../automations/automation.ts'
-import { ensureWake } from './wake.ts'
+import { ensureLinkedWake } from './wake.ts'
 
 export async function delegateProposal(root: string, conversation: string, reply: string, env: NodeJS.ProcessEnv) {
   const ws = workspace(root)
@@ -61,7 +59,7 @@ export async function delegateProposal(root: string, conversation: string, reply
     )
     run = receipt.run
   }
-  const { name } = store.follow(conversation, run, request, remote)
-  ensureWake(path.join(ws.home, id(name)), run, env)
+  store.follow(conversation, run, request, remote)
+  ensureLinkedWake(ws.home, run, env)
   return run
 }

@@ -1,3 +1,4 @@
+import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { gateway } from '../src/server/server.ts'
 import { remoteDirectory, scope } from '../src/devices/scope.ts'
@@ -69,7 +70,7 @@ test('remote invitations expire and credentials stay scoped to one workspace and
 test('remote CLI pairs once, observes without presence, fences writes and cuts live streams on revoke', async (t) => {
   const r = repo(t)
   r.init({ tasks: [task(), task('docs')] })
-  const dir = r.cwd + '/.git/fleet-node/demo'
+  const dir = r.runDir()
   openGate(dir, 'api', 'Which format?', { option: ['JSON', 'CSV'] })
   openGate(dir, 'docs', 'sensitive approval', { approval: true })
   const { edit } = await import('../src/store/store.ts')
@@ -206,7 +207,7 @@ test('remote writes enforce scoped grants, replay chat receipts and fence stale 
   const r = repo(t)
   r.init({ tasks: [task(), task('ready'), task('decision'), task('approval')] })
   const ws = workspace(r.cwd)
-  const dir = ws.home + '/demo'
+  const dir = r.runDir()
   const log = r.tmp + '/attempt.log'
   fs.writeFileSync(log, '')
   const setup = r.history()
@@ -339,7 +340,7 @@ test('leader chat replays across state changes and cannot unpause a stopped lead
   const r = repo(t)
   r.init()
   const ws = workspace(r.cwd)
-  const dir = ws.home + '/demo'
+  const dir = r.runDir()
   const leader = { id: 'leader', goal: 'goal', agent: r.history().tasks[0].agent, state: 'idle', attempts: [] }
   r.replaceState({ leader })
   const origin = 'https://host'
@@ -646,6 +647,7 @@ console.log(JSON.stringify({type:'turn.completed'}))`,
   } finally {
     release()
   }
+  assert.equal(path.basename(dir), first.runId)
   assert.equal(identity(dir), first.runId)
   assert.equal(read(dir).permissions, 'ask')
   assert.equal(read(dir).mail.filter((m) => m.body === input.message).length, 1)

@@ -55,7 +55,7 @@ import { workspace, workspaceHead, requireProject, checkoutIdentity } from '../.
 import { conversations, type WorkOrigin, type FollowUp } from '../../store/db/conversations.ts'
 import { binding } from '../../store/db/runs/binding.ts'
 import { generateId } from '../../store/db/generated-id.ts'
-import { runId } from '../../store/db/runs/run-store.ts'
+import { runDirectory, runId } from '../../store/db/runs/run-store.ts'
 import { progress } from '../../store/view.ts'
 import { turnLimit, idleTurns, asked, mayTurn, outagePause, quiet, repairsLeft } from '../../store/rules.ts'
 import { adapters } from '../../agents/adapters.ts'
@@ -261,10 +261,10 @@ export async function start(
   ])
   fs.mkdirSync(home, { recursive: true, mode: 0o700 })
   function lookup() {
-    const name = lookupLaunch(home, a.key)
-    if (!name) return
-    const dir = path.join(home, id(name))
-    const prior = optionalRun(dir)?.startRequest
+    const receipt = lookupLaunch(home, a.key)
+    if (!receipt) return
+    const { dir } = receipt
+    const prior = binding.run(receipt, () => optionalRun(dir)?.startRequest)
     need(prior && prior.key === a.key, 'Launch receipt unavailable. Inspect the original run before retrying')
     need(prior.request === request, 'Start key already used for a different request')
     return { dir, duplicate: true }
@@ -326,9 +326,9 @@ export async function createRun(
   const ws = location(repo, name)
   need(!expectedHome || ws.home === expectedHome, 'Workspace changed. Reopen Fleet before sending.')
   if (a.publish) requireProject(ws)
-  const { root, dir, home } = ws
-  need(!dir || path.dirname(dir) === home, 'Run already exists in folder history. Choose a new name.')
-  need(dir, 'Missing fleet directory')
+  const { root, home } = ws
+  need(!ws.dir || path.dirname(ws.dir) === home, 'Run already exists in folder history. Choose a new name.')
+  need(!ws.dir, 'Run already exists. Choose a new name.')
   const vendors = vendorList(a.vendors)
   need(!vendors.length || vendors.includes(agent.vendor), 'Leader outside authorized vendors')
   const leader: Leader = { id: 'leader', agent, goal, attempts: [], state: 'queued', timeout: a.timeout }
@@ -370,6 +370,7 @@ export async function createRun(
     !!a.multiline,
   )
   const run = generateId('run')
+  const dir = path.join(home, run)
   fs.mkdirSync(home, { recursive: true, mode: 0o700 })
   const launch = { run, first, attachments: images }
   if (a.members === undefined) save(dir, state, launch)
@@ -538,8 +539,8 @@ export function followWork(
   need(transferId === null || text(transferId), 'Missing leader target')
   validateKey(request)
   const ws = workspace(repo)
-  const { name, target } = conversations(ws, owner).follow(conversation, run, request, remote)
-  const dir = path.join(ws.home, id(name))
+  const { target } = conversations(ws, owner).follow(conversation, run, request, remote)
+  const dir = runDirectory(ws.home, run)
   const key =
     'follow:' +
     createHash('sha256')

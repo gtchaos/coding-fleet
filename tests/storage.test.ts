@@ -17,7 +17,7 @@ import { post } from '../src/runtime/orchestration/protocol.ts'
 test('storage snapshots preserve messages, protect active Runs and restore with a rollback point', async (t) => {
   const r = repo(t)
   r.init()
-  const dir = r.cwd + '/.git/fleet-node/demo'
+  const dir = r.runDir()
   r.call('send', 'api', '--message', 'First instruction')
   const attempts = [
     { id: 'one', answer: 'first' },
@@ -71,7 +71,7 @@ test('storage snapshots preserve messages, protect active Runs and restore with 
 test('foreign SQLite imports are scoped read-only transcripts without decisions, settings or runnable state', (t) => {
   const from = repo(t)
   from.init()
-  edit(from.cwd + '/.git/fleet-node/demo', (s) => {
+  edit(from.runDir(), (s) => {
     post(s, 'user', 'api', 'Question')
     post(s, 'api', 'user', 'Answer')
     post(s, 'api', 'other', 'Secret internal note')
@@ -200,7 +200,7 @@ test('a backup from active work is readable but cannot restore a live owner or a
   r.init()
   r.call('storage', 'archive', 'demo')
   r.init({ name: 'busy', branch: undefined })
-  edit(r.cwd + '/.git/fleet-node/busy', (s) => {
+  edit(r.runDir('busy'), (s) => {
     s.tasks[0].state = 'running'
   })
   const busy = r.call('storage', 'backup')
@@ -213,7 +213,7 @@ test('a backup from active work is readable but cannot restore a live owner or a
 test('a snapshot cannot restore an attached native session after its owner has released it', async (t) => {
   const r = repo(t)
   r.init()
-  const dir = r.cwd + '/.git/fleet-node/demo'
+  const dir = r.runDir()
   edit(dir, (s) => {
     s.tasks[0].attachment = {
       version: 1,

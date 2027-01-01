@@ -70,7 +70,7 @@ test('a live session that opens as another one takes no turn, and the leader wai
     })`,
   )
   r.call('run', 'start goal', '--agent', 'codex', '-f', 'demo')
-  const dir = path.join(r.cwd, '.git/fleet-node/demo')
+  const dir = r.runDir()
   chatSendLeader(dir, 'build it')
   const child = spawn(process.execPath, [host, dir], { env: r.env, stdio: 'ignore' })
   t.after(() => child.kill('SIGKILL'))
@@ -115,7 +115,7 @@ test('a Claude turn that answers under another session ID is not accepted', { ti
     })`,
   )
   r.call('run', 'start goal', '--agent', 'claude', '-f', 'demo')
-  const dir = path.join(r.cwd, '.git/fleet-node/demo'),
+  const dir = r.runDir(),
     asked = readManaged(dir).leader.attempts[0].session
   chatSendLeader(dir, 'build it')
   const child = spawn(process.execPath, [host, dir], { env: r.env, stdio: 'ignore' })
@@ -157,7 +157,7 @@ test('a live ACP session that loads as another one takes no turn either', { time
     })`,
   )
   r.call('run', 'start goal', '--agent', 'agy', '--transport', 'acp', '--model', 'Gemini High', '-f', 'demo')
-  const dir = path.join(r.cwd, '.git/fleet-node/demo')
+  const dir = r.runDir()
   assert.equal(readManaged(dir).leader.attempts[0].session, 'first')
   chatSendLeader(dir, 'build it')
   const child = spawn(process.execPath, [host, dir], { env: r.env, stdio: 'ignore' })
@@ -279,7 +279,7 @@ test('a leader host that dies takes its agent with it, and the leader can then b
     go = path.join(r.tmp, 'go')
   r.stub('codex', stuck(go))
   r.call('run', 'start goal', '--agent', 'codex', '-f', 'demo')
-  const dir = path.join(r.cwd, '.git/fleet-node/demo')
+  const dir = r.runDir()
   chatSendLeader(dir, 'build it')
   const first = spawn(process.execPath, [host, dir], { env: r.env, stdio: 'ignore' })
   t.after(() => first.kill('SIGKILL'))
@@ -326,7 +326,7 @@ test('a turn ended to release its session stays ended when the agent goes', { ti
   const r = repo(t)
   r.stub('codex', stuck(path.join(r.tmp, 'go')))
   r.call('run', 'start goal', '--agent', 'codex', '-f', 'demo')
-  const dir = path.join(r.cwd, '.git/fleet-node/demo')
+  const dir = r.runDir()
   chatSendLeader(dir, 'build it')
   const child = spawn(process.execPath, [host, dir], { env: r.env, stdio: 'ignore' })
   t.after(() => child.kill('SIGKILL'))
@@ -408,7 +408,7 @@ test('two Runs that resume one session at the same moment get one writer', { tim
   )
   const runs = ['one', 'two'].map((name) => {
     r.call('run', 'work', '--agent', 'codex', '-f', name)
-    const dir = path.join(r.cwd, '.git/fleet-node', name)
+    const dir = r.runDir(name)
     chatSendLeader(dir, 'go on')
     return {
       dir,
@@ -454,10 +454,10 @@ test('a session claimed for a change that was never saved is free for the next t
     console.log(JSON.stringify({type:'turn.completed'}))`,
   )
   r.init({ singleVendorReason: 'offline test', tasks: [task('api', { tool: 'claude' })], reviewer: { tool: 'claude' } })
-  const dir = path.join(r.cwd, '.git/fleet-node/demo')
+  const dir = r.runDir()
   r.fail('dispatch', 'api', '--wait')
   r.call('run', 'start goal', '--agent', 'codex', '-f', 'lead')
-  const lead = path.join(r.cwd, '.git/fleet-node/lead')
+  const lead = r.runDir('lead')
   asUser(t, r)
   // The disk refuses the one write that would have recorded the attempt.
   const unsaved = <T>(act: () => Promise<T>) => {
@@ -496,7 +496,7 @@ test('a stop that was asked for is kept when the record of it was lost', { timeo
     tasks: [task('api', { tool: 'codex' }), task('web', { tool: 'codex' })],
     reviewer: { tool: 'codex' },
   })
-  const dir = path.join(r.cwd, '.git/fleet-node/demo')
+  const dir = r.runDir()
   const attempt = (name: string) =>
     read(dir)
       .tasks.find((task) => task.id === name)!
@@ -536,13 +536,12 @@ test('asking twice to stop the same attempt is one request', (t) => {
   r.stub('codex', started)
   r.init({ singleVendorReason: 'offline test', tasks: [task('api', { tool: 'codex' })], reviewer: { tool: 'codex' } })
   r.call('run', 'start goal', '--agent', 'codex', '-f', 'lead')
-  const home = path.join(r.cwd, '.git/fleet-node')
   // Both attempts are in progress under a controller that is alive: this process.
   for (const [run, name] of [
     ['lead', 'leader'],
     ['demo', 'api'],
   ]) {
-    const dir = path.join(home, run)
+    const dir = r.runDir(run)
     edit(dir, (s) => {
       const owner = name === 'leader' ? managedLeader(s) : s.tasks[0]
       owner.state = 'running'

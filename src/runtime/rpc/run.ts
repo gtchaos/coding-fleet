@@ -5,7 +5,7 @@ import type { runCatalog } from '../orchestration/leader.ts'
 import { cleanEnv } from '../../agents/stream.ts'
 import { startWorker } from '../jobs/client.ts'
 import type { changedRun } from '../../store/db/runs/activity.ts'
-import { basename, join } from 'node:path'
+import { basename } from 'node:path'
 import type { Fields, Run, Task, Route } from '../../types.ts'
 import { workspace } from '../../store/workspace.ts'
 import type { DraftImage } from '../../store/images.ts'
@@ -50,9 +50,16 @@ export function runClient(ws: ReturnType<typeof workspace>) {
   }
   return {
     runId,
-    linkedDir(name: string, id: string) {
+    async linkedDir(name: string, id: string) {
       if (!name || basename(name) !== name || name === '.' || name === '..') throw Error('Invalid Run name')
-      const dir = join(ws.home, name)
+      const { value } = await callRuntime({
+        method: 'inspect',
+        workspace: ws,
+        run: name,
+        runId: id,
+        args: { op: 'locate', cmd: 'status' },
+      })
+      const dir = value as string
       remember(dir, id)
       return dir
     },

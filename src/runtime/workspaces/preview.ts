@@ -92,7 +92,7 @@ function affectedRoots() {
       const current = discover(run.root)
       if (current.root.path !== run.root || homeOf(current) !== run.home) return false
       if (current.kind === 'git') source = current.commonDir.identity
-      return matches(run.home, run.homeIdentity) && matches(path.join(run.home, run.name), run.identity)
+      return matches(run.home, run.homeIdentity) && matches(path.join(run.home, run.key), run.identity)
     })
     const refs = new Set(run.refs)
     for (const dir of new Set(run.worktrees))

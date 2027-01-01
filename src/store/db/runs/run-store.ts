@@ -5,7 +5,7 @@ import { findReceipt, type RequestIdentity } from '../mutation-receipts/mutation
 import type { DatabaseSync } from 'node:sqlite'
 import { prepareRun, runMetadata, type RunHistoryRow } from './leader-attempts.ts'
 import { checkBinding } from './binding.ts'
-import { directory, homeKey } from './home.ts'
+import { directory, homeKey, runPattern, dataPath } from './home.ts'
 import path from 'node:path'
 import { need } from '../../../governance/git.ts'
 import type { Run, NewRun } from '../../../types.ts'
@@ -22,33 +22,48 @@ import { loadTasks, saveTasks } from '../tasks/task-store.ts'
 import { messageChanges, saveMessages } from '../messages/message-insert.ts'
 import { loadMessages, type MailFilter } from '../messages/message-store.ts'
 
-export function runNames(home: string, only?: string, visibleOnly = false) {
+export function runEntries(home: string, only?: string, visibleOnly = false) {
   return (
     query((db) => {
       const key = homeKey(db, home)
-      if (only !== undefined)
-        return db.prepare('SELECT 1 FROM runs WHERE home=? AND name=?').get(key, only) ? [only] : []
       const exclude = visibleOnly && db.prepare("SELECT 1 FROM sqlite_schema WHERE name='archived_runs'").get()
-      return db
-        .prepare(
-          'SELECT name FROM runs WHERE home=?' + (exclude ? ' AND id NOT IN (SELECT run_id FROM archived_runs)' : ''),
-        )
-        .all(key)
-        .map((row) => String(row.name))
+      // Dashboard requests carry the basename of the directory returned by Runtime.
+      const byId = only !== undefined && runPattern.test(only)
+      const selector = only === undefined ? '' : byId ? ' AND id=? AND data_key=id' : ' AND name=?'
+      const statement = db.prepare(
+        'SELECT name,COALESCE(data_key,name) AS key FROM runs WHERE home=?' +
+          selector +
+          (exclude ? ' AND id NOT IN (SELECT run_id FROM archived_runs)' : ''),
+      )
+      const rows = only === undefined ? statement.all(key) : statement.all(key, only)
+      return rows.map((row) => [only ?? String(row.name), dataPath(home, String(row.key))] as const)
     }) ?? []
   )
 }
 
+// A linked action already has an ID. Resolve it within its original home
+// before acquiring a write slot or scheduling a wake.
+export function runDirectory(home: string, run: string) {
+  const row = query((db) =>
+    db
+      .prepare('SELECT COALESCE(data_key,name) AS key,directory FROM runs WHERE home=? AND id=?')
+      .get(homeKey(db, home), run),
+  )
+  need(row, 'Unknown Run')
+  const dir = dataPath(home, String(row.key))
+  need(directory(dir) === row.directory, 'Run directory changed')
+  return dir
+}
+
 export function storedRun(run: string) {
-  need(/^run_[0-9a-f]{24}$/.test(run), 'Invalid Run ID')
+  need(runPattern.test(run), 'Invalid Run ID')
   const result = query((db) => {
-    const row = db.prepare('SELECT home,name FROM runs WHERE id=?').get(run)
+    const row = db.prepare('SELECT home,COALESCE(data_key,name) AS key FROM runs WHERE id=?').get(run)
     need(row, 'Unknown Run')
     const key = String(row.home)
     const home = key.startsWith('[') ? JSON.parse(key)[0] : key
-    const name = String(row.name)
-    need(path.isAbsolute(home) && /^[a-z0-9][a-z0-9-]{0,47}$/.test(name), 'Invalid Run location')
-    const dir = path.join(home, name)
+    need(path.isAbsolute(home), 'Invalid Run location')
+    const dir = dataPath(home, String(row.key))
     const saved = snapshot(db, dir, 'none')
     need(saved.id === run, 'Run replaced')
     return { dir, state: saved.state }
@@ -63,10 +78,16 @@ export function runId(dir: string) {
   return id
 }
 
+function byDirectory(db: DatabaseSync, dir: string, fields: '*' | 'id,revision,directory') {
+  const key = path.basename(dir)
+  const selector = runPattern.test(key) ? 'id=? AND data_key=id' : 'name=? AND data_key IS NULL'
+  return db
+    .prepare('SELECT ' + fields + ' FROM runs WHERE home=? AND ' + selector)
+    .get(homeKey(db, path.dirname(dir)), key)
+}
+
 export function runIdentity(db: DatabaseSync, dir: string) {
-  const row = db
-    .prepare('SELECT id,revision,directory FROM runs WHERE home=? AND name=?')
-    .get(homeKey(db, path.dirname(dir)), path.basename(dir))
+  const row = byDirectory(db, dir, 'id,revision,directory')
   need(row && row.directory === directory(dir), 'Unknown or replaced Run')
   checkBinding(dir, row.id)
   return { id: String(row.id), version: String(row.id) + '/' + row.revision }
@@ -81,9 +102,7 @@ type RunRow = RunHistoryRow & {
 
 type Projection = 'all' | 'none' | MailFilter
 export function snapshot(db: DatabaseSync, dir: string, mail: Projection, request?: RequestIdentity) {
-  const row = db
-    .prepare('SELECT * FROM runs WHERE home=? AND name=?')
-    .get(homeKey(db, path.dirname(dir)), path.basename(dir)) as RunRow | undefined
+  const row = byDirectory(db, dir, '*') as RunRow | undefined
   need(row, 'Unknown Run')
   need(row.directory === directory(dir), 'Run directory changed')
   checkBinding(dir, row.id)
@@ -136,7 +155,8 @@ export function writeRun(
 ) {
   const previous = 'state' in source ? source : undefined
   const { name, tasks, mail, updated, startRequest, project, ...rest } = state
-  need(name === path.basename(dir), 'Run identity changed')
+  const dataKey = path.basename(dir) === source.id ? source.id : null
+  need(previous ? previous.state.name === name : dataKey || name === path.basename(dir), 'Run identity changed')
   if (previous)
     need(previous.state.root === state.root && isDeepStrictEqual(previous.state.project, project), 'Run source changed')
   // The stored root is the origin. The execution path belongs to the task folder.
@@ -176,8 +196,8 @@ export function writeRun(
         .run(metadata, historyCount, updated, run, previous.revision, binding)
       need(result.changes === 1, 'Run changed during update. Refresh first.')
     } else {
-      db.prepare(`INSERT INTO runs(id,home,name,directory,metadata,history_count,updated_at,launch_key,launch_request,task_folder)
-        VALUES(?,?,?,?,?,?,?,?,?,?)`).run(
+      db.prepare(`INSERT INTO runs(id,home,name,directory,metadata,history_count,updated_at,launch_key,launch_request,task_folder,data_key)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?)`).run(
         run,
         homeKey(db, path.dirname(dir)),
         name,
@@ -188,6 +208,7 @@ export function writeRun(
         startRequest?.key ?? null,
         startRequest?.request ?? null,
         project ? run : null,
+        dataKey,
       )
       if (project) insertTaskFolder(db, run, state.root, project)
       if (startRequest?.origin) linkWork(db, startRequest.origin, run, state)

@@ -1,5 +1,5 @@
 import { boundId } from '../../../../store/db/runs/binding.ts'
-import { loadRun } from '../../../../store/db/runs/run-store.ts'
+import { loadRun, runId as identity } from '../../../../store/db/runs/run-store.ts'
 import type { Fields, Run, Attempt } from '../../../../types.ts'
 import { need, text } from '../../../../governance/git.ts'
 import {
@@ -127,7 +127,10 @@ export async function inspect(
   }
   const dir = await locate(ws, { ...a, run })
   if (role && runId) need(boundId(dir) === runId, 'Wrong Run')
-  if (a.op === 'locate') return dir
+  if (a.op === 'locate') {
+    if (runId) need(identity(dir) === runId, 'Run replaced. Reopen Fleet before continuing.')
+    return dir
+  }
   if (role) {
     need(text(turn) && text(run), 'Missing active turn')
     if (role === 'review') {

@@ -10,7 +10,7 @@ import { deliverNotice } from '../orchestration/notify.ts'
 
 import { workspace } from '../../store/workspace.ts'
 import { participantRun } from '../orchestration/participant.ts'
-import { basename } from 'node:path'
+import { loadRun } from '../../store/db/runs/run-store.ts'
 import { json, need, text } from '../../governance/git.ts'
 import { vendorList } from '../../agents/agents.ts'
 import type { Background, Fields, Attempt } from '../../types.ts'
@@ -63,7 +63,7 @@ export async function perform(request: Operation, accept?: (receipt: Fields) => 
         request.dir = target.dir
         a.run = target.name
       } else need(dir === target.dir, 'Wrong Run')
-    } else need(!run || (cmd === 'init' ? a.run === run : basename(dir) === run), 'Wrong Run')
+    } else need(!run || (cmd === 'init' ? a.run === run : loadRun(dir, 'none').state.name === run), 'Wrong Run')
   }
   if (role) {
     const guarded = () =>

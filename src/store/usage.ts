@@ -104,13 +104,15 @@ export function workspaceUsage(
   query((db) => {
     const homes = projects(db, ws)
     for (const row of db
-      .prepare('SELECT id,home,directory,name,metadata,history_count,task_folder FROM runs')
-      .iterate() as Iterable<RunHistoryRow & { home: string; directory: string; name: string }>) {
+      .prepare(
+        'SELECT id,home,directory,name,COALESCE(data_key,name) AS key,metadata,history_count,task_folder FROM runs',
+      )
+      .iterate() as Iterable<RunHistoryRow & { home: string; directory: string; name: string; key: string }>) {
       const home = homes.get(row.home)
       let local = false
       if (home) {
         try {
-          local = directory(path.join(home, row.name)) === row.directory
+          local = directory(path.join(home, row.key)) === row.directory
         } catch {
           /* removed checkout */
         }

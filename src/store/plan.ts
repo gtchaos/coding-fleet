@@ -88,10 +88,9 @@ export function init(
   const ws = location(repo, id(name))
   requireProject(ws)
   const { root, dir } = ws
-  need(dir, 'Missing fleet directory')
-  const saved = ws.list.includes(name) ? loadRun(dir, 'none') : undefined
+  const saved = dir ? loadRun(dir, 'none') : undefined
   need(
-    path.dirname(dir) === ws.home && (!saved || saved.state.base),
+    !dir || (path.dirname(dir) === ws.home && saved?.state.base),
     'This Run started in folder mode. Start a new Run for team work.',
   )
   const owner = saved?.id ?? generateId('run')
@@ -185,8 +184,7 @@ export function init(
     }
     state.vendors = allowed
   }
-  fs.mkdirSync(path.dirname(dir), { recursive: true, mode: 0o700 })
-  if (fs.existsSync(dir)) {
+  if (dir) {
     edit(dir, (waiting, _, run) => {
       const last = waiting.audits.at(-1)
       if (waiting.ref && waiting.design && !waiting.designApproval && last?.plan && last.state === 'fail') {
@@ -225,10 +223,10 @@ export function init(
     })
   } else {
     authorize(vendors)
-    need(!saved, 'Run directory changed')
+    fs.mkdirSync(ws.home, { recursive: true, mode: 0o700 })
     prepareBranch()
     save(
-      dir,
+      path.join(ws.home, owner),
       {
         ...state,
         workspace: runCheckoutParent(root, owner),

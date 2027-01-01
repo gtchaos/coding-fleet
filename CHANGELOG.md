@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Store schema 19.** Close older builds and keep a matching backup before opening a profile from v0.8.0. New Runs store their files under the global Run ID. Existing directories stay in place. Keep using `--run NAME` or `-f NAME` to select a Run.
+- Plans can omit `branch` for an independent `fleet/<run-id>/integration` branch. An explicit integration branch cannot be claimed by another Run.
+
 - New worker branches use `fleet/<run-id>/tasks/<task-id>` and new multi-repository task branches use `fleet/<run-id>/project`. Fleet also uses the Run ID for new worker checkout parents and independent forks. Existing branches and checkouts stay in place. Use the recorded branch and path in `fleet history --json` instead of constructing them from a Run name.
 
 ## v0.8.0 — 2027-01-01

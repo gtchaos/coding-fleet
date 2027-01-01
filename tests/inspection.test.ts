@@ -429,7 +429,7 @@ test('status asks Git a fixed number of questions however many tasks depend on e
   t.after(() => {
     process.env.PATH = original
   })
-  const { next: view } = await pollView(path.join(r.cwd, '.git/fleet-node/demo'))
+  const { next: view } = await pollView(r.runDir())
   const calls = fs.readFileSync(count, 'utf8').length / 2
   assert.equal(view.progress.ready.length, 12)
   assert.deepEqual(view.progress.integrate, [])

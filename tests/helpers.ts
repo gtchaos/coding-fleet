@@ -1,3 +1,4 @@
+import { runEntries } from '../src/store/db/runs/run-store.ts'
 import { update as updateProfile } from '../src/store/settings.ts'
 import type { NewRun, PullRequest, PullRequestFollowUp } from '../src/types.ts'
 import { cli } from '../src/paths.ts'
@@ -223,7 +224,13 @@ export function repo(t: Pick<import('node:test').TestContext, 'after'>) {
       findings: [],
       ...fields,
     })
-  const runDir = (name = 'demo') => path.join(cwd, '.git/fleet-node', name)
+  const home = path.join(fs.realpathSync(cwd), '.git/fleet-node')
+  const runDir = (name = 'demo') =>
+    withProfile(() => {
+      const entry = runEntries(home, name)[0]
+      assert.ok(entry, 'Missing Run ' + name)
+      return entry[1]
+    })
   const history = (name = 'demo'): any => withProfile(() => read(runDir(name)))
   const replaceState = (state: Record<string, unknown>) =>
     withProfile(() =>
@@ -240,6 +247,7 @@ export function repo(t: Pick<import('node:test').TestContext, 'after'>) {
     develop,
     review,
     history,
+    runDir,
     replaceState,
   }
 }

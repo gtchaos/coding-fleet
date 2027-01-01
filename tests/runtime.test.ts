@@ -35,7 +35,7 @@ function owner(dir: string) {
 test('ten CLI clients share one runtime, claim once and recover a killed owner without replay', async (t) => {
   const r = repo(t)
   r.init()
-  const run = path.join(r.cwd, '.git/fleet-node/demo')
+  const run = r.runDir()
   const ids = edit(run, (s) => Array.from({ length: 10 }, (_, i) => post(s, 'api', 'user', 'item ' + i).id))
   const { socket, dir } = endpoint()
   const pages = await Promise.all(
@@ -155,7 +155,7 @@ test('a busy Run does not block another mailbox, and caller roles never leak bet
   const ws = workspace(r.cwd)
   const { dir } = endpoint()
   const lease = await attachRuntime()
-  const release = acquire(path.join(ws.home, 'demo'), 'writing')!
+  const release = acquire(r.runDir(), 'writing')!
   const read = { workspace: ws, run: 'demo', method: 'inbox' as const, args: {} }
   const waiting = callRuntime({ ...read, method: 'send', name: 'api', args: { message: 'queued' } })
   let completed = false
@@ -333,7 +333,7 @@ test('abandoned requests waiting for admission never mutate the Run', async (t) 
   const lease = await attachRuntime()
   const ws = workspace(r.cwd)
   const { dir, socket } = endpoint()
-  const release = acquire(path.join(ws.home, 'demo'), 'writing')!
+  const release = acquire(r.runDir(), 'writing')!
   try {
     const peer = createConnection(socket)
     await once(peer, 'connect')
@@ -378,7 +378,7 @@ test('dashboard launches a ready worker with its native environment and an atomi
     const { runClient } = await import('../src/runtime/rpc/run.ts')
     const ws = workspace(r.cwd)
     const client = runClient(ws)
-    const dir = path.join(ws.home, 'demo')
+    const dir = r.runDir()
     const initial = await client.snapshot(dir)
     assert.equal(await client.snapshot(dir), initial)
     const before = read(dir)
@@ -404,7 +404,7 @@ test('dashboard launches a ready worker with its native environment and an atomi
       await Promise.race([until(() => fs.existsSync(entered), 'worktree checkout', Boolean, 10000), launch])
       assert.equal(fs.existsSync(entered), true)
       assert.deepEqual((await callRuntime({ method: 'inbox', workspace: ws, run: 'demo', args: {} })).value, [])
-      assert.equal(fs.existsSync(path.join(r.cwd, '.git/fleet-node/demo/writing')), true)
+      assert.equal(fs.existsSync(path.join(r.runDir(), 'writing')), true)
     } finally {
       fs.writeFileSync(release, '')
     }
@@ -475,7 +475,7 @@ for (const lost of ['dashboard', 'host']) {
     )
     r.init({ tasks: [task('api', { tool: 'codex' })] })
     const ws = workspace(r.cwd)
-    const dir = path.join(ws.home, 'demo')
+    const dir = r.runDir()
     if (lost === 'host')
       edit(dir, (s) => {
         s.leader = {
@@ -609,7 +609,7 @@ test('runtime coalesces concurrent wakes, releases the host and accepts the next
 test('malformed completion reports leave the reservation and Run untouched', async (t) => {
   const r = repo(t)
   r.init()
-  const dir = path.join(workspace(r.cwd).home, 'demo')
+  const dir = r.runDir()
   const pid = process.pid
   edit(dir, (s) => {
     const worker = s.tasks[0]
@@ -687,7 +687,7 @@ test('malformed completion reports leave the reservation and Run untouched', asy
 test('runtime rejects stale worker completion without changing the assignment', async (t) => {
   const r = repo(t)
   r.init()
-  const dir = path.join(workspace(r.cwd).home, 'demo')
+  const dir = r.runDir()
   edit(dir, (s) => {
     s.tasks[0].state = 'running'
     s.tasks[0].attempts.push({ id: 'new', owner: process.pid, state: 'running' })
@@ -710,7 +710,7 @@ test('runtime rejects stale worker completion without changing the assignment', 
 test('runtime protects a PR monitor from duplicate claims and stale release', async (t) => {
   const r = repo(t)
   r.init()
-  const dir = path.join(workspace(r.cwd).home, 'demo')
+  const dir = r.runDir()
   edit(dir, (s) => {
     s.autoPublish = 'merge'
     s.pr = pullRequest()
@@ -736,7 +736,7 @@ test('dashboard visits and read positions survive concurrent windows without ack
   const r = repo(t)
   r.init()
   const ws = workspace(r.cwd)
-  const dir = path.join(ws.home, 'demo')
+  const dir = r.runDir()
   const { runClient } = await import('../src/runtime/rpc/run.ts')
   const { unreadMail } = await import('../src/tui/thread.ts')
   const { watched } = await import('../src/store/presence.ts')
@@ -790,7 +790,7 @@ test('a lost dashboard connection releases notification suppression even without
   const r = repo(t)
   r.init()
   const ws = workspace(r.cwd)
-  const dir = path.join(ws.home, 'demo')
+  const dir = r.runDir()
   const { runClient } = await import('../src/runtime/rpc/run.ts')
   const { watched } = await import('../src/store/presence.ts')
   const client = runClient(ws)
@@ -827,7 +827,7 @@ test('a lost dashboard connection releases notification suppression even without
 test('dashboard refreshes log activity even when the conversation revision is unchanged', async (t) => {
   const r = repo(t)
   r.init()
-  const dir = path.join(workspace(r.cwd).root, '.git/fleet-node/demo')
+  const dir = r.runDir()
   const log = path.join(r.tmp, 'activity.log')
   const line = (n: number) =>
     JSON.stringify({ type: 'turn.completed', usage: { input_tokens: n, output_tokens: 0 } }) + '\n'
@@ -922,7 +922,7 @@ test('a foreground client lost while loading a command cannot change settings', 
 test('foreground checkout rejects a stale turn and survives disconnect after admission', async (t) => {
   const r = repo(t)
   r.init()
-  const dir = path.join(workspace(r.cwd).home, 'demo')
+  const dir = r.runDir()
   const env = { ...r.env, FLEET_ROLE: 'leader', FLEET_RUN: runId(dir), FLEET_TURN: 'stale' }
   await assert.rejects(
     promisify(execFile)(process.execPath, [cli, 'claim', 'api'], { cwd: r.cwd, env }),
@@ -968,7 +968,7 @@ test('a second dashboard cannot silently reuse a changed permission choice', asy
 test('an expired leader cannot inspect, stop or recover a later turn', (t) => {
   const r = repo(t)
   r.init()
-  const dir = path.join(workspace(r.cwd).home, 'demo')
+  const dir = r.runDir()
   const log = path.join(dir, 'current.log')
   edit(dir, (s) => {
     s.leader = {
@@ -1023,7 +1023,7 @@ test('the runtime wakes a saved first message even when the dashboard never rece
   peer.end(JSON.stringify({ id: 'first', request }) + '\n', () => peer.destroy())
   const dir = await until(() => savedRuns(ws).list[0], 'new Run')
   const leader = await until(
-    () => readManaged(path.join(ws.home, dir)).leader,
+    () => readManaged(r.runDir(dir)).leader,
     'wake after disconnect',
     (leader) => ['idle', 'blocked'].includes(leader.state),
     15000,
@@ -1034,13 +1034,22 @@ test('the runtime wakes a saved first message even when the dashboard never rece
 
 test('an open dashboard never sends a draft or a wake to a replacement Run at the same path', async (t) => {
   const r = repo(t)
-  r.init()
   const ws = workspace(r.cwd)
+  // Only legacy directories can be reused under the same name by a different Run.
   const dir = path.join(ws.home, 'demo')
   const { runClient } = await import('../src/runtime/rpc/run.ts')
   const { save } = await import('../src/store/store.ts')
+  const { emptyRun } = await import('./helpers.ts')
+  fs.mkdirSync(ws.home, { recursive: true })
+  save(dir, emptyRun(ws.root, 'demo'))
   edit(dir, (s) => {
-    s.leader = { id: 'leader', goal: 'original', state: 'idle', agent: s.tasks[0].agent, attempts: [] }
+    s.leader = {
+      id: 'leader',
+      goal: 'original',
+      state: 'idle',
+      agent: { tool: 'codex', vendor: 'openai', provider: 'openai' },
+      attempts: [],
+    }
   })
   const old = runClient(ws)
   const { state, next } = await old.screen(dir)

@@ -193,7 +193,7 @@ for (const choice of ['Send', 'Cancel', 'changed', 'stopped'])
       ...r.env,
       FLEET_ROLE: 'leader',
       FLEET_TURN: run.live ?? run.id,
-      FLEET_RUN: runId(path.join(r.cwd, '.git/fleet-node/demo')),
+      FLEET_RUN: runId(r.runDir()),
     }
     const request = () =>
       promisify(execFile)(process.execPath, [cli, ...args], { cwd: r.cwd, env, timeout: 30000 }).then(
@@ -357,7 +357,7 @@ test('only a GitHub origin prompts the leader to publish a gated commit', async 
   const head = r.develop()
   r.call('audit', '--review', r.review(head))
   r.call('gate')
-  const dir = path.join(r.cwd, '.git/fleet-node/demo')
+  const dir = r.runDir()
   const state = r.history()
   state.leader = { id: 'leader', state: 'idle', agent: { tool: 'codex', vendor: 'openai' }, attempts: [] }
   r.replaceState(state)
@@ -485,7 +485,7 @@ for (const first of ['CLI', 'Conversation'] as const)
     r.patch({ reviewDecision: 'CHANGES_REQUESTED' })
     managed(r)
     const ws = workspace(r.cwd)
-    const dir = path.join(ws.home, 'demo')
+    const dir = r.runDir()
     const run = runId(dir)
     const store = conversations(ws, 'owner')
     const { conversation } = store.send({ request: 'message', body: 'test' })
@@ -504,7 +504,7 @@ for (const first of ['CLI', 'Conversation'] as const)
           agent: 'codex',
         })
         const name = store.linked(conversation).runs!.find((row) => row.run === b.run)!.name
-        const dir = path.join(ws.home, name)
+        const dir = r.runDir(name)
         edit(dir, (s) => beginLeaderTurn(s, { id: 'busy', state: 'running' }, s.mail, 'rules'))
         other = { dir, before: read(dir) }
       } finally {
@@ -554,7 +554,7 @@ test('leader needs a human one-shot grant bound to audit, head and draft', (t) =
   Object.assign(r.env, {
     FLEET_ROLE: 'leader',
     FLEET_TURN: 'turn',
-    FLEET_RUN: runId(path.join(r.cwd, '.git/fleet-node/demo')),
+    FLEET_RUN: runId(r.runDir()),
   })
   const messages = mockFeishu(r)
   r.fail('pr', 'create')
@@ -601,7 +601,7 @@ test('PR refresh distinguishes pending review, closed and merged on the same com
   ]) {
     r.patch({ state, reviewDecision: '', statusCheckRollup: [] })
     if (state === 'CLOSED') {
-      const dir = path.join(r.cwd, '.git/fleet-node/demo')
+      const dir = r.runDir()
       await callRuntime({ method: 'job', dir, job: { kind: 'view' }, env: r.env })
     } else r.call('pr')
     assert.equal(r.call('status').progress.nextAction, expected)
@@ -644,7 +644,7 @@ async function ruleRun(t: import('node:test').TestContext, mode: 'draft' | 'read
   const receipt = await start()
   const { name } = receipt
   assert.deepEqual(await start(), receipt)
-  const dir = path.join(ws.home, name)
+  const dir = r.runDir(name)
   const current = () => read(dir)
   assert.equal(current().autoPublish, mode)
   const reviewer = { tool: 'native', provider }
@@ -739,7 +739,7 @@ for (const [mode, ready] of [
     Object.assign(r.env, {
       FLEET_ROLE: 'leader',
       FLEET_TURN: 'turn',
-      FLEET_RUN: runId(path.join(r.cwd, '.git/fleet-node/demo')),
+      FLEET_RUN: runId(r.runDir()),
     })
     if (ready) assert.equal(r.call('pr', 'create').url, url)
     else {
@@ -809,7 +809,7 @@ test('merge needs current independent approval, complete discussions and positiv
 
 function automated(r: ReturnType<typeof fixture>, rounds?: string[]) {
   managed(r)
-  const dir = path.join(r.cwd, '.git/fleet-node/demo')
+  const dir = r.runDir()
   const read = () => r.history()
   const s = read()
   s.autoPublish = 'merge'
@@ -914,7 +914,7 @@ test('follow-up outlasts a GitHub outage and a killed monitor, and reports a con
   // Opening the Run again finds the dead monitor before the minute is over.
   process.kill(pid, 'SIGKILL')
   await until(read, 'the monitor to be gone', unwatched)
-  const dir = path.join(r.cwd, '.git/fleet-node/demo')
+  const dir = r.runDir()
   const { sessionChannel } = await import('../src/runtime/rpc/session.ts')
   async function reopen(previous: number) {
     const channel = sessionChannel({ method: 'leaderStream', dir, env: r.env }, () => {})
@@ -987,7 +987,7 @@ test('third repair wakes once per head and never merges with outstanding feedbac
           'import {delivery} from ' +
             JSON.stringify(deliveryModule) +
             '; delivery(process.argv[1], "create", {}, {pid: process.pid, startedAt: "stale"})',
-          path.join(r.cwd, '.git/fleet-node/demo'),
+          r.runDir(),
         ],
         { env: r.env, cwd: r.cwd, stdio: 'pipe' },
       ),
@@ -1092,7 +1092,7 @@ test('phone merge rechecks publication grant, commit, independent review and CI 
   const { workspace } = await import('../src/store/workspace.ts')
   const { runId } = await import('../src/store/db/runs/run-store.ts')
   const ws = workspace(r.cwd)
-  const id = runId(path.join(ws.home, 'demo'))
+  const id = runId(r.runDir())
   const origin = 'https://phone.example'
   fs.mkdirSync(remoteDirectory(), { recursive: true, mode: 0o700 })
   const devices = registry(scope(ws, origin), origin)
@@ -1116,7 +1116,7 @@ test('phone merge rechecks publication grant, commit, independent review and CI 
     )
   // A stale sibling sorts first in the workspace. It must not mask demo.
   r.init({ name: 'abandoned', branch: 'unused' })
-  fs.renameSync(path.join(ws.home, 'abandoned'), path.join(r.tmp, 'moved'))
+  fs.renameSync(r.runDir('abandoned'), path.join(r.tmp, 'moved'))
   const { target } = invoke('repository', { kind: 'summary' })
   assert.equal(target.head, r.head)
   r.env.REVIEW_DATA = JSON.stringify(reviewed(r.head, 'PENDING'))
@@ -1134,7 +1134,7 @@ test('phone merge rechecks publication grant, commit, independent review and CI 
     queue,
     `import {edit} from ${JSON.stringify(store)}
     import {post} from ${JSON.stringify(protocol)}
-    edit(${JSON.stringify(path.join(ws.home, 'demo'))},s=>post(s,'user','leader','Wait for my review'))`,
+    edit(${JSON.stringify(r.runDir())},s=>post(s,'user','leader','Wait for my review'))`,
   )
   fs.writeFileSync(r.env.CALLS!, '')
   fs.writeFileSync(
@@ -1158,7 +1158,7 @@ test('phone merge rechecks publication grant, commit, independent review and CI 
   fs.writeFileSync(
     queue,
     `import {edit} from ${JSON.stringify(store)}
-    edit(${JSON.stringify(path.join(ws.home, 'demo'))},s=>{s.tasks[0].attachment={pid:${process.pid}}})`,
+    edit(${JSON.stringify(r.runDir())},s=>{s.tasks[0].attachment={pid:${process.pid}}})`,
   )
   assert.throws(() => invoke('merge', { target }), /Release attached sessions/)
   assert.equal(

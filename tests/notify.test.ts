@@ -18,7 +18,7 @@ import { away } from '../src/tui/thread.ts'
 function run(t: Parameters<typeof repo>[0]) {
   const r = repo(t)
   r.init({ tasks: [task('api'), task('web')] })
-  return { r, dir: path.join(r.cwd, '.git/fleet-node', r.call('list')[0].run) }
+  return { r, dir: r.runDir(r.call('list')[0].run) }
 }
 
 test('a notification is sent when the run waits for the user, and never while a dashboard is open', async (t) => {

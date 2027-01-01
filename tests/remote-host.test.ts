@@ -48,7 +48,7 @@ test('managed Remote restarts an idle Runtime once, preserves pairing and fences
   const fs = await import('node:fs')
   // A moved historical Run must not prevent startup or rollback for other Runs.
   r.init()
-  fs.renameSync(r.cwd + '/.git/fleet-node/demo', r.tmp + '/moved')
+  fs.renameSync(r.runDir(), r.tmp + '/moved')
   // Offline upstream. The candidate runs an actual independent copy of the gateway and Runtime.
   const revision = 'a'.repeat(40)
   const broken = 'b'.repeat(40)

@@ -9,7 +9,7 @@ import { locked } from './lock.ts'
 export { locked }
 import path from 'node:path'
 import { createHash } from 'node:crypto'
-import { loadRun, runId, runNames, writeRun } from './db/runs/run-store.ts'
+import { loadRun, runId, runEntries, writeRun } from './db/runs/run-store.ts'
 export { launchReceipt as lookupLaunch } from './db/mutation-receipts/mutation-receipt-store.ts'
 import { workspace, folderHome } from './workspace.ts'
 import { need } from '../governance/git.ts'
@@ -25,19 +25,23 @@ export function location(repo: string, name?: string) {
 
 export function savedRuns(ws: ReturnType<typeof workspace>, name?: string) {
   const runs = selectRuns(ws)
-  return { ...runs, dir: name ? runs.runDir(id(name)) : null }
+  return { ...runs, dir: name && runs.list.includes(id(name)) ? runs.runDir(name) : null }
 }
 
 export function selectRuns(ws: ReturnType<typeof workspace>, only?: string, visibleOnly = false) {
   const runs = new Map<string, string>()
   function collect(home: string) {
     if (!fs.existsSync(home)) return
-    for (const name of runNames(home, only, visibleOnly)) if (!runs.has(name)) runs.set(name, path.join(home, id(name)))
+    for (const [name, dir] of runEntries(home, only, visibleOnly)) if (!runs.has(name)) runs.set(name, dir)
   }
   collect(ws.home)
   // After git init, retain access to local conversations without copying or promoting their evidence.
   if (ws.repository) collect(folderHome(ws.root))
-  const runDir = (key: string) => runs.get(key) ?? path.join(ws.home, key)
+  function runDir(key: string) {
+    const dir = runs.get(key)
+    need(dir, 'Unknown Run')
+    return dir
+  }
   return { ...ws, list: [...runs.keys()].sort(), runDir }
 }
 // A moved directory must not hide other Runs still visible in the workspace.
@@ -57,7 +61,6 @@ export function optionalRun(dir: string, mail: 'all' | 'none' | { pending: true 
   try {
     const s = loadRun(dir, mail).state
     if (
-      s.name === path.basename(dir) &&
       typeof s.updated === 'string' &&
       (!s.leader || (s.leader.agent && Array.isArray(s.leader.attempts))) &&
       Array.isArray(s.tasks) &&

@@ -14,6 +14,9 @@ import { save, read, edit } from '../src/store/store.ts'
 import { directory } from '../src/store/db/runs/home.ts'
 import { query, transaction, databaseFile } from '../src/store/db/orchestration-connection.ts'
 import { application } from '../src/store/db/schema/upgrade.ts'
+import { version19 } from '../src/store/db/schema/019-run-directories.ts'
+import { runId, storedRun, runDirectory } from '../src/store/db/runs/run-store.ts'
+import { selectRuns, lookupLaunch } from '../src/store/store.ts'
 import { version18 } from '../src/store/db/schema/018-run-sources.ts'
 import { snapshot, restore } from '../src/store/db/backups.ts'
 import { conversations } from '../src/store/db/conversations.ts'
@@ -21,6 +24,91 @@ import { workspaceUpgrade } from '../src/runtime/workspaces/preview.ts'
 import { hasWorkspaceHistory } from '../src/store/db/workspaces/preview.ts'
 import { terminalDirectory } from '../src/runtime/terminal/endpoint.ts'
 import { upgradeLines } from '../src/tui/workspace-upgrade.ts'
+
+test('v18 keeps old directories and receipts while new Runs use IDs without probing short-name paths', (t) => {
+  const r = repo(t)
+  const ws = workspace(r.cwd)
+  const legacy = path.join(ws.home, 'prior')
+  const oldId = 'run_' + '1'.repeat(24)
+  fs.mkdirSync(legacy, { recursive: true })
+  const file = databaseFile()
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+  const db = new DatabaseSync(file)
+  fs.chmodSync(file, 0o600)
+  try {
+    db.exec(version19.source)
+    db.exec('PRAGMA application_id=' + application + '; PRAGMA user_version=18; PRAGMA journal_mode=WAL')
+    const metadata = JSON.stringify({
+      root: ws.root,
+      base: r.base,
+      leader: {
+        id: 'leader',
+        state: 'idle',
+        agent: { tool: 'codex', provider: 'openai', vendor: 'openai' },
+        attempts: [],
+        goal: 'existing work',
+      },
+      audits: [],
+      permissions: 'auto',
+      vendors: [],
+      limit: 0,
+    })
+    db.prepare(
+      "INSERT INTO runs(id,name,home,directory,updated_at,metadata,launch_key,launch_request) VALUES(?,?,?,?,'today',?,'old','original')",
+    ).run(oldId, 'prior', JSON.stringify([ws.home, directory(ws.home)]), directory(legacy), metadata)
+  } finally {
+    db.close()
+  }
+  const hidden = legacy + '.away'
+  fs.renameSync(legacy, hidden)
+  assert.equal(
+    query((db) => db.prepare('PRAGMA user_version').get()?.user_version),
+    19,
+  )
+  fs.renameSync(hidden, legacy)
+  assert.deepEqual(lookupLaunch(ws.home, 'old'), { id: oldId, name: 'prior', dir: legacy })
+  assert.equal(storedRun(oldId).dir, legacy)
+  assert.equal(runDirectory(ws.home, oldId), legacy)
+  assert.equal(read(legacy).startRequest?.key, 'old')
+  assert.equal(r.call('status', '-f', 'prior').run, 'prior')
+  const orphan = path.join(ws.home, 'demo')
+  fs.mkdirSync(orphan)
+  fs.writeFileSync(path.join(orphan, 'keep'), 'original')
+  r.init()
+  const runs = selectRuns(ws)
+  const dir = runs.runDir('demo')
+  const id = runId(dir)
+  assert.equal(dir, path.join(ws.home, id))
+  assert.equal(storedRun(id).dir, dir)
+  assert.equal(runDirectory(ws.home, id), dir)
+  assert.throws(() => runDirectory(ws.home, 'demo'), /Unknown Run/)
+  assert.throws(() => runDirectory(r.tmp, id), /Unknown Run/)
+  assert.equal(runs.runDir('prior'), legacy)
+  assert.equal(fs.readFileSync(path.join(orphan, 'keep'), 'utf8'), 'original')
+  assert.throws(() => read(orphan), /Unknown Run/)
+  assert.equal(r.call('status', '--run', 'demo').run, 'demo')
+  fs.renameSync(dir, dir + '.away')
+  fs.symlinkSync(orphan, dir)
+  assert.throws(() => runDirectory(ws.home, id), /Invalid Run directory/)
+  fs.unlinkSync(dir)
+  fs.mkdirSync(dir)
+  assert.throws(() => runDirectory(ws.home, id), /directory changed/)
+  assert.throws(() => storedRun(id), /directory changed/)
+  assert.equal(runId(legacy), oldId)
+})
+
+test('a symlink replacing the Run home cannot expose another repository', (t) => {
+  const r = repo(t)
+  r.init()
+  const ws = workspace(r.cwd)
+  const foreign = path.join(r.tmp, 'foreign')
+  fs.mkdirSync(foreign)
+  r.git(foreign, 'init', '-q')
+  const other = workspace(foreign)
+  fs.symlinkSync(ws.home, other.home)
+  assert.throws(() => selectRuns(other), /Unsafe Run home/)
+  assert.deepEqual(selectRuns(ws).list, ['demo'])
+})
 
 test('v17 project backfill rolls back malformed evidence, retries in order and round trips through restore', async (t) => {
   const { cwd, tmp } = testFolder(t)

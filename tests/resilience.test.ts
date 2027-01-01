@@ -95,7 +95,7 @@ function managed(t: Parameters<typeof repo>[0], fields: Fields = {}) {
   r.stub('codex', script(r.tmp))
   r.init({ tasks: [{ ...task('api', codex), paths: ['api', 'README'] }], ...fields })
   process.env.PATH = r.env.PATH
-  const dir = path.join(r.cwd, '.git/fleet-node/demo')
+  const dir = r.runDir()
   const change = (fn: (s: Run) => void) => edit(dir, (s) => void fn(s))
   const go = () => fs.writeFileSync(path.join(r.tmp, 'go'), '')
   const turns = () =>

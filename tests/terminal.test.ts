@@ -458,7 +458,7 @@ test('chat leaves leader questions untouched and restores the reading position',
   r.init()
   const { brief } = r.call('claim', 'api')
   r.call('bind', 'api', '--brief', brief.id, '--session', 'host-api')
-  const dir = path.join(r.cwd, '.git/fleet-node/demo')
+  const dir = r.runDir()
   const state = r.call('history')
   state.leader = {
     id: 'leader',
