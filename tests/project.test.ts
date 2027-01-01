@@ -1,3 +1,4 @@
+import { generateId } from '../src/store/db/generated-id.ts'
 import { workspaceUpgrade } from '../src/runtime/workspaces/preview.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -55,6 +56,8 @@ test('one native conversation edits two isolated repositories and keeps its laun
   assert.equal(report.branches, 2)
   assert.equal(report.checkouts, 2)
   assert.equal(saved.root, p.root)
+  assert.equal(path.basename(p.root), identity(dir))
+  assert.equal(p.branch, 'fleet/' + identity(dir) + '/project')
   assert.equal(saved.project?.parent, fs.realpathSync(r.cwd))
   const priorPath = process.env.PATH
   try {
@@ -106,11 +109,11 @@ test('task creation rejects invalid members and cleans up a partial checkout wit
   fs.symlinkSync(r.cwd + '/web', r.cwd + '/linked')
   assert.deepEqual(projectMembers(r.cwd), ['api', 'other', 'web'])
   for (const invalid of ['linked', '../api', 'web,web', 'web,unknown', '/api', 'web,'])
-    await assert.rejects(createTask(r.cwd, invalid, 'task', () => {}))
+    await assert.rejects(createTask(r.cwd, invalid, generateId('run'), () => {}))
   for (const dirty of [false, true]) {
     let count = 0
     await assert.rejects(
-      createTask(r.cwd, 'web,api', 'task', () => {
+      createTask(r.cwd, 'web,api', generateId('run'), () => {
         if (++count === 3) {
           if (dirty) {
             const home = r.tmp + '/fleet-worktrees'
@@ -252,15 +255,15 @@ test('select repositories from a fresh chat and open the task folder in a local 
   assert.equal(fs.readFileSync(r.cwd + '/web/file', 'utf8'), 'web')
   screen.type('Update both\r')
   await screen.see('Both done', 25000)
-  screen.type('!echo from-task > web/file && git -C api branch --show-current\r')
-  await screen.see(/fleet\/run-[a-z0-9-]+-[a-zA-Z0-9]+/)
+  const scope = selectRuns(workspace(r.cwd))
+  const dir = scope.runDir(scope.list[0])
+  const task = read(dir)
+  screen.type('!echo from-task > web/file && echo checked=$(git -C api branch --show-current)\r')
+  await screen.see('checked=' + task.project!.branch)
   screen.type('/diff web\r')
   await screen.see('+from-task')
   screen.type('\x1b')
   await screen.see('Both done')
-  const scope = selectRuns(workspace(r.cwd))
-  const dir = scope.runDir(scope.list[0])
-  const task = read(dir)
   r.git(task.root + '/web', 'switch', '-q', '--detach')
   screen.type('One more change\r')
   await until(() => readManaged(dir).leader.state === 'blocked', 'reject changed task worktree', Boolean, 15000)
@@ -295,7 +298,7 @@ test('project creation stops if the parent becomes a repository during checkout'
   const r = project(t)
   let calls = 0
   await assert.rejects(
-    createTask(r.cwd, 'web', 'task', () => {
+    createTask(r.cwd, 'web', generateId('run'), () => {
       if (++calls === 2) r.git(r.cwd, 'init', '-q')
     }),
     /Project folder changed/,
@@ -310,11 +313,11 @@ test('a failed second checkout leaves no branch and never redirects writes to th
   fs.writeFileSync(api + '/.git/info/attributes', 'file filter=required\n')
   r.git(api, 'config', 'filter.required.smudge', 'false')
   r.git(api, 'config', 'filter.required.required', 'true')
-  await assert.rejects(createTask(r.cwd, 'web,api', 'task', () => {}))
+  await assert.rejects(createTask(r.cwd, 'web,api', generateId('run'), () => {}))
   for (const member of ['web', 'api']) assert.equal(r.git(r.cwd + '/' + member, 'branch', '--list', 'fleet/*'), '')
   let step = 0
   await assert.rejects(
-    createTask(r.cwd, 'web', 'task', () => {
+    createTask(r.cwd, 'web', generateId('run'), () => {
       if (++step !== 2) return
       const home = r.tmp + '/fleet-worktrees'
       const dir = home + '/' + fs.readdirSync(home).find((p) => fs.existsSync(home + '/' + p + '/web')) + '/web'

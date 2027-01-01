@@ -5,6 +5,11 @@ import os from 'node:os'
 import path from 'node:path'
 import { git, gitResult, need } from '../governance/git.ts'
 
+export function runCheckoutParent(root: string, run: string) {
+  need(/^run_[a-f0-9]{24}$/.test(run), 'Invalid Run ID')
+  return path.join(path.dirname(root), path.basename(root) + '-fleet', run)
+}
+
 export function folderHome(root: string) {
   const key = createHash('sha256').update(root).digest('hex')
   const home = os.homedir()

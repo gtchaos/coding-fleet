@@ -1,3 +1,4 @@
+import { generateId } from './db/generated-id.ts'
 import { threadTitle } from './title.ts'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { RequestIdentity } from './db/mutation-receipts/mutation-receipt-store.ts'
@@ -72,11 +73,19 @@ export function optionalRun(dir: string, mail: 'all' | 'none' | { pending: true 
 
 export const receipt = (index: string, key: string) => path.join(index, createHash('sha256').update(key).digest('hex'))
 
-export function save(dir: string, state: NewRun, first?: Message, attachments?: DraftAttachment[]) {
+export function save(
+  dir: string,
+  state: NewRun,
+  {
+    run = generateId('run'),
+    first,
+    attachments,
+  }: { run?: string; first?: Message; attachments?: DraftAttachment[] } = {},
+) {
   fs.mkdirSync(dir, { mode: 0o700 })
   try {
     if (first) attachFiles(dir, first, attachments)
-    writeRun(dir, { ...state, updated: new Date().toISOString() })
+    writeRun(dir, { ...state, updated: new Date().toISOString() }, { id: run })
   } catch (error) {
     // Remove only this launch's attachments. Never recursively remove a Run.
     try {
@@ -102,7 +111,11 @@ const admission = new AsyncLocalStorage<{ check?: (s: Run) => void }>()
 export function guardFirstWrite<T>(check: (s: Run) => void, work: () => T) {
   return admission.run({ check }, work)
 }
-export function edit<T>(dir: string, fn: (s: Run, prior?: Message) => T, operation?: RequestIdentity | 'pending') {
+export function edit<T>(
+  dir: string,
+  fn: (s: Run, prior: Message | undefined, run: string) => T,
+  operation?: RequestIdentity | 'pending',
+) {
   let change: [Run, Run] | undefined
   const result = locked(dir, () => {
     // Appends need only the leader queue indicator for notification policy.
@@ -122,10 +135,10 @@ export function edit<T>(dir: string, fn: (s: Run, prior?: Message) => T, operati
       delete guard.check
     }
     // A replay still passes actor and input checks. It cannot write a partial snapshot.
-    if (stored.replay) return fn(stored.state, stored.state.mail[0])
+    if (stored.replay) return fn(stored.state, stored.state.mail[0], stored.id)
     const before = stored.state
     const state = structuredClone(before)
-    const result = fn(state)
+    const result = fn(state, undefined, stored.id)
     state.updated = new Date().toISOString()
     try {
       writeRun(dir, state, stored)

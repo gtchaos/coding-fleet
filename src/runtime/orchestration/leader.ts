@@ -54,6 +54,7 @@ import {
 import { workspace, workspaceHead, requireProject } from '../../store/workspace.ts'
 import { conversations, type WorkOrigin, type FollowUp } from '../../store/db/conversations.ts'
 import { binding } from '../../store/db/runs/binding.ts'
+import { generateId } from '../../store/db/generated-id.ts'
 import { runId } from '../../store/db/runs/run-store.ts'
 import { progress } from '../../store/view.ts'
 import { turnLimit, idleTurns, asked, mayTurn, outagePause, quiet, repairsLeft } from '../../store/rules.ts'
@@ -368,15 +369,17 @@ export async function createRun(
     origin?.automation ? { automation: origin.automation.id } : {},
     !!a.multiline,
   )
+  const run = generateId('run')
   fs.mkdirSync(home, { recursive: true, mode: 0o700 })
-  if (a.members === undefined) save(dir, state, first, images)
+  const launch = { run, first, attachments: images }
+  if (a.members === undefined) save(dir, state, launch)
   else {
     need(!ws.repository && !a.publish, 'Open a non-Git parent folder to start a multi-repo task')
     const {
       root: taskDir,
       task,
       discard,
-    } = await createTask(root, a.members, name, authorize).catch((error) => {
+    } = await createTask(root, a.members, run, authorize).catch((error) => {
       if (expectedHome && startRequest) throw Error('Project unavailable')
       throw error
     })
@@ -384,7 +387,7 @@ export async function createRun(
       authorize()
       // A launcher predating projects may share the profile with a managed
       // build. Its native session must also open in the isolated task.
-      save(dir, { ...state, root: taskDir, project: task }, first, images)
+      save(dir, { ...state, root: taskDir, project: task }, launch)
     } catch (error) {
       await discard()
       throw error
