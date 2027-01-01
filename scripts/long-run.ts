@@ -71,7 +71,7 @@ else
       samples,
     })
     r.init()
-    const dir = path.join(r.cwd, '.git/fleet-node/demo')
+    const dir = r.runDir()
     edit(dir, (s) => {
       s.leader = {
         state: 'idle',

@@ -225,7 +225,7 @@ if (process.argv[2] === 'history') {
           processes.add(pid)
           record('dispatch', Number(stamp) / 1e6 - started)
           if (linked && conversation === id) {
-            edit(path.join(ws.home, 'demo'), (s) => confirm(post(s, 'leader', 'api', 'mail ' + round), 'api'))
+            edit(r.runDir(), (s) => confirm(post(s, 'leader', 'api', 'mail ' + round), 'api'))
           }
           if (conversation === id) {
             const at = now()

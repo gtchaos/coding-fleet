@@ -82,7 +82,7 @@ test('a leader without a confirmed session can restart on the same vendor', (t) 
 test('a write lock left by a dead process is reclaimed', (t) => {
   const r = repo(t)
   r.init()
-  const lock = path.join(r.cwd, '.git', 'fleet-node', 'demo', 'writing')
+  const lock = path.join(r.runDir(), 'writing')
   fs.mkdirSync(lock)
   fs.writeFileSync(path.join(lock, spawnSync(process.execPath, ['-e', '']).pid + '.dead'), '')
   const started = Date.now()
@@ -224,7 +224,7 @@ test('a run whose controller died before recording the child PID is recoverable'
 test('a lock marker from before this boot is reclaimed although its PID is in use', (t) => {
   const r = repo(t)
   r.init()
-  const lock = path.join(r.cwd, '.git', 'fleet-node', 'demo', 'writing'),
+  const lock = path.join(r.runDir(), 'writing'),
     marker = path.join(lock, '1.old-boot')
   fs.mkdirSync(lock)
   fs.writeFileSync(marker, '')

@@ -6,11 +6,12 @@ import { version14 } from './014-remote-source.ts'
 import { version15 } from './015-native-attachments.ts'
 import { version16 } from './016-workspaces.ts'
 import { version17 } from './017-creations.ts'
-import { version18, runSourcesSQL } from './018-run-sources.ts'
+import { version18 } from './018-run-sources.ts'
+import { version19, runDirectorySQL } from './019-run-directories.ts'
 
 export const application = 0x464c4554
 export const minimumVersion = 13
-export const createTables = version18.source + runSourcesSQL
+export const createTables = version19.source + runDirectorySQL
 
 // Keep each source definition until the corresponding step is retired.
 // A fresh profile executes only the current definition.
@@ -25,7 +26,10 @@ export interface Schema {
   current: string
   steps: readonly Upgrade[]
 }
-const profile: Schema = { current: createTables, steps: [version14, version15, version16, version17, version18] }
+const profile: Schema = {
+  current: createTables,
+  steps: [version14, version15, version16, version17, version18, version19],
+}
 export const schemaVersion = minimumVersion + profile.steps.length
 
 // Known builds for readers of profiles that predate in-place upgrades.

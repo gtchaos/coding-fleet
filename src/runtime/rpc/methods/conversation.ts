@@ -22,12 +22,11 @@ import path from 'node:path'
 import { workspace } from '../../../store/workspace.ts'
 import { hostSchedule, online, stopSchedule } from '../../jobs/automations.ts'
 import { randomUUID } from 'node:crypto'
-import { ensureWake } from '../../jobs/wake.ts'
+import { ensureLinkedWake } from '../../jobs/wake.ts'
 import { startHost } from '../../jobs/scheduler.ts'
 import { images } from '../protocol.ts'
 import type { ConversationStreamRequest, RuntimeRequest, RuntimeResult } from '../protocol.ts'
 
-import { id } from '../../../store/store.ts'
 import { applyRule } from '../../automations/rules.ts'
 import { launchWork } from '../../automations/automation.ts'
 import { bound, localOwner, applyConversation } from '../../conversations/actions.ts'
@@ -224,7 +223,7 @@ export async function conversationRequest(
       if (result.rouse) rouse(result.rouse)
       if (result.work || result.timer) {
         need(env, 'Missing caller environment')
-        const wake = (name: string, run: string) => ensureWake(path.join(ws.home, id(name)), run, env)
+        const wake = (_name: string, run: string) => ensureLinkedWake(ws.home, run, env)
         if (result.work) wake(result.work.name, result.work.run)
         if (result.timer) {
           const { rule, ...timer } = result.timer
@@ -322,7 +321,7 @@ export function serveConversation(request: ConversationStreamRequest, peer: Sock
   bound(store, conversation, storage)
   signal.throwIfAborted()
   // The previous Runtime could have stopped between commit and wake.
-  for (const work of store.queuedRuns(conversation)) ensureWake(path.join(ws.home, work.name), work.run, env)
+  for (const work of store.queuedRuns(conversation)) ensureLinkedWake(ws.home, work.run, env)
   return new Promise<RuntimeResult>((resolve, reject) => {
     const viewer: Viewer = {
       hear(update) {

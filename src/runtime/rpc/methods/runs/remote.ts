@@ -83,8 +83,11 @@ export async function remoteRequest(
         .update(JSON.stringify([origin, device, a.requestId]))
         .digest('hex')
     if (action === 'created') {
-      const name = existsSync(ws.home) ? lookupLaunch(ws.home, key) : undefined
-      return { value: name ? { status: 'queued', runId: runId(ws.runDir(name)) } : { status: 'unknown' } }
+      const receipt = existsSync(ws.home) ? lookupLaunch(ws.home, key) : undefined
+      if (!receipt || !ws.list.includes(receipt.name) || ws.runDir(receipt.name) !== receipt.dir)
+        return { value: { status: 'unknown' } }
+      need(runId(receipt.dir) === receipt.id, 'Run changed')
+      return { value: { status: 'queued', runId: receipt.id } }
     }
     const { team, agent } = a
     // Recheck the room under the same launch lock as the keyed start. A tool

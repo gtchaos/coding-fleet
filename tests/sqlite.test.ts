@@ -51,7 +51,7 @@ test('one profile shares global IDs across projects, including same-named tasks 
   assert.ok(!fs.existsSync(databaseFile()))
   const dirs = ['a', 'b'].map((project) => create(path.join(tmp, project)))
   for (const dir of dirs) {
-    assert.equal(lookupLaunch(path.dirname(dir), 'launch'), 'demo')
+    assert.equal(lookupLaunch(path.dirname(dir), 'launch')?.name, 'demo')
     assert.deepEqual(read(dir).tasks[1].after, ['api'])
     edit(dir, (s) => post(s, 'user', 'api', dir, undefined, 'message', { key: 'build' }))
     assert.equal(read(dir).mail[0].body, dir)
@@ -354,7 +354,7 @@ test('a retry reads the indexed receipt without replaying effects or updating th
 test('CLI batches receipts atomically and takes the next page in the same revision', (t) => {
   const r = repo(t)
   r.init()
-  const dir = path.join(r.cwd, '.git/fleet-node/demo')
+  const dir = r.runDir()
   const ids = edit(dir, (s) => Array.from({ length: 54 }, (_, i) => post(s, 'api', 'user', 'item ' + i).id))
   const foreign = edit(dir, (s) => post(s, 'user', 'api', 'wrong owner').id)
   const revision = () => loadRun(dir, 'none').revision
@@ -427,7 +427,7 @@ for (const prior of ['path', 'directory'])
     const fresh = create(home)
     assert.notEqual(loadRun(fresh).id, first.id)
     assert.equal(read(fresh).mail.length, 0)
-    assert.equal(lookupLaunch(home, 'launch'), 'demo')
+    assert.equal(lookupLaunch(home, 'launch')?.name, 'demo')
     assert.throws(() => writeRun(fresh, first.state, first), /changed/)
     fs.renameSync(home, home + '.new')
     fs.renameSync(home + '.old', home)
@@ -447,7 +447,7 @@ test('a replaced path-only Run cannot hide a surviving sibling or inherit its au
   assert.throws(() => read(bad), /Invalid Run directory/)
   fs.unlinkSync(bad)
   fs.symlinkSync(good, bad)
-  assert.equal(lookupLaunch(home, 'launch'), 'demo')
+  assert.equal(lookupLaunch(home, 'launch')?.name, 'demo')
   assert.throws(() => read(bad), /Invalid Run directory/)
 })
 
@@ -546,8 +546,9 @@ test('a populated v13 WAL upgrades once on concurrent first reads and matches a 
         db
           .prepare('SELECT * FROM ' + t)
           .all()
-          .map(({ task_folder = null, ...row }) => {
+          .map(({ task_folder = null, data_key = null, ...row }) => {
             assert.equal(task_folder, null)
+            assert.equal(data_key, null)
             return row
           }),
       ),

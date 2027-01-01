@@ -1,4 +1,3 @@
-import path from 'node:path'
 import { requireWorkers } from '../../agents/live.ts'
 import { update } from '../../store/settings.ts'
 import { stateAccess } from '../../agents/doctor.ts'
@@ -10,7 +9,7 @@ import { conversations, type ConversationOptions } from '../../store/db/conversa
 import type { DraftImage } from '../../store/images.ts'
 import type { Route } from '../../types.ts'
 import { withWriteSlot } from '../../store/lock.ts'
-import { id } from '../../store/store.ts'
+import { runDirectory } from '../../store/db/runs/run-store.ts'
 import { requireProject, workspaceHead, type workspace } from '../../store/workspace.ts'
 
 export const localOwner = 'owner'
@@ -95,8 +94,8 @@ export async function applyConversation(
       need(agent.tool !== 'native' && Object.hasOwn(adapters, agent.tool), 'Unknown agent')
       const { startWork, followWork } = await import('../orchestration/leader.ts')
       if (a.op === 'followWork') {
-        const { name } = store.follow(a.conversation, a.run, a.request)
-        const dir = path.join(ws.home, id(name))
+        store.follow(a.conversation, a.run, a.request)
+        const dir = runDirectory(ws.home, a.run)
         const value = await withWriteSlot(dir, () => followWork(ws.root, localOwner, a), signal)
         return { value, runId: value.run, wake: dir }
       }
@@ -111,8 +110,8 @@ export async function applyConversation(
           authorize: () => bound(store, a.conversation, a.storage),
         },
       )
-      const { name } = store.follow(a.conversation, value.run, a.request)
-      return { value, runId: value.run, wake: path.join(ws.home, id(name)) }
+      store.follow(a.conversation, value.run, a.request)
+      return { value, runId: value.run, wake: runDirectory(ws.home, value.run) }
     }
     case 'rename':
       return { value: store.rename(a.conversation, a.title) }

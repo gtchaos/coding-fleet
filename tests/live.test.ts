@@ -275,7 +275,7 @@ test('observe keeps live session evidence confirmed and human chat seamlessly un
   `,
   )
   r.call('run', 'start goal', '--agent', 'codex', '-f', 'demo')
-  const dir = path.join(r.cwd, '.git/fleet-node/demo')
+  const dir = r.runDir()
 
   const initial = read(dir)
   assert.match(leaderPrompt(initial, [initial.mail[0]], ''), /"action":"ack"/)
@@ -417,7 +417,7 @@ test('fleet --resume opens a user-stopped leader directly in editable chat and c
   `,
   )
   r.call('run', 'first step', '--agent', 'codex', '-f', 'demo')
-  const dir = path.join(r.cwd, '.git/fleet-node/demo')
+  const dir = r.runDir()
   edit(dir, (s) => {
     assert.ok(s.leader)
     s.leader.state = 'blocked'
@@ -1203,7 +1203,7 @@ test('closing the dashboard leaves the leader working through its turn and the m
   assert.equal(await first.exited, 0)
   assert.match(first.raw(), /The leader keeps working/)
   const name = r.call('list')[0].run,
-    dir = path.join(r.cwd, '.git/fleet-node', name)
+    dir = r.runDir(name)
   const { owner, pid, id } = readManaged(dir).leader.attempts[0]
   assert.ok(owner && pid)
   assert.equal(readManaged(dir).leader.state, 'running')
@@ -1308,7 +1308,7 @@ test('fleet stop leader ends a turn with no dashboard open and the leader stays 
   await s.see('working on it')
   s.type('\x04')
   await s.exited
-  const dir = path.join(r.cwd, '.git/fleet-node', r.call('list')[0].run)
+  const dir = r.runDir(r.call('list')[0].run)
   const { owner } = readManaged(dir).leader.attempts[0]
   assert.ok(owner)
   r.call('stop', 'leader')
@@ -1345,7 +1345,7 @@ test('Esc and Ctrl+C interrupt the leader and leave the chat ready for the next 
   await s.see('esc to interrupt')
   s.type('!sleep 15\r')
   await s.see('Local · Running')
-  const dir = path.join(r.cwd, '.git/fleet-node', r.call('list')[0].run)
+  const dir = r.runDir(r.call('list')[0].run)
   s.type('\x1b')
   // The conversation stays on screen with its editor. Nothing asks the person to act.
   const stopped = await s.see('Interrupted · send a message to continue')
@@ -1396,7 +1396,7 @@ test('attach observes the current turn and leaves its only writer running', {
   await s.see('Ask a question')
   s.type('@leader build it\r')
   await s.see('working on it')
-  const dir = path.join(r.cwd, '.git/fleet-node', r.call('list')[0].run)
+  const dir = r.runDir(r.call('list')[0].run)
   const { owner, pid } = readManaged(dir).leader.attempts[0]
   assert.ok(owner && pid)
   s.type('/attach\r')
@@ -1682,7 +1682,7 @@ test('a delayed Command Center stop cannot interrupt the next leader permission 
   timeout: 30000,
 }, async (t) => {
   const r = permissionRun(t)
-  const dir = path.join(r.cwd, '.git/fleet-node/demo')
+  const dir = r.runDir()
   const s = openScreen('node "' + cli + '" --resume demo', 120, 24, {
     cwd: r.cwd,
     env: { ...r.env, TERM: 'xterm' },
@@ -1718,7 +1718,7 @@ test('a delayed Command Center stop cannot interrupt the next leader permission 
 
 test('under --permissions ask a live leader waits for the decision a person records', { timeout: 60000 }, async (t) => {
   const r = permissionRun(t)
-  const dir = path.join(r.cwd, '.git/fleet-node/demo')
+  const dir = r.runDir()
   const host = fileURLToPath(new URL('../src/runtime/orchestration/leader-host.ts', import.meta.url))
   // With no dashboard attached the host finishes what is waiting and exits.
   for (const [choice, decision] of [
@@ -1771,7 +1771,7 @@ test('a session is handed over only while its leader is idle, and the answer nev
   )
   r.call('run', 'start goal', '--agent', 'codex', '-f', 'demo')
   r.stub('codex', slowCodex(path.join(r.tmp, 'starts'), go))
-  const dir = path.join(r.cwd, '.git/fleet-node/demo'),
+  const dir = r.runDir(),
     { PATH, HOME } = process.env
   Object.assign(process.env, { PATH: r.env.PATH, HOME: r.env.HOME })
   t.after(() => Object.assign(process.env, { PATH, HOME }))
@@ -1842,7 +1842,7 @@ for (const mode of ['Run', 'Conversation'])
       const home = path.join(r.cwd, '.git/fleet-node')
       await until(
         () => {
-          const name = fs.readdirSync(home).find((f) => /^run-[a-f0-9]{8}$/.test(f))
+          const name = fs.readdirSync(home).find((f) => /^run_[a-f0-9]{24}$/.test(f))
           if (!name) return false
           try {
             const run = readManaged(path.join(home, name)).leader

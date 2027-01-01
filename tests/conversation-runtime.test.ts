@@ -1,3 +1,4 @@
+import { runDirectory } from '../src/store/db/runs/run-store.ts'
 import { DashboardState } from '../src/tui/dashboard/state.ts'
 import { pendingWork } from '../src/tui/dashboard/work.ts'
 import { conversationScreen } from '../src/tui/dashboard/conversations.ts'
@@ -1370,7 +1371,7 @@ test('linked work checks the approved base and routes each follow-up to its own 
   assert.equal((await client.linked(conversation, snapshot.version)).runs, undefined)
   const a = snapshot.runs![0]
   await assert.rejects(client.followWork(conversation, { ...a, transferId: 'stale' }, 'bad'), /Leader changed/)
-  const release = acquire(path.join(ws.home, a.name), 'writing')!
+  const release = acquire(runDirectory(ws.home, a.run), 'writing')!
   const waiting = client.followWork(conversation, a, 'only for A', undefined, 'specific')
   try {
     // Keep the Run busy until the same Runtime answers an independent request.
@@ -1384,7 +1385,7 @@ test('linked work checks the approved base and routes each follow-up to its own 
   assert.deepEqual(await client.followWork(conversation, a, 'only for A', undefined, 'specific'), reply)
   const { read } = await import('../src/store/store.ts')
   for (const [index, run] of snapshot.runs!.entries()) {
-    const state = read(path.join(ws.home, run.name))
+    const state = read(runDirectory(ws.home, run.run))
     assert.equal(state.permissions, 'ask')
     assert.deepEqual(
       state.mail.map((m) => m.body),
@@ -1492,7 +1493,16 @@ test('reopening the source chat recovers a committed Run which lost its first wa
   const receipt = await launchWork(store, ws, 'owner', conversation, rule, 'lost')
   const open = async () => {
     const viewer = await client.watch(conversation, () => {})
+    await viewer.admitted
     viewer.detach()
+  }
+  const dir = runDirectory(ws.home, receipt.run)
+  fs.renameSync(dir, dir + '.offline')
+  try {
+    await open()
+    assert.equal(store.queuedRuns(conversation).length, 1)
+  } finally {
+    fs.renameSync(dir + '.offline', dir)
   }
   await open()
   await open()

@@ -447,7 +447,7 @@ test('advisory paths, hidden index and custom policy are distinct', (t) => {
 test('generated integration branches use the Run ID and keep accepted changes separate', (t) => {
   const r = repo(t)
   r.init({ branch: undefined })
-  const owner = runId(path.join(r.cwd, '.git/fleet-node/demo'))
+  const owner = runId(r.runDir())
   const ref = 'refs/heads/fleet/' + owner + '/integration'
   assert.equal(r.history().ref, ref)
   assert.equal(r.git(r.cwd, 'rev-parse', ref), r.base)

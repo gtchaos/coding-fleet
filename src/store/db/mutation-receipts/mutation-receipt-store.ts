@@ -4,7 +4,7 @@ import type { Message } from '../../../types.ts'
 import type { FollowUp } from '../conversations.ts'
 import { query } from '../orchestration-connection.ts'
 import { need } from '../../../governance/git.ts'
-import { homeKey } from '../runs/home.ts'
+import { dataPath, homeKey } from '../runs/home.ts'
 
 export function launchReceipt(home: string, key: string) {
   return query((db) => {
@@ -14,7 +14,10 @@ export function launchReceipt(home: string, key: string) {
         !db.prepare('SELECT 1 FROM deleted_launches WHERE home=? AND launch_key=?').get(scope, key),
         'Conversation deleted',
       )
-    return db.prepare('SELECT name FROM runs WHERE home=? AND launch_key=?').get(scope, key)?.name as string | undefined
+    const row = db
+      .prepare('SELECT id,name,COALESCE(data_key,name) AS key FROM runs WHERE home=? AND launch_key=?')
+      .get(scope, key)
+    if (row) return { id: String(row.id), name: String(row.name), dir: dataPath(home, String(row.key)) }
   })
 }
 

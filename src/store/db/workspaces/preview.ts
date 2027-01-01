@@ -35,7 +35,7 @@ export function previewRecords() {
       db.prepare(`SELECT json_extract(data,'$.worktree') AS worktree,json_extract(data,'$.retained') AS retained,json_extract(data,'$.branch') AS branch,
       json_extract(data,'$.gate') IS NOT NULL AS waiting FROM tasks WHERE run_id=?`)
     const runs = db
-      .prepare(`SELECT id,home,directory,name,task_folder,
+      .prepare(`SELECT id,home,directory,COALESCE(data_key,name) AS key,task_folder,
       json_extract(metadata,'$.root') AS root,json_extract(metadata,'$.ref') AS ref,
       json_extract(metadata,'$.leader.gate') IS NOT NULL AS waiting,
       json_extract(metadata,'$.pr.head') AS published,
@@ -51,7 +51,7 @@ export function previewRecords() {
           root,
           home: String(home),
           homeIdentity: homeIdentity as string | undefined,
-          name: String(row.name),
+          key: String(row.key),
           identity: String(row.directory),
           task: projectedTask(db, String(row.id), root, row.task_folder),
           decisions: Number(row.waiting) + workers.filter((t) => t.waiting).length,
