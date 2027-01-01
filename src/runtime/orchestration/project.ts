@@ -39,6 +39,13 @@ export function selectMembers(parent: string, value: string) {
   return names
 }
 
+export function memberSelection(parent: string, members: string) {
+  return selectMembers(parent, members).map((name) => {
+    const root = path.join(parent, name)
+    return [name, identity(root), identity(path.join(root, '.git'))]
+  })
+}
+
 function sourceRoot(parent: string, name: string) {
   const root = path.join(parent, name)
   identity(root)

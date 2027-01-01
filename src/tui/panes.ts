@@ -103,6 +103,7 @@ export function terminalPanes(ui: Workspace) {
     blur()
     native = key
     ui.refresh()
+    return terminals.get(key)!.admitted
   }
   function detachWorkers() {
     discovery++
@@ -237,6 +238,12 @@ export function terminalPanes(ui: Workspace) {
     targets,
     detachedTargets,
     detachWorkers,
+    detachAll() {
+      blur()
+      discovery++
+      for (const screen of terminals.values()) screen.detach()
+      terminals.clear()
+    },
     local: localPanes,
     workerAddress: workerPane,
     enter: enterTerminal,

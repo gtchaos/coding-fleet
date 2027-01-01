@@ -34,11 +34,16 @@ export function runClient(ws: ReturnType<typeof workspace>) {
   let cache: { dir: string; state: Run; version: string; positions: Map<string, string> } | undefined
   let sequence = 0
   let frame: { dir: string; version: string; state: Run; history: RowDetail['history'] } | undefined
-  function call(payload: Payload<keyof RunArgs | 'catalog' | 'list' | 'usage' | 'create'>, name?: string) {
+  function call(
+    payload: Payload<keyof RunArgs | 'catalog' | 'navigation' | 'list' | 'usage' | 'create'>,
+    name?: string,
+  ) {
     const {
       method,
       args: { dir = '' },
     } = payload
+    if (method === 'navigation' && (process.env.FLEET_ROLE || process.env.FLEET_TURN))
+      throw Error('Only a user can browse workspaces')
     const wakeEnv =
       method === 'create' || method === 'decision' || (method === 'chat' && name === 'leader') ? cleanEnv() : undefined
     return callRuntime({
@@ -106,6 +111,18 @@ export function runClient(ws: ReturnType<typeof workspace>) {
     },
     watch(dir: string) {
       return watchRuntime({ method: 'watch', runId: runId(dir), workspace: ws, run: basename(dir), args: { dir } })
+    },
+    origin: expectedOrigin,
+    async navigation() {
+      return (await call({ method: 'navigation', args: {} })).value as ReturnType<
+        typeof import('../workspaces/navigation.ts').localNavigation
+      >
+    },
+    async validate(target: import('../workspaces/navigation.ts').Destination, run?: string) {
+      if (expectedOrigin !== target.root) throw Error('Workspace changed')
+      const { value } = await call({ method: 'navigation', args: { target, run } })
+      if (run) remember(String(value), run)
+      return value as string | undefined
     },
     async catalog() {
       return (await call({ method: 'catalog', args: { dir: '' } })).value as ReturnType<typeof runCatalog> & {

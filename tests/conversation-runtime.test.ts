@@ -1188,6 +1188,13 @@ test('the dashboard resumes a Conversation, redraws permission and stream events
   await screen.see('Open a conversation')
   screen.type('\r')
   await screen.see('Run command: pwd')
+  screen.type('\x1b')
+  await screen.see('Decision pending')
+  screen.type('/activity\r')
+  await screen.see('Decision · ' + conversation.slice(-8))
+  assert.equal(fs.existsSync(finish + 'answers'), false)
+  screen.type('\r')
+  await screen.see('Run command: pwd')
   screen.type('\x1b[B\r')
   await until(() => fs.existsSync(finish + 'answers'), 'the decision')
   assert.equal(fs.readFileSync(finish + 'answers', 'utf8'), 'decline\n')
@@ -2341,4 +2348,82 @@ test('Git Devices cannot list, stream or operate a Conversation saved before git
     local.history(conversation)?.map((item) => item.body),
     ['folder private'],
   )
+})
+
+test('workspace sessions keep two busy Codex conversations and their late replies on distinct roots', {
+  skip: !typesKeys,
+  timeout: 45000,
+}, async (t) => {
+  const { r, client, agent, finish, started, saved } = setup(t)
+  const sibling = path.join(r.tmp, 'sibling')
+  fs.mkdirSync(sibling)
+  const other = conversationClient(workspace(sibling))
+  const a = await client.send('alpha request', { agent }, 'alpha')
+  const b = await other.send('beta request', { agent }, 'beta')
+  await until(() => started().length === 2, 'two native turns')
+  const identities = () => query((db) => db.prepare('SELECT id,session FROM conversations ORDER BY id').all())!
+  const before = identities()
+  assert.equal(new Set(before.map((row) => row.session)).size, 2)
+  const screen = openScreen('node "' + cli + '"', 128, 28, {
+    cwd: r.cwd,
+    env: { ...r.env, TERM: 'xterm', NO_COLOR: '1' },
+  })
+  t.after(() => screen.child.kill())
+  await screen.see('Ask Fleet anything')
+  screen.type('/workspace\r')
+  await screen.see('Workspaces')
+  screen.type('\t')
+  const sessions = await screen.see('codex · alpha request')
+  assert.match(sessions, /codex · beta request/)
+  screen.type('alpha\r')
+  await screen.see('❯ alpha request')
+  screen.type('alpha draft\x18w')
+  await screen.see('Workspaces')
+  screen.type('\t')
+  await screen.see('codex · beta request')
+  screen.type('beta\r')
+  assert.doesNotMatch(await screen.see('❯ beta request'), /alpha draft/)
+  screen.type('beta draft')
+  fs.writeFileSync(finish + '1', '')
+  assert.doesNotMatch(await screen.see('Re: beta request'), /alpha request/)
+  await until(() => saved.history(a.conversation)?.some((item) => item.from === 'agent'), 'the offscreen reply')
+  screen.type('\x18w')
+  await screen.see('Workspaces')
+  screen.type('repo\r')
+  assert.match(await screen.see('alpha draft'), /Re: alpha request/)
+  screen.type('\x18w')
+  await screen.see('Workspaces')
+  screen.type('sibling\r')
+  assert.match(await screen.see('beta draft'), /Re: beta request/)
+  assert.equal((await other.summary(b.conversation))?.title, 'beta request')
+  assert.deepEqual(identities(), before)
+  assert.equal(started().length, 2)
+  screen.type('\x03\x04')
+  assert.equal(await screen.exited, 0)
+})
+
+test('after git init the local picker opens the original folder Conversation with its own draft', {
+  skip: !typesKeys,
+  timeout: 35000,
+}, async (t) => {
+  const { r, client, agent, finish, saved } = setup(t)
+  fs.writeFileSync(finish + '1', '')
+  const { conversation } = await client.send('folder question', { agent }, 'original')
+  await until(() => saved.history(conversation)?.some((item) => item.from === 'agent'), 'first folder answer')
+  r.git(r.cwd, 'init', '-q')
+  const screen = openScreen('node "' + cli + '"', 120, 28, {
+    cwd: r.cwd,
+    env: { ...r.env, TERM: 'xterm', NO_COLOR: '1' },
+  })
+  t.after(() => screen.child.kill())
+  await screen.see('Ask Fleet anything')
+  screen.type('/resume\r')
+  assert.match(await screen.see('Open a conversation'), /folder question.*Folder/)
+  screen.type('\r')
+  await screen.see('Re: folder question')
+  screen.type('only here')
+  await screen.see('only here')
+  screen.type('\x03\x04')
+  assert.equal(await screen.exited, 0)
+  assert.equal(saved.list().length, 1)
 })

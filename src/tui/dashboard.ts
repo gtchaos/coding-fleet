@@ -1,6 +1,8 @@
+import { bookmarks, workspacePicker, type Selection } from './dashboard/workspaces.ts'
+import type { Place } from '../runtime/workspaces/navigation.ts'
 import { views } from './runtime.ts'
 import { inspector, type ForkTarget } from '../runtime/rpc/client.ts'
-import { workspace, workspaceHead } from '../store/workspace.ts'
+import { workspaceHead } from '../store/workspace.ts'
 import { Sidebar, sideWidth, sidebarMin } from './sidebar.ts'
 import { teamBoard } from './board.ts'
 import { conversation, panel, type Choice, type Conversation } from './chat.ts'
@@ -49,20 +51,7 @@ interface DashboardOptions {
   reconnect?: { target: string; attempt: string } | ForkTarget
 }
 
-/** Build the dashboard's parts, then draw them. What each part does lives in its own module under dashboard/. */
-export async function dashboard({ dir, repo, cmd, options, startInChat, reconnect }: DashboardOptions) {
-  const ws = workspace(repo)
-  const runtime = views.runClient(ws)
-  const catalog = await runtime
-    .catalog()
-    .catch(() => ({ names: [] as string[], prior: [], permissions: undefined, access: 'Cannot inspect Fleet state' }))
-  const draftAgent = dir ? undefined : views.choose(repo, { ...options, catalog }, true)
-  const saved = dir ? await runtime.screen(dir) : undefined
-  const ui = new DashboardState({ repo, cmd, dir, options, catalog, draftAgent, saved })
-  if (startInChat === 'leader' ? ui.snapshot.leader : startInChat) ui.chat = ui.row ? channel(ui.row) : ''
-  if (dir) delete ui.options.members
-  if (dir) ui.unread = unreadMail(ui.snapshot.mail ?? [], runtime.positions(dir))
-
+export async function dashboard(initial: DashboardOptions) {
   const bindings = getKeybindings()
   bindings.setUserBindings({
     ...bindings.getUserBindings(),
@@ -71,6 +60,99 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
   // In the alternate screen, disabling mouse reporting turns wheel gestures into ↑↓ on
   // some terminals. Let Pi route wheel events to the ScrollView and keep ↑↓ for history.
   const tui = new TuiAltScreen(new ProcessTerminal(), true, undefined, { mouse: true, wheelScrollLines: 'auto' })
+  const history = bookmarks()
+  let switching = false
+  let exiting = false
+  async function navigate(target: Selection, from: Place) {
+    const previous = current
+    if (switching || exiting) return
+    switching = true
+    try {
+      const options = {
+        ...initial.options,
+        publish: undefined,
+        key: undefined,
+        run: undefined,
+        members: undefined,
+      }
+      const next = await buildView(
+        { repo: target.place.path, dir: '', cmd: initial.cmd, options, startInChat: true },
+        tui,
+        history,
+        navigate,
+        target,
+      )
+      if (exiting) {
+        next.dispose()
+        return
+      }
+      try {
+        previous.save(from)
+      } catch (error) {
+        next.dispose()
+        throw error
+      }
+      previous.dispose()
+      current = next
+      current.activate()
+    } finally {
+      switching = false
+    }
+  }
+  let current = await buildView(initial, tui, history, navigate)
+  const quit = () => {
+    exiting = true
+    void current.quit()
+  }
+  process.once('exit', () => current.restore())
+  stdin.once('end', quit)
+  for (const signal of ['SIGTERM', 'SIGHUP', 'SIGINT']) process.on(signal, quit)
+  tui.addInputListener((raw) => {
+    if (isKeyRelease(raw) || tui.hasOverlay()) return
+    return switching || current.handle(raw) ? { consume: true } : undefined
+  })
+  function retheme(colors: TerminalColors) {
+    adopt(colors)
+    current.restyle()
+  }
+  const askColors = () => void tui.queryTerminalColors({ timeoutMs: 1000, onLateReply: retheme }).then(retheme)
+  tui.onTerminalColorSchemeChange(askColors)
+  tui.setTerminalColorSchemeNotifications(true)
+  tui.start()
+  askColors()
+  current.activate()
+}
+
+// One generation owns its clients and callbacks. Only the active generation may draw or take input.
+async function buildView(
+  { dir, repo, cmd, options, startInChat, reconnect }: DashboardOptions,
+  tui: TuiAltScreen,
+  history: ReturnType<typeof bookmarks>,
+  navigate: (target: Selection, from: Place) => Promise<void>,
+  target?: Selection,
+) {
+  let active = false
+  const ws = views.navigationWorkspace(repo, target?.thread ? target.place.root : undefined)
+  const runtime = views.runClient(ws)
+  const selected = target?.thread
+  if (target) dir = (await runtime.validate(target.place, selected?.run ? selected.id : undefined)) ?? ''
+  const catalog = await runtime
+    .catalog()
+    .catch(() => ({ names: [] as string[], prior: [], permissions: undefined, access: 'Cannot inspect Fleet state' }))
+  const blank = target && (!selected || selected.pane) ? history.blank(target.place) : undefined
+  if (blank?.members) options.members = blank.members
+  const draftAgent = dir ? undefined : (blank?.agent ?? views.choose(repo, { ...options, catalog }, true))
+  const saved = dir ? await runtime.screen(dir) : undefined
+  const ui = new DashboardState({ repo, cmd, dir, options, catalog, draftAgent, saved })
+  ui.choosePermissions = blank?.ask ?? false
+  if (blank?.managed) {
+    ui.managedDraft = true
+    ui.notice = 'Run draft · automatic publication disabled'
+  }
+  if (startInChat === 'leader' ? ui.snapshot.leader : startInChat) ui.chat = ui.row ? channel(ui.row) : ''
+  if (dir) delete ui.options.members
+  if (dir) ui.unread = unreadMail(ui.snapshot.mail ?? [], runtime.positions(dir))
+
   const side = new Sidebar()
   const rows = () => Math.max(1, stdout.rows)
   // Keep Git off the streaming redraw path.
@@ -149,13 +231,47 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
     nav,
     decisions,
     forking,
+    restoreBlank() {
+      const blank = target && history.blank(target.place)
+      if (!blank) return
+      ui.options.members = blank.members
+      ui.choosePermissions ||= blank.ask
+      ui.managedDraft = blank.managed
+      return blank.agent
+    },
   })
-  const chats = chatThreads(ui, { ...host, create: () => conversation(tui, repo, parts) })
+  const chats = chatThreads(ui, {
+    ...host,
+    create: () => {
+      const talk = conversation(tui, repo, parts)
+      if (target) history.restore(target.place, ui.thread?.id ?? runtime.runId(ui.dir), ui.chat, talk)
+      return talk
+    },
+  })
   const status = statusLine(ui, { ...host, side, panes, run, chats, decisions, directory, branch })
   const sessions = nativeSessions(ui, { ...host, tui, runtime, monitor, panes, nav, run })
   const command = (text: string) => commands.run(text)
   const compose = composer(ui, { ...host, runtime, panes, tools, work, nav, run, chats, command })
+  const picker = workspacePicker(ui, {
+    ...host,
+    runtime,
+    history,
+    work,
+    open: async (target, from) => {
+      const selected = target.thread
+      if (selected && ui.thread?.id === selected.id) {
+        await runtime.validate(target.place)
+        await ui.thread.watch()
+        decisions.reopen()
+        draw()
+        return
+      }
+      if (chats.runningShells().length) throw Error('Wait for the local command or stop it with /ps')
+      await navigate(target, from)
+    },
+  })
   const commands = commandHandlers(ui, {
+    picker,
     folder: !ws.repository,
     ...host,
     runtime,
@@ -171,7 +287,19 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
     compose,
   })
   const team = teamKeys(ui, { ...host, runtime, side, board, work, nav, run, sessions })
-  const keys = chatKeys(ui, { ...host, side, panes, board, nav, run, chats, decisions, status, team })
+  const keys = chatKeys(ui, {
+    ...host,
+    workspace: picker.workspace,
+    side,
+    panes,
+    board,
+    nav,
+    run,
+    chats,
+    decisions,
+    status,
+    team,
+  })
 
   function sideLines() {
     const list = status.sidebarRows()
@@ -240,9 +368,9 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
           ? 'Ask Fleet anything'
           : 'Ask Fleet anything · ' + ((ui.thread?.workMode ?? ui.catalog.workMode) === 'workers' ? 'Workers' : 'Self')
     syncLive(row, talk)
-    if (ui.thread && !side.focused && talk.scroll.isFollowingEnd) ui.thread.markRead()
+    if (!ui.menu && ui.thread && !side.focused && talk.scroll.isFollowingEnd) ui.thread.markRead()
     const marker = ui.unread.get(row.task)
-    if (!ui.changed() && !side.focused && talk.scroll.isFollowingEnd && marker) {
+    if (!ui.menu && !ui.changed() && !side.focused && talk.scroll.isFollowingEnd && marker) {
       const destination = ui.dir
       ui.unread.delete(row.task)
       work.track(
@@ -286,6 +414,7 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
     return talk.input ?? (ui.locked() ? lockedChat : talk.editor)
   }
   function draw() {
+    if (!active) return
     run.bindDeferredLeader()
     const narrow = side.focused && stdout.columns < sidebarMin
     const terminal = panes.current
@@ -328,6 +457,7 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
     draw()
   }
   function refresh() {
+    if (!active) return
     if (board.reading || ui.confirm || ui.input) return
     if (!ui.dir) {
       draw()
@@ -337,17 +467,42 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
     monitor.schedule(0)
   }
 
-  await run.join()
-  if (reconnect && 'name' in reconnect) {
-    panes.enter(reconnect.name, undefined, reconnect.attempt)
-  } else if (reconnect) {
-    const next = ui.data.tasks.findIndex((row) => row.task === reconnect.target && row.attempt === reconnect.attempt)
-    const address = next >= 0 && panes.workerAddress(ui.data.tasks[next])
-    if (!address) throw Error('Session already attached elsewhere or terminal closed')
-    nav.openChat(next)
-    panes.enter(undefined, address)
+  try {
+    if (selected?.participant) {
+      const index = ui.data.tasks.findIndex(
+        (row) => row.task === selected.participant && (!selected.attempt || row.attempt === selected.attempt),
+      )
+      if (index < 0) throw Error('Session changed. Reopen the picker.')
+      nav.openChat(index)
+    }
+    await run.join(!!target)
+    if (reconnect && 'name' in reconnect) {
+      panes.enter(reconnect.name, undefined, reconnect.attempt)
+    } else if (reconnect) {
+      const next = ui.data.tasks.findIndex((row) => row.task === reconnect.target && row.attempt === reconnect.attempt)
+      const address = next >= 0 && panes.workerAddress(ui.data.tasks[next])
+      if (!address) throw Error('Session already attached elsewhere or terminal closed')
+      nav.openChat(next)
+      panes.enter(undefined, address)
+    }
+    run.bindLive()
+    if (selected?.pane) {
+      if (!tools.local().some((tool) => tool.tool === selected.pane)) throw Error('Terminal outside available agents')
+      if (!(await panes.enter(selected.pane, selected.id))) throw Error('Terminal no longer available')
+    } else if (selected && !selected.run) {
+      const saved = await run.client.summary(selected.id)
+      if (!saved || saved.conversation !== selected.id) throw Error('Conversation unavailable')
+      await run.openConversation(saved)
+    }
+    if (target) {
+      await monitor.leader?.admitted
+      await runtime.validate(target.place, selected?.run ? selected.id : undefined)
+      if (!run.connected) throw Error('Session disconnected. Reopen the picker.')
+    }
+  } catch (error) {
+    run.dispose()
+    throw error
   }
-  run.bindLive()
 
   function restore() {
     panes.blur()
@@ -387,9 +542,6 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
       )
     if (ui.data.pr) stdout.write(prLink(ui.data.pr) + '\n')
   }
-  process.once('exit', restore)
-  stdin.once('end', run.quit)
-  for (const signal of ['SIGTERM', 'SIGHUP', 'SIGINT']) process.on(signal, run.quit)
   function show(choice: Choice) {
     ui.menu = {
       ...choice,
@@ -399,21 +551,23 @@ export async function dashboard({ dir, repo, cmd, options, startInChat, reconnec
       }),
     }
   }
-  tui.addInputListener((raw) => {
-    if (isKeyRelease(raw) || tui.hasOverlay()) return
-    return keys.handle(raw) ? { consume: true } : undefined
-  })
-  // The terminal says what its colours are after the first frame, and again when its theme changes. What was drawn
-  // without them is drawn again.
-  function retheme(colors: TerminalColors) {
-    adopt(colors)
-    for (const talk of ui.conversations.values()) talk.restyle()
-    draw()
+  return {
+    activate() {
+      active = true
+      draw()
+    },
+    save: (place: Place) => history.save(place, ui, runtime),
+    dispose() {
+      active = false
+      ui.activeChat?.setLive()
+      run.dispose()
+    },
+    quit: run.quit,
+    restore,
+    handle: keys.handle,
+    restyle() {
+      for (const talk of ui.conversations.values()) talk.restyle()
+      draw()
+    },
   }
-  const askColors = () => void tui.queryTerminalColors({ timeoutMs: 1000, onLateReply: retheme }).then(retheme)
-  tui.onTerminalColorSchemeChange(askColors)
-  tui.setTerminalColorSchemeNotifications(true)
-  tui.start()
-  askColors()
-  draw()
 }

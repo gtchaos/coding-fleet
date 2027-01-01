@@ -116,7 +116,7 @@ test('a blank terminal and native CLI work with no Git or Run', { skip: !typesKe
   assert.deepEqual(fs.readdirSync(r.cwd), [])
 })
 
-test('folder chat survives a restart, stays private to its real path and remains readable after git init', (t) => {
+test('folder chat survives a restart, stays private to its real path and remains readable after git init', async (t) => {
   const r = folders(t)
   r.stub(
     'codex',
@@ -149,6 +149,18 @@ test('folder chat survives a restart, stays private to its real path and remains
   r.git(r.cwd, '-c', 'user.email=t@example.test', '-c', 'user.name=T', 'commit', '-qm', 'first', '--allow-empty')
   assert.equal(r.call('list')[0].run, 'demo')
   assert.equal(r.call('history', '-f', 'demo').base, '')
+  if (typesKeys) {
+    const screen = openScreen('node "' + cli + '"', 120, 28, { cwd: r.cwd, env: { ...r.env, TERM: 'xterm' } })
+    t.after(() => screen.child.kill())
+    await screen.see('Ask Fleet anything')
+    screen.type('/resume\r')
+    assert.match(await screen.see('Open a run'), /hello.*demo.*Folder/)
+    screen.type('\r')
+    await screen.see('offline answer')
+    screen.type('\x04')
+    assert.equal(await screen.exited, 0)
+    assert.equal(r.call('history', '-f', 'demo').base, '')
+  }
 })
 
 test('folder TUI resumes the original native conversation across launches without Git', {

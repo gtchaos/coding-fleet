@@ -74,6 +74,7 @@ export type WorkspaceArgs = {
   access: { committed: boolean }
   list: { dir?: string }
   catalog: { dir?: string }
+  navigation: { dir?: string; target?: import('../workspaces/navigation.ts').Destination; run?: string }
   usage: { dir?: string; scope?: UsageScope }
   storage: { action: string; target?: string; confirm?: boolean }
   create: Policy & {

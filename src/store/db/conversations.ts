@@ -1049,51 +1049,8 @@ export function conversations(
   function list(id?: string): ConversationSummary[] {
     checkWorkspace()
     return (
-      query((db) =>
-        db
-          .prepare(`SELECT c.id,c.route,c.native_scope,c.paused,c.title,c.work_mode,c.permissions,a.phase,last.created_at,
-      first.automation_id,coalesce(rule.instruction,first.body) AS opening,
-      CASE WHEN a.id IS NULL AND c.paused=0 THEN ${hasQueuedInput} END AS queued
-      FROM conversations c
-      JOIN conversation_items first ON first.sequence=(
-        SELECT min(sequence) FROM conversation_items WHERE conversation_id=c.id)
-      LEFT JOIN automations rule ON rule.id=first.automation_id
-      JOIN conversation_items last ON last.sequence=(
-        SELECT max(sequence) FROM conversation_items WHERE conversation_id=c.id)
-      LEFT JOIN conversation_attempts a ON a.conversation_id=c.id AND ${activeTurn}
-      WHERE c.origin_root_id IN (?,?) AND c.owner=? ${id === undefined ? '' : 'AND c.id=?'} ORDER BY last.sequence DESC`)
-          .all(scope, historyScope(), owner, ...(id === undefined ? [] : [id]))
-          .map((row): ConversationSummary => {
-            const opening = String(row.opening ?? '')
-            const prefix = row.automation_id ? 'Automation ' + String(row.id).slice(-8) + ' · ' : ''
-            const paused = row.paused !== 0
-            let state: ConversationSummary['state']
-            if (row.phase === 'uncertain' || row.phase === 'mismatch') state = row.phase
-            else if (row.phase) state = 'running'
-            else if (paused) state = 'paused'
-            else state = row.queued ? 'queued' : 'idle'
-            return {
-              conversation: String(row.id),
-              route: row.route === null ? undefined : String(row.route),
-              storage: row.native_scope === null ? undefined : String(row.native_scope),
-              paused,
-              workMode: row.work_mode === 'workers' ? 'workers' : 'self',
-              opening,
-              permissions: row.permissions === 'auto' ? 'auto' : 'ask',
-              title:
-                row.title === null
-                  ? (prefix + opening)
-                      .trim()
-                      .split(/[\r\n]/, 1)[0]
-                      .trim()
-                      .slice(0, 180)
-                      .toWellFormed()
-                  : String(row.title),
-              updatedAt: itemTime(row.created_at),
-              state,
-            }
-          }),
-      ) ?? []
+      query((db) => conversationIndex(db, owner, [scope, historyScope()], id).map(({ root, ...summary }) => summary)) ??
+      []
     )
   }
 
@@ -1525,4 +1482,54 @@ export function conversations(
     },
     settle,
   }
+}
+
+// The local dashboard may browse the owner's profile. Device and thread requests always pass their verified roots.
+export function conversationIndex(db: DatabaseSync, owner: string, roots?: [string, string], id?: string) {
+  const filter = (roots ? 'AND c.origin_root_id IN (?,?)' : '') + (id === undefined ? '' : ' AND c.id=?')
+  const args = [...(roots ?? []), ...(id === undefined ? [] : [id])]
+  return db
+    .prepare(`SELECT c.origin_root_id,c.id,c.route,c.native_scope,c.paused,c.title,c.work_mode,c.permissions,a.phase,last.created_at,
+      first.automation_id,coalesce(rule.instruction,first.body) AS opening,
+      CASE WHEN a.id IS NULL AND c.paused=0 THEN ${hasQueuedInput} END AS queued
+      FROM conversations c
+      JOIN conversation_items first ON first.sequence=(
+        SELECT min(sequence) FROM conversation_items WHERE conversation_id=c.id)
+      LEFT JOIN automations rule ON rule.id=first.automation_id
+      JOIN conversation_items last ON last.sequence=(
+        SELECT max(sequence) FROM conversation_items WHERE conversation_id=c.id)
+      LEFT JOIN conversation_attempts a ON a.conversation_id=c.id AND ${activeTurn}
+      WHERE c.owner=? ${filter} ORDER BY last.sequence DESC`)
+    .all(owner, ...args)
+    .map((row): ConversationSummary & { root: string } => {
+      const opening = String(row.opening ?? '')
+      const prefix = row.automation_id ? 'Automation ' + String(row.id).slice(-8) + ' · ' : ''
+      const paused = row.paused !== 0
+      let state: ConversationSummary['state']
+      if (row.phase === 'uncertain' || row.phase === 'mismatch') state = row.phase
+      else if (row.phase) state = 'running'
+      else if (paused) state = 'paused'
+      else state = row.queued ? 'queued' : 'idle'
+      return {
+        root: String(row.origin_root_id),
+        conversation: String(row.id),
+        route: row.route === null ? undefined : String(row.route),
+        storage: row.native_scope === null ? undefined : String(row.native_scope),
+        paused,
+        workMode: row.work_mode === 'workers' ? 'workers' : 'self',
+        opening,
+        permissions: row.permissions === 'auto' ? 'auto' : 'ask',
+        title:
+          row.title === null
+            ? (prefix + opening)
+                .trim()
+                .split(/[\r\n]/, 1)[0]
+                .trim()
+                .slice(0, 180)
+                .toWellFormed()
+            : String(row.title),
+        updatedAt: itemTime(row.created_at),
+        state,
+      }
+    })
 }

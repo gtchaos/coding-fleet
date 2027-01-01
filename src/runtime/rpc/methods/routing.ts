@@ -130,7 +130,14 @@ async function route(
     shutdown.throwIfAborted()
     return { value: await storage(workspace, req.args, signal) }
   }
-  if (method === 'access' || method === 'catalog' || method === 'create' || method === 'list' || method === 'usage') {
+  if (
+    method === 'access' ||
+    method === 'catalog' ||
+    method === 'navigation' ||
+    method === 'create' ||
+    method === 'list' ||
+    method === 'usage'
+  ) {
     const { workspaceRequest } = await import('./runs/dashboard.ts')
     shutdown.throwIfAborted()
     return workspaceRequest(req, signal)

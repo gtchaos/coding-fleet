@@ -2,13 +2,15 @@
 
 ## Unreleased
 
+- Switch workspaces with `/workspace` or Ctrl+X W. Keep drafts in this window, browse sessions by tool and find pending decisions in `/activity`. Tab in `/resume` searches the current workspace, its Project when available or the whole local profile.
+
 - After `git init`, a newly paired Git Device can no longer read or continue earlier folder Conversations. Local history stays available. Fleet rejects queued Git Device messages addressed to those earlier chats.
 
-- Run lists, lookups and launch retries now respect the checkout that started the Run. Use `--repo PATH` to select that checkout. Linked worktrees still share the same pool of Run names and launch keys.
+- Run lists, lookups and launch retries now respect the checkout that started the Run. Use `--repo PATH` to select that checkout. Separate workspaces can reuse Run names and launch keys.
 
 - **Device registry format 2.** New Git pairings and the first authenticated request from an existing Git Device pin its checkout’s Git directory. Existing permissions and expiry stay unchanged. Reconnect each Git Device to resume its queued work. Older builds cannot read the converted registry. See the [Server upgrade notes](docs/remote.md).
 
-- **Store schema 19.** Close older builds and keep a matching backup before opening a profile from v0.8.0. New Runs store their files under the global Run ID. Existing directories stay in place. Keep using `--run NAME` or `-f NAME` to select a Run.
+- **Store schema 20 requires a fresh profile.** Keep older profiles and backups with the matching build. Runs store their files under the global Run ID. Keep using `--run NAME` or `-f NAME` to select a Run.
 - Plans can omit `branch` for an independent `fleet/<run-id>/integration` branch. An explicit integration branch cannot be claimed by another Run.
 
 - New worker branches use `fleet/<run-id>/tasks/<task-id>` and new multi-repository task branches use `fleet/<run-id>/project`. Fleet also uses the Run ID for new worker checkout parents and independent forks. Existing branches and checkouts stay in place. Use the recorded branch and path in `fleet history --json` instead of constructing them from a Run name.

@@ -86,6 +86,7 @@ export function teamBoard(
           '!command    Run locally · Ctrl+C interrupt · Ctrl+R history',
           'F2          View Needs You or active agents when shown',
           'Ctrl+X A    Focus Command Center · ? actions · → or Esc returns to chat',
+          'Ctrl+X W    Switch workspaces with a draft',
           'Ctrl+X J    Worker terminal / chat · Ctrl+X F Fleet',
           '@agent      Open a teammate or installed CLI · add a message to assign work',
           '←           Focus Command Center at an empty prompt',

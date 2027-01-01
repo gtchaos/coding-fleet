@@ -92,8 +92,10 @@ export class DashboardState {
   get blank() {
     return !this.dir && !this.thread
   }
+  choosePermissions = false
+  managedDraft = false
   get startsConversation() {
-    return this.blank && !this.options.members && !this.options.publish
+    return this.blank && !this.managedDraft && !this.options.members && !this.options.publish
   }
   chat = ''
   conversations = new Map<string, Conversation>()

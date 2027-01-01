@@ -25,12 +25,13 @@ interface Deps extends Pick<Host, 'draw' | 'refresh'> {
   decisions: ReturnType<typeof decisionPrompts>
   /** Whether the dashboard opens on a new fork's terminal. */
   forking: boolean
+  restoreBlank: () => Route | undefined
 }
 
 /** The Run on screen: joining and leaving it, its leader's live turn, and what a person asks of it. */
 export function runSession(
   ui: DashboardState,
-  { runtime, client, monitor, panes, board, work, nav, decisions, forking, draw, refresh }: Deps,
+  { runtime, client, monitor, panes, board, work, nav, decisions, forking, restoreBlank, draw, refresh }: Deps,
 ) {
   // While a dashboard has the run open, nobody needs a notification about it.
   function watchRun(target: string) {
@@ -38,8 +39,8 @@ export function runSession(
   }
   let visit: Awaited<ReturnType<typeof watchRun>>
   /** Join the Run the dashboard starts with. */
-  async function join() {
-    visit = await watchRun(ui.dir)
+  async function join(strict = false) {
+    visit = strict && ui.dir && ui.cmd === 'tui' ? await runtime.watch(ui.dir) : await watchRun(ui.dir)
     ui.absent = away(visit?.since, ui.snapshot)
   }
   function leave() {
@@ -197,6 +198,7 @@ export function runSession(
     ui.dir = ''
     setDraftAgent(agent)
     delete ui.options.members
+    ui.managedDraft = false
     ui.thread = thread
     ui.row.goal = thread.title
     ui.row.state = thread.queued ? 'queued' : 'idle'
@@ -216,9 +218,11 @@ export function runSession(
     if (draft) ui.conversations.set(ui.chat, draft)
   }
   function resetComposer(agent?: Route) {
+    ui.managedDraft = false
+    const previous = restoreBlank()
     clearRun()
     ui.dir = ''
-    setDraftAgent(agent ?? views.choose(ui.repo, { ...ui.options, catalog: ui.catalog }, true))
+    setDraftAgent(agent ?? previous ?? views.choose(ui.repo, { ...ui.options, catalog: ui.catalog }, true))
     draw()
   }
   /** Whether the leader has a turn under way that a person can stop. One they already stopped is on its way out. */
@@ -259,6 +263,16 @@ export function runSession(
   }
   return {
     join,
+    get connected() {
+      return (!visit || visit.connected) && (!monitor.leader || monitor.leader.connected) && !ui.thread?.disconnected
+    },
+    dispose() {
+      quitting = true
+      ui.navigation++
+      monitor.close()
+      panes.detachAll()
+      leave()
+    },
     observedSnapshot,
     applyView,
     bindLive,

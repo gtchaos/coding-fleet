@@ -188,6 +188,7 @@ export interface Choice {
   stop?: (value: string) => void
   explain?: true
   requireEnter?: true
+  cycle?: (direction: number) => void
   masked?: boolean
 }
 export interface Parts {
@@ -212,6 +213,9 @@ class SearchPicker extends Input {
     super({ prompt: '  / ', placeholder: choice.search, placeholderStyle: muted })
     this.choice = choice
     this.list = this.matches('')
+  }
+  setSelectedIndex(index: number) {
+    this.list.setSelectedIndex(index)
   }
   private matches(query: string) {
     const { items, current, pick } = this.choice
@@ -243,7 +247,10 @@ class SearchPicker extends Input {
     if (previous !== this.getValue()) this.list = this.matches(this.getValue().trim())
   }
   override render(width: number) {
-    return [...super.render(width), ...this.list.render(width)]
+    const rows = [...super.render(width), ...this.list.render(width)]
+    const detail = this.choice.explain && this.list.getSelectedItem()?.description
+    if (detail && width < 72) rows.push(...new Text(muted(prose(detail)), 2, 0).render(width).slice(0, 3))
+    return rows
   }
 }
 
@@ -480,7 +487,17 @@ export function conversation(tui: TUI, cwd: string, parts: Parts) {
   })
   stream.addChild(log)
   stream.addChild(live)
-  const scroll = new ScrollView(stream, { follow: 'end', primary: true, scrollbar: 'hidden' })
+  class Transcript extends ScrollView {
+    position?: number
+    override updateLayout(height: number, viewport: number, render: () => void) {
+      super.updateLayout(height, viewport, render)
+      if (this.position !== undefined) {
+        this.scrollTo(this.position, { disableFollow: true })
+        this.position = undefined
+      }
+    }
+  }
+  const scroll = new Transcript(stream, { follow: 'end', primary: true, scrollbar: 'hidden' })
   const composer = (agents?: Parts['agents'], literal = false) => {
     const field = new Composer(tui, { borderColor: muted, selectList: listTheme }, { paddingX: 2 })
     if (literal) {
@@ -565,6 +582,7 @@ export function conversation(tui: TUI, cwd: string, parts: Parts) {
     editor,
     scroll,
     expanded,
+    drafts,
     shell,
     get inlineStatus() {
       return inlineStatus && inlineStatus + statusDetail()
@@ -603,7 +621,7 @@ export function conversation(tui: TUI, cwd: string, parts: Parts) {
       return choices instanceof SelectList ? choices.getSelectedItem()?.value : undefined
     },
     highlight(index: number) {
-      if (choices instanceof SelectList) choices.setSelectedIndex(index)
+      choices?.setSelectedIndex(index)
     },
     get filtering() {
       return choices instanceof SearchPicker && !!choices.getValue()
@@ -648,7 +666,7 @@ export function conversation(tui: TUI, cwd: string, parts: Parts) {
       asking.addChild(edge)
       asking.addChild(heading)
       if (choice.detail) asking.addChild(new Text(prose(choice.detail), 2, 0))
-      if (choice.items.length) {
+      if (choice.items.length || choice.search) {
         if (choice.search) choices = new SearchPicker(choice)
         else {
           choices = new SelectList(
