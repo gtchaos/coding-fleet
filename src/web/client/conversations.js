@@ -105,7 +105,11 @@ globalThis.fleetChats = (() => {
       icon(roster, 'more')
     }
     if (fresh) {
-      const { agents, bots } = allow.includes('create')
+      const {
+        agents,
+        bots,
+        blocked = [],
+      } = allow.includes('create')
         ? await fleetResource(prefix + '/options', undefined, signal)
         : { agents: [], bots: [] }
       if (!active()) return
@@ -120,17 +124,24 @@ globalThis.fleetChats = (() => {
         topic.textContent = bot.name
         menu()
       }
-      if (!agents.length && !JSON.parse(localStorage.getItem(draftKey) || '{}').requestId) {
+      if (!agents.length && (bot || !blocked.length) && !JSON.parse(localStorage.getItem(draftKey) || '{}').requestId) {
         welcome(content, 'No available agent', 'Check agent setup and chat permissions on your Mac.')
         return
       }
       if (id === 'create-bot') {
         topic.textContent = 'Bots'
-        fleetComposer.createBot(info, agents, active, select)
+        fleetComposer.createBot(info, agents, active, select, blocked)
         return
       }
       if (bot) welcome(content, bot.name, bot.role, bot.id)
-      fleetComposer.open({ ...editor, bot, agent, agents: bot ? [] : agents, details: bot ? details : undefined })
+      fleetComposer.open({
+        ...editor,
+        bot,
+        agent,
+        agents: bot ? [] : agents,
+        blocked: bot ? [] : blocked,
+        details: bot ? details : undefined,
+      })
       return
     }
     menu()

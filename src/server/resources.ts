@@ -81,9 +81,12 @@ async function conversationRequest(req: IncomingMessage, parts: string[]): Promi
   }
   need(req.method === 'POST', 'Invalid request')
   if (parts.length === 1 && conversation === 'bots')
-    return { op: 'createBot', ...(await json(req, ['id', 'name', 'role', 'agent'], ['model'])) }
+    return { op: 'createBot', ...(await json(req, ['id', 'name', 'role', 'agent'], ['model', 'provider', 'textOnly'])) }
   if (!parts.length)
-    return { op: 'create', ...(await json(req, ['agent', 'body', 'requestId'], ['model', 'attachments', 'bot'])) }
+    return {
+      op: 'create',
+      ...(await json(req, ['agent', 'body', 'requestId'], ['model', 'provider', 'textOnly', 'attachments', 'bot'])),
+    }
   need(parts.length === 2, 'Invalid request')
   switch (method) {
     case 'messages':

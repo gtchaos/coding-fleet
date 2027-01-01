@@ -16,6 +16,9 @@ header:has(.live) #search {
   color: var(--muted);
   font-size: 14px;
 }
+.agent-choices small {
+  color: var(--muted);
+}
 .bot-strip {
   display: flex;
   overflow: auto;
@@ -587,4 +590,34 @@ main:has(.bot-form) {
   .chat-editor .recipient .brand {
     display: none;
   }
+}
+
+.agent-choices .tool-row {
+  gap: 12px;
+  padding-inline: 10px;
+  border-radius: 15px;
+  overflow-wrap: anywhere;
+}
+.agent-choices .tool-row + .tool-row {
+  border-top: none;
+}
+.agent-choices .tool-row[aria-current] {
+  background: var(--lavender);
+  color: var(--accent);
+}
+.agent-choices .tool-row:disabled {
+  opacity: 1;
+  color: var(--muted);
+}
+.agent-choices .tool-row:disabled .avatar {
+  opacity: 0.55;
+}
+.agent-choices .chevron {
+  margin-left: auto;
+  color: var(--accent);
+}
+.model-search {
+  margin-block: 10px;
+  width: 100%;
+  font-size: 16px;
 }

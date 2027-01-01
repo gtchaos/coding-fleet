@@ -2071,6 +2071,46 @@ test('the dashboard confirms a linked goal and stays on the original chat', {
   await screen.see('idle')
 })
 
+test('Device model selection follows the explicit Self policy and cannot upgrade a text-only Pi draft', async (t) => {
+  const { r, ws } = setup(t)
+  const { deviceRegistry } = await import('../src/devices/registry.ts')
+  const { scope } = await import('../src/devices/scope.ts')
+  const { sourceOf } = await import('../src/devices/source.ts')
+  const { deviceCatalog } = await import('../src/runtime/conversations/device-catalog.ts')
+  const repo = deviceRegistry(ws)
+  const origin = 'https://example.test'
+  const target = { origin, page: origin, host: repo.initialize(), workspace: scope(ws, origin) }
+  const policy = { mode: 'self' as const, permissions: 'auto' as const, vendors: ['google', 'openai'] }
+  const source = sourceOf(repo.issue(target, ['chat', 'create'], policy).grant)
+  r.stub('claude', '')
+  r.stub('codex', "console.log(JSON.stringify({models:[{visibility:'list',slug:'gpt-test'}]}))")
+  r.stub('pi', "console.log('provider model context\\nopenai first 10\\nother second 20')")
+  r.stub('agy', "console.log('gemini-test\\tGemini Test')")
+  const catalog = deviceCatalog(
+    ws.root,
+    r.env,
+    source,
+    { mode: 'self', auto: true, settings: { chatPermissions: 'auto' } },
+    new AbortController().signal,
+  )
+  const { agents, blocked } = await catalog.list(true)
+  assert.deepEqual(
+    agents.map((row) => [row.tool, row.models]),
+    [
+      ['codex', ['gpt-test']],
+      ['agy', ['gemini-test']],
+      ['pi', ['first']],
+    ],
+  )
+  assert.deepEqual(blocked, [{ tool: 'claude', reason: 'policy' }])
+  assert.equal((await catalog.select({ agent: 'agy', model: 'gemini-test' })).vendor, 'google')
+  assert.equal((await catalog.select({ agent: 'codex', model: 'gpt-test' })).vendor, 'openai')
+  await assert.rejects(catalog.select({ agent: 'agy', model: 'gemini-unknown' }), /Invalid model/)
+  const pi = { agent: 'pi', provider: 'openai', model: 'first' }
+  await assert.rejects(catalog.select({ ...pi, textOnly: true }), /policy changed/)
+  assert.equal((await catalog.select({ ...pi, textOnly: false })).restricted, undefined)
+})
+
 test('the host rechecks the pinned scope and device at claim without starting a local turn', async (t) => {
   const { ws, agent, prompts, finish, saved } = setup(t)
   const { deviceRegistry } = await import('../src/devices/registry.ts')

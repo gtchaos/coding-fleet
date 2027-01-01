@@ -33,6 +33,7 @@ export function canSend(source: RemoteSource, agent: Route, { mode, auto, settin
     if (mode !== policy.mode || mode !== (settings.workMode ?? 'self')) return false
     if (auto) return mode === 'self' && policy.permissions === 'auto' && settings.chatPermissions === 'auto'
   }
+  if (agent.tool === 'pi') return !auto && mode === 'self' && !!agent.restricted && agent.transport !== 'acp'
   // Only a restricted Claude process has both an isolated configuration and
   // single-use tool decisions. Never reconnect an ordinary Self session as one.
   return !auto && agent.tool === 'claude' && agent.transport !== 'acp' && (mode === 'workers' || !!agent.restricted)

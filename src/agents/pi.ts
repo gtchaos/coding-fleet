@@ -2,6 +2,24 @@ import { spawnSync } from 'node:child_process'
 import path from 'node:path'
 import type { Adapter, Fields, Installed } from '../types.ts'
 
+// Project files and extensions can enable more tools. Require the native
+// switches on the installed binary, including when resuming a saved chat.
+export const textOnly = [
+  '--no-tools',
+  '--no-extensions',
+  '--no-mcp',
+  '--no-skills',
+  '--no-prompt-templates',
+  '--no-themes',
+  '--no-context-files',
+  '--no-approve',
+]
+
+export function supportsTextOnly(help: string) {
+  const flags = new Set(help.match(/^\s*--[\w-]+(?=[,\s])/gm)?.map((flag) => flag.trim()))
+  return [...textOnly, '--session-id', '--list-models'].every((flag) => flags.has(flag))
+}
+
 export function piArgs({ binary, provider, model, effort }: Installed, review: boolean) {
   const args = [binary, '--print', '--provider', provider, '--model', model!, '--mode', 'json']
   if (effort) args.push('--thinking', effort)
@@ -45,6 +63,16 @@ export const pi: Adapter = {
   terminal: true,
   launch(agent, old, session, review) {
     const args = piArgs(agent, review)
+    if (agent.restricted) {
+      const help = spawnSync(agent.binary, ['--help'], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+        timeout: 2500,
+        killSignal: 'SIGKILL',
+      })
+      if (review || help.status !== 0 || !supportsTextOnly(help.stdout)) throw Error('Text-only Pi unavailable')
+      args.push(...textOnly)
+    }
     if (!review) args.push(old ? '--session' : '--session-id', session!)
     return args
   },

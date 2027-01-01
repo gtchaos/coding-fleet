@@ -1125,6 +1125,84 @@ test('Server cutover separates status, renews the same Device and reattaches sur
     assert.ok(i < 100, JSON.stringify(history))
     await new Promise((resolve) => setTimeout(resolve, 50))
   }
+  r.stub('codex', '')
+  r.stub('agy', "require('fs').writeFileSync('unexpected-agy', 'invoked')")
+  r.stub(
+    'pi',
+    `const args = process.argv.slice(2)
+    const flags = ['--no-tools','--no-extensions','--no-mcp','--no-skills','--no-prompt-templates','--no-themes','--no-context-files','--no-approve']
+    if (args.includes('--help')) {
+      for (const flag of [...flags,'--list-models','--session-id']) console.log(flag+'  help')
+      process.exit(0)
+    }
+    if (!flags.every(flag=>args.includes(flag))) process.exit(1)
+    if (args.includes('--list-models')) {
+      console.log('provider model context')
+      console.log('alpha one 100')
+      console.log('beta two 200')
+      process.exit(0)
+    }
+    const old=args.includes('--session')
+    const id=args[args.indexOf(old?'--session':'--session-id')+1]
+    console.log(JSON.stringify({type:'session',id}))
+    console.log(JSON.stringify({type:'message_end',message:{role:'assistant',provider:args[args.indexOf('--provider')+1],
+      model:args[args.indexOf('--model')+1],stopReason:'stop',content:[{type:'text',text:old?'Continued':'First'}]}}))`,
+  )
+  const catalog = await value(limited, '/conversations/options')
+  assert.deepEqual(catalog.blocked, [
+    { tool: 'codex', reason: 'policy' },
+    { tool: 'agy', reason: 'policy' },
+  ])
+  assert.deepEqual(await value(limited, '/conversations/agents'), ['claude', 'pi'])
+  assert.deepEqual(
+    catalog.agents.slice(1).map((a: { provider: string; models: string[] }) => [a.provider, a.models]),
+    [
+      ['alpha', ['one']],
+      ['beta', ['two']],
+    ],
+  )
+  assert.ok(!fs.existsSync(r.cwd + '/unexpected-agy'))
+  const piBot = {
+    id: randomUUID(),
+    name: 'Pi bot',
+    role: 'Summarize',
+    agent: 'pi',
+    provider: 'beta',
+    model: 'two',
+    textOnly: true,
+  }
+  assert.equal((await call(limited, bots, { ...piBot, provider: 'alpha' })).status, 400)
+  assert.equal((await call(limited, bots, { ...piBot, agent: 'claude' })).status, 400)
+  assert.deepEqual(await value(limited, bots, piBot), { id: piBot.id })
+  const piStart = {
+    requestId: randomUUID(),
+    agent: 'pi',
+    provider: 'beta',
+    model: 'two',
+    textOnly: true,
+    bot: piBot.id,
+    body: 'Hello',
+  }
+  assert.equal((await call(limited, '/conversations', { ...piStart, provider: 'alpha', model: 'one' })).status, 409)
+  assert.equal((await call(limited, '/conversations', { ...piStart, textOnly: false })).status, 409)
+  const piHome = await value(limited, '/conversations', piStart)
+  const piPath = '/conversations/' + piHome.conversation
+  for (const expected of ['First', 'Continued']) {
+    if (expected === 'Continued') await value(limited, piPath + '/messages', { requestId: randomUUID(), body: 'Again' })
+    for (let i = 0; ; i++) {
+      const history = await value(limited, piPath + '/history')
+      assert.equal(history.agent.provider, 'beta')
+      if (history.items.at(-1).body === expected) break
+      assert.ok(i < 80, JSON.stringify(history))
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+  }
+  r.stub('pi', "console.log('Older version')")
+  const stalePi = await value(limited, '/conversations/options')
+  assert.ok(
+    stalePi.blocked.some((row: { tool: string; reason: string }) => row.tool === 'pi' && row.reason === 'unsupported'),
+  )
+  assert.equal((await call(limited, piPath + '/messages', { requestId: randomUUID(), body: 'Decline' })).status, 409)
   const requestId = randomUUID()
   const receipt = await value(limited, '/conversations', { requestId, agent: 'claude', body: 'Hi' })
   assert.deepEqual(await value(limited, '/conversations/receipts/' + requestId), receipt)

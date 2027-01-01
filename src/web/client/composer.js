@@ -3,10 +3,12 @@
 globalThis.fleetComposer = (() => {
   const photos = new Map()
   const t = fleetLabel
-  function modelName({ tool, model }) {
+  function modelName({ tool, provider, model, textOnly }) {
     const name = tool === 'claude' ? 'Claude' : toolName(tool)
     const label = model && tool === 'claude' ? model[0].toUpperCase() + model.slice(1) : model
-    return name + ' · ' + (label || t('Default', '默认'))
+    return [name, textOnly && t('Text only', '纯文本'), label || t('Default', '默认'), provider]
+      .filter(Boolean)
+      .join(' · ')
   }
   function sheetTitle(title) {
     extras.replaceChildren()
@@ -14,20 +16,64 @@ globalThis.fleetComposer = (() => {
     h.id = 'extras-title'
     button(h, t('Close', '完成'), () => extras.close(), 'plain')
   }
-  function modelControl(parent, agents, initial, change, details) {
-    const choices = agents.flatMap((agent) => [undefined, ...agent.models].map((model) => ({ ...agent, model })))
+  function modelControl(parent, agents, initial, change, details, blocked = []) {
+    const choices = agents.flatMap((agent) => {
+      const models = agent.requiredModel ? agent.models : [undefined, ...agent.models]
+      return models.map((model) => ({ ...agent, model }))
+    })
+    const tools = [...new Set(agents.map((a) => a.tool))]
+    const grouped = tools.length > 1 || blocked.length > 0
+    const editable = grouped || choices.length > 0
     let selected = initial?.tool
-      ? choices.find((c) => c.tool === initial.tool && c.model === initial.model)
+      ? choices.find(
+          (c) =>
+            c.tool === initial.tool &&
+            c.provider === initial.provider &&
+            c.textOnly === initial.textOnly &&
+            c.model === initial.model,
+        )
       : choices[0]
-    if (!agents.length) selected = initial
-    const buttonEl = button(
-      parent,
-      '',
-      () => {
-        if (!choices.length) return details?.()
-        sheetTitle(t('Choose model', '选择模型'))
-        const list = add(extras, 'div', '', 'recipient-list')
-        for (const choice of choices) {
+    if (!editable) selected = initial
+    const choose = t('Choose model', '选择模型')
+    function agentName(tool) {
+      return tool === 'agy' ? 'Antigravity (agy)' : toolName(tool)
+    }
+    function agentList() {
+      sheetTitle(t('Choose agent', '选择 Agent'))
+      const list = add(extras, 'div', '', 'recipient-list agent-choices')
+      for (const tool of tools) {
+        const row = button(list, '', () => modelList(tool), 'tool-row')
+        avatar(row, tool)
+        const label = add(row, 'div', '')
+        add(label, 'strong', agentName(tool))
+        if (agents.some((a) => a.tool === tool && a.textOnly))
+          add(label, 'small', t('Text only · Tools off', '纯文本 · 工具已关闭'))
+        if (selected?.tool === tool) row.setAttribute('aria-current', 'true')
+        icon(add(row, 'span', '', 'chevron'), 'next')
+      }
+      for (const { tool, reason } of blocked) {
+        const row = button(list, '', undefined, 'tool-row')
+        row.disabled = true
+        avatar(row, tool)
+        const label = add(row, 'div', '')
+        add(label, 'strong', agentName(tool))
+        const hint =
+          reason === 'models'
+            ? t('No models found', '未找到可用模型')
+            : reason === 'unsupported'
+              ? t('Update the CLI on your Mac', '请在 Mac 上更新 CLI')
+              : t('Unavailable with this pairing', '当前配对权限不支持')
+        add(label, 'small', hint)
+      }
+    }
+    function modelList(tool) {
+      sheetTitle(toolName(tool) + ' · ' + choose)
+      if (grouped) button(extras, t('‹ All agents', '‹ 全部 Agent'), agentList, 'plain')
+      const items = choices.filter((c) => c.tool === tool)
+      function show(query) {
+        list.replaceChildren()
+        for (const choice of items) {
+          if (!modelName(choice).toLowerCase().includes(query)) continue
           const row = button(
             list,
             '',
@@ -40,19 +86,49 @@ globalThis.fleetComposer = (() => {
             'tool-row',
           )
           avatar(row, choice.tool)
-          add(row, 'strong', modelName(choice))
-          if (selected === choice) icon(add(row, 'span', '', 'chevron'), 'review')
+          if (choice.provider) {
+            const label = add(row, 'div', '')
+            add(label, 'strong', choice.model)
+            add(
+              label,
+              'small',
+              [choice.provider, choice.textOnly && t('Text only', '纯文本')].filter(Boolean).join(' · '),
+            )
+          } else add(row, 'strong', modelName(choice))
+          if (selected === choice) {
+            row.setAttribute('aria-current', 'true')
+            icon(add(row, 'span', '', 'chevron'), 'review')
+          }
         }
+        if (!list.children.length) add(list, 'p', t('No matches', '没有匹配的模型'))
+      }
+      if (items.length > 10) {
+        const filter = add(extras, 'input', '', 'model-search')
+        filter.type = 'search'
+        filter.placeholder = t('Search models or providers', '搜索模型或提供商')
+        filter.setAttribute('aria-label', filter.placeholder)
+        filter.oninput = () => show(filter.value.trim().toLowerCase())
+      }
+      const list = add(extras, 'div', '', 'recipient-list agent-choices')
+      show('')
+    }
+    const buttonEl = button(
+      parent,
+      '',
+      () => {
+        if (!editable) return details?.()
+        if (grouped) agentList()
+        else modelList(tools[0])
         extras.showModal()
       },
       'recipient',
     )
     function draw() {
       buttonEl.replaceChildren()
-      buttonEl.setAttribute('aria-label', choices.length ? 'Choose model' : 'Chat details')
+      buttonEl.setAttribute('aria-label', editable ? 'Choose model' : 'Chat details')
       if (selected) brand(buttonEl, selected.tool)
-      add(buttonEl, 'span', selected ? modelName(selected) : 'Choose model')
-      if (choices.length || details) icon(buttonEl, 'next')
+      add(buttonEl, 'span', selected ? modelName(selected) : choose)
+      if (editable || details) icon(buttonEl, 'next')
     }
     draw()
     return {
@@ -62,7 +138,7 @@ globalThis.fleetComposer = (() => {
       },
     }
   }
-  function createBot(info, agents, active, select) {
+  function createBot(info, agents, active, select, blocked) {
     const box = add(content, 'div', '', 'bot-form')
     const current = () => JSON.stringify(fleetTarget.recall('bot-form'))
     let previous = current()
@@ -115,7 +191,7 @@ globalThis.fleetComposer = (() => {
     role.value = draft.role ?? ''
     const modelRow = add(fields, 'div', '', 'bot-model')
     add(modelRow, 'span', t('Model', '模型'))
-    const pick = modelControl(modelRow, agents, draft, update)
+    const pick = modelControl(modelRow, agents, draft, update, undefined, blocked)
     const templates = button(
       box,
       t('Use a template', '使用模板'),
@@ -183,6 +259,8 @@ globalThis.fleetComposer = (() => {
             name: name.value.trim(),
             role: role.value.trim(),
             agent: pick.value.tool,
+            provider: pick.value.provider,
+            textOnly: pick.value.textOnly,
             model: pick.value.model,
           })
           if (!active()) return
@@ -190,10 +268,9 @@ globalThis.fleetComposer = (() => {
           select('bot-' + id, true)
         } catch (error) {
           if (!active()) return
-          note.textContent =
-            error.message === '409'
-              ? t('Check the name and selected model, then try again.', '请检查名称是否重复，以及所选模型是否可用。')
-              : t('Could not confirm creation. Check Bots or retry.', '未能确认创建结果，请检查 Bots 列表或重试。')
+          note.textContent = ['400', '409'].includes(error.message)
+            ? t('Check the name and selected model, then try again.', '请检查名称是否重复，以及所选模型是否可用。')
+            : t('Could not confirm creation. Check Bots or retry.', '未能确认创建结果，请检查 Bots 列表或重试。')
           busy(false)
         }
       },
@@ -206,14 +283,21 @@ globalThis.fleetComposer = (() => {
       save.disabled = !name.value.trim() || !role.value.trim() || !pick.value
     }
     function update() {
-      Object.assign(draft, { name: name.value, role: role.value, tool: pick.value?.tool, model: pick.value?.model })
+      Object.assign(draft, {
+        name: name.value,
+        role: role.value,
+        tool: pick.value?.tool,
+        provider: pick.value?.provider,
+        textOnly: pick.value?.textOnly,
+        model: pick.value?.model,
+      })
       storeForm(draft)
       sync()
     }
     name.oninput = role.oninput = update
     sync()
   }
-  function open({ info, draftKey, agents = [], agent, bot, active, details, select, id }) {
+  function open({ info, draftKey, agents = [], blocked, agent, bot, active, details, select, id }) {
     const fresh = id === 'new' || id.startsWith('bot-')
     let previous = localStorage.getItem(draftKey)
     const draft = JSON.parse(previous || '{}')
@@ -245,9 +329,10 @@ globalThis.fleetComposer = (() => {
     const picker = modelControl(
       bar,
       agents,
-      agent ?? { tool: draft.agent, model: draft.model },
+      agent ?? { tool: draft.agent, provider: draft.provider, textOnly: draft.textOnly, model: draft.model },
       () => changed(false),
       details,
+      blocked,
     )
     const submit = button(bar, '', send, 'primary')
     const note = add(wrapper, 'small', '', 'feedback')
@@ -275,7 +360,7 @@ globalThis.fleetComposer = (() => {
           note.textContent = 'Draft changed in another tab. Copy your text before reopening.'
           return false
         }
-        const value = input.value || draft.requestId || draft.hasFiles || draft.model ? JSON.stringify(draft) : null
+        const value = input.value || draft.requestId || draft.hasFiles || draft.agent ? JSON.stringify(draft) : null
         if (value === null) localStorage.removeItem(draftKey)
         else localStorage.setItem(draftKey, value)
         previous = value
@@ -289,12 +374,19 @@ globalThis.fleetComposer = (() => {
     }
     function changed(files) {
       if (draft.requestId) return
-      const { tool, model } = picker.value ?? {}
-      if (files || draft.body !== input.value || (fresh && (draft.agent !== tool || draft.model !== model)))
+      const { tool, provider, model, textOnly } = picker.value ?? {}
+      if (
+        files ||
+        draft.body !== input.value ||
+        (fresh &&
+          (draft.agent !== tool || draft.provider !== provider || draft.textOnly !== textOnly || draft.model !== model))
+      )
         draft.deliveryId = crypto.randomUUID()
       draft.body = input.value
       if (fresh && tool) {
         draft.agent = tool
+        draft.provider = provider
+        draft.textOnly = textOnly
         draft.model = model
       }
       note.textContent = ''
@@ -345,7 +437,14 @@ globalThis.fleetComposer = (() => {
         body: draft.body?.trim() ? draft.body : attachments?.map((_, i) => '[Image #' + (i + 1) + ']').join(' '),
         attachments,
       }
-      if (fresh) Object.assign(payload, { agent: draft.agent, model: draft.model, bot: bot?.id })
+      if (fresh)
+        Object.assign(payload, {
+          agent: draft.agent,
+          provider: draft.provider,
+          textOnly: draft.textOnly,
+          model: draft.model,
+          bot: bot?.id,
+        })
       let receipt
       try {
         receipt = await fleetConnection.confirm(

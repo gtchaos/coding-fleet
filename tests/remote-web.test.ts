@@ -1703,7 +1703,13 @@ test('Web opens a local draft, recovers a lost first receipt and reconnects to t
   first.stream(0)('Host', undefined, info.allow)
   await setImmediate()
   const agent = { tool: 'claude', model: 'sonnet', images: true }
-  const options = { agents: [{ tool: 'claude', models: ['sonnet'], images: true }], bots: [] }
+  const options = {
+    agents: [
+      { tool: 'claude', models: ['sonnet'], images: true },
+      { tool: 'pi', provider: 'sample', models: ['chat'], images: false, requiredModel: true, textOnly: true },
+    ],
+    bots: [],
+  }
   await respond(first, '/conversations/inbox', { bots: [], chats: [] })
   first.element('#start').onclick!()
   await respond(first, '/descriptor', info)
@@ -1711,7 +1717,18 @@ test('Web opens a local draft, recovers a lost first receipt and reconnects to t
   const editor = first.element('#dock')
   const text = editor.querySelector('textarea')!
   editor.querySelector('.recipient')!.onclick!()
-  first.element('#extras').find((el) => el.tag === 'button' && el.text.includes('Sonnet'))!.onclick!()
+  const selectModel = (label: string) =>
+    first
+      .element('#extras')
+      .find((el) => el.tag === 'button' && el.text.includes(label))!
+      .click()
+  selectModel('Pi')
+  selectModel('sample')
+  assert.match(editor.text, /Pi · Text only · chat · sample/)
+  assert.ok(editor.querySelector('.add-options')!.hidden)
+  editor.querySelector('.recipient')!.click()
+  selectModel('Claude Code')
+  selectModel('Sonnet')
   assert.match(editor.text, /Claude · Sonnet/)
   text.value = 'check this'
   text.oninput!()
@@ -1828,8 +1845,28 @@ test('Mobile Bots create a scoped draft and keep photos out of storage across re
   content.querySelector('.phone-title')!.querySelector('button')!.onclick!()
   const agent = { tool: 'claude', images: true, models: ['sonnet'] }
   await respond('/descriptor', info)
-  await respond('/conversations/options', { agents: [agent], bots: [] })
+  const pi = { tool: 'pi', requiredModel: true, textOnly: true, models: ['chat'], images: false }
+  await respond('/conversations/options', {
+    agents: [agent, { ...pi, provider: 'alpha' }, { ...pi, provider: 'beta' }],
+    blocked: [
+      { tool: 'codex', reason: 'policy' },
+      { tool: 'agy', reason: 'policy' },
+    ],
+    bots: [],
+  })
   const form = content.querySelector('.bot-form')!
+  const extras = element('#extras')
+  const pick = (label: string) => extras.find((el) => el.tag === 'button' && el.text.includes(label))!
+  const picker = form.querySelector('.recipient')!
+  picker.click()
+  assert.ok(pick('Codex').disabled && pick('Antigravity').disabled)
+  pick('Pi').click()
+  assert.doesNotMatch(extras.text, /Default/)
+  pick('beta').click()
+  assert.match(picker.text, /Pi · Text only · chat · beta/)
+  picker.click()
+  pick('Claude Code').click()
+  pick('Default').click()
   const name = form.querySelector('input')!
   const role = form.querySelector('textarea')!
   name.value = 'Lin'

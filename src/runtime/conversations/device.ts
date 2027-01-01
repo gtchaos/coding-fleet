@@ -1,3 +1,4 @@
+import { hostRoute } from '../../agents/agents.ts'
 import { probeAuth } from '../../agents/auth.ts'
 import { isolated } from '../../agents/claude.ts'
 import { adapters } from '../../agents/adapters.ts'
@@ -5,7 +6,7 @@ import type { Route } from '../../types.ts'
 import { imageType } from '../../store/images.ts'
 import { deviceBots, saveDeviceBot } from '../../store/db/device-bots.ts'
 import { conversationMethods, validUploads, type Upload } from '../../shared/protocol/actions.ts'
-import { discover, hostRoute } from '../../agents/agents.ts'
+import { deviceCatalog, supportsImages } from './device-catalog.ts'
 import { need, text } from '../../governance/git.ts'
 import { conversations, type ConversationSummary } from '../../store/db/conversations.ts'
 import { requireCurrentGrant, permits, type GrantRef } from '../../devices/registry.ts'
@@ -21,7 +22,16 @@ export type DeviceAction =
   | { op: 'preview'; conversation: string }
   | { op: 'list'; inbox?: boolean }
   | { op: 'agents'; options?: boolean }
-  | { op: 'createBot'; id: string; name: string; role: string; agent: string; model?: string }
+  | {
+      op: 'createBot'
+      id: string
+      name: string
+      role: string
+      agent: string
+      provider?: string
+      textOnly?: boolean
+      model?: string
+    }
   | { op: 'history'; conversation: string; before?: string; limit?: number }
   | { op: 'attachment'; conversation: string; item: string; marker: number }
   | { op: 'receipt'; requestId: string }
@@ -30,6 +40,8 @@ export type DeviceAction =
       requestId: string
       body: string
       agent: string
+      provider?: string
+      textOnly?: boolean
       model?: string
       attachments?: Upload[]
       bot?: string
@@ -39,9 +51,6 @@ export type DeviceAction =
   | { op: 'stop'; conversation: string; attempt: string }
   | ({ op: 'answer'; conversation: string } & PermissionAnswer)
 
-function supportsImages(agent: Route) {
-  return agent.transport !== 'acp' && (agent.tool === 'claude' || agent.tool === 'codex')
-}
 function images(agent: Route, files?: Upload[]) {
   if (files === undefined) return
   need(supportsImages(agent) && validUploads(files), 'Invalid attachments')
@@ -55,7 +64,12 @@ function images(agent: Route, files?: Upload[]) {
 function publicAgent(route?: string) {
   if (!route) return
   const agent = savedRoute(route)
-  return { tool: agent.tool, model: agent.model, images: supportsImages(agent) }
+  return {
+    tool: agent.tool,
+    ...(agent.tool === 'pi' ? { provider: agent.provider, textOnly: !!agent.restricted } : {}),
+    model: agent.model,
+    images: supportsImages(agent),
+  }
 }
 export async function deviceAction(
   ws: ReturnType<typeof workspace>,
@@ -103,50 +117,23 @@ export async function deviceAction(
       agent: publicAgent(route),
     }))
   }
-  function models(agent: Route) {
-    if (agent.tool === 'native' || !agent.binary) return []
-    const hints = adapters[agent.tool].modelHints?.(agent.binary, ws.root) ?? []
-    return hints.filter((row) => row.provider === agent.provider).map((row) => row.model)
-  }
-  function newAgent(tool: string, model?: string) {
-    need(source && typeof tool === 'string', 'Device access denied')
-    need(env, 'Missing caller environment')
-    const agent = hostRoute({ tool, model }, env)
-    const mode = profile.workMode ?? 'self'
-    const auto = mode === 'self' && grant.policy?.permissions === 'auto' && profile.chatPermissions === 'auto'
-    if (mode === 'self' && !auto) agent.restricted = true
-    need(canSend(source, agent, { mode, auto, settings: profile }), 'Select an agent that supports this Device policy')
-
-    if (model !== undefined) need(models(agent).includes(model), 'Invalid model')
-    return { agent, mode, auto }
+  const mode = profile.workMode ?? 'self'
+  const auto = mode === 'self' && grant.policy?.permissions === 'auto' && profile.chatPermissions === 'auto'
+  function catalog() {
+    need(source && env, 'Device access denied')
+    return deviceCatalog(ws.root, env, source, { mode, auto, settings: profile }, signal)
   }
   if (a.op === 'createBot') {
     need(source && env, 'Device access denied')
-    const { agent } = newAgent(a.agent, a.model)
+    const agent = await catalog().select(a)
     return {
       value: saveDeviceBot(source, { id: a.id, name: a.name, role: a.role, ...conversationBinding(agent, env) }),
     }
   }
   if (a.op === 'agents') {
-    need(env, 'Missing caller environment')
-    const agents = Object.keys(discover(env)).filter((tool) => {
-      try {
-        newAgent(tool)
-        return true
-      } catch {
-        return false
-      }
-    })
-    if (!a.options) return { value: agents }
-    return {
-      value: {
-        agents: agents.map((tool) => {
-          const { agent } = newAgent(tool)
-          return { tool, models: models(agent), images: supportsImages(agent) }
-        }),
-        bots: bots(),
-      },
-    }
+    const { agents, blocked } = await catalog().list(!!a.options)
+    if (!a.options) return { value: [...new Set(agents.map((row) => row.tool))] }
+    return { value: { agents, blocked, bots: bots() } }
   }
   function eligible({ route, workMode, permissions }: ConversationSummary) {
     return !!(
@@ -240,7 +227,10 @@ export async function deviceAction(
             }),
           'Start a compatible chat',
         )
-        await checkLogin(agent, saved.workMode === 'workers', requestKey(grant, a.requestId))
+        const key = requestKey(grant, a.requestId)
+        if (agent.tool === 'pi' && agent.restricted && !store.receipt(key, source))
+          need(await catalog().supportsRestrictedPi(agent.binary!), 'Text-only Pi unavailable')
+        await checkLogin(agent, saved.workMode === 'workers', key)
         return applyConversation(
           ws,
           {
@@ -257,7 +247,7 @@ export async function deviceAction(
       }
     }
   }
-  const { agent, mode, auto } = newAgent(a.agent, a.model)
+  const agent = await catalog().select(a)
   need(source && env, 'Device access denied')
   await checkLogin(agent, mode === 'workers', requestKey(grant, a.requestId))
   const binding = conversationBinding(agent, env)

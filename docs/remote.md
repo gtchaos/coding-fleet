@@ -204,7 +204,13 @@ fleet pair --qr --allow-all
 
 Following [Orca’s phone routing table](https://github.com/stablyai/orca/blob/07f7dcd78ebb1114d9e4bf71294f75397a19072b/src/main/runtime/rpc/server/runtime-rpc-mobile-method-routing.ts), Fleet lists each phone action with its required permission and accepted fields. Unknown actions are denied. Only the local host can issue invitations, list devices or revoke another device. Replacing or revoking a pairing ends its event streams and removes its push subscription. Workspace shells keep running. Never give a device shell access unless you trust it as much as a local login. Fleet checks the grant again after acquiring the Run writer slot. A revocation cannot undo work already admitted. A Chat grant gives a browser substantial control over the agent, including anything the agent can do automatically. Treat free-text decisions as potentially influential instructions too.
 
-Sign in to the native agent on the Host first. Restricted Claude chats use isolated settings. If the phone reports a sign-in issue, check `claude --setting-sources '' auth status` on the Host. Complete sign-in locally with `claude --setting-sources '' auth login` if needed. Ordinary Conversation sends require an adapter that can ask before executing commands or writing files without inheriting standing approvals. Look up the original receipt after a lost response. Check **Activity** for outstanding decisions. Items labeled **on host** require review in the host TUI.
+Sign in to the native agent on the Host first. Restricted Claude chats use isolated settings. If the phone reports a sign-in issue, check `claude --setting-sources '' auth status` on the Host. Complete sign-in locally with `claude --setting-sources '' auth login` if needed.
+
+For new Conversations and Bots, the model picker lists installed agents and marks those unavailable under the current pairing. Ordinary Self chats use restricted Claude or text-only Pi. Pi needs a provider and model from its native catalog. Fleet disables tools, extensions, MCP, skills, templates, themes, project configuration and context files for text-only Pi, including on resume. Older Pi versions without these controls are unavailable.
+
+Codex and Antigravity (agy) require an explicit Self policy allowing automatic execution and matching Host settings. This grants full OS account access. Antigravity requires a model from `agy models`. Changing the selection never changes a Device grant.
+
+Look up the original receipt after a lost response. Check **Activity** for outstanding decisions. Items labeled **on host** require review in the host TUI.
 
 ### Review a tool request
 
