@@ -130,6 +130,7 @@ function remotePage(
     headers: Record<string, string>
     mode?: string
     redirect?: string
+    referrerPolicy?: string
     credentials?: string
     reply: (response: Response) => void
   }[] = []
@@ -1899,6 +1900,7 @@ test('Pairing and authenticated requests stay on this page and pin the verified 
   assert.equal(requests[2].headers.Authorization, 'Bearer ' + token)
   for (const req of requests) {
     assert.equal(req.mode, 'same-origin')
+    assert.equal(req.referrerPolicy, 'same-origin')
     assert.equal(req.redirect, 'error')
     assert.equal(req.credentials, 'omit')
   }

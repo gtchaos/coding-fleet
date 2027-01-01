@@ -77,7 +77,15 @@ globalThis.fleetTarget = (() => {
   function request(path, options) {
     if (!path.startsWith('/') || path.startsWith('//') || path.includes('\\') || path.includes('..'))
       throw Error('Invalid path')
-    return fetch(path, { ...options, mode: 'same-origin', credentials: 'omit', redirect: 'error' })
+    // WebKit sends Origin: null on POST under the page's no-referrer policy.
+    // Keep the origin for local requests without sharing a referrer across sites.
+    return fetch(path, {
+      ...options,
+      mode: 'same-origin',
+      referrerPolicy: 'same-origin',
+      credentials: 'omit',
+      redirect: 'error',
+    })
   }
   function send(path, options, saved) {
     if (load()?.token !== saved.token) throw Error('Pairing changed')
