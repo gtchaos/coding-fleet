@@ -44,31 +44,173 @@ globalThis.fleetBotMenu = (() => {
   document.addEventListener('click', (event) => {
     if (event.target === extras && extras.querySelector('.bot-panel')) extras.close()
   })
-  function preferences(bot, agent, info, back) {
-    const body = panel('bot-settings', settings, back)
-    const profile = add(group(body), 'div', '', 'pref-row')
-    fleetIndex.face(profile, bot.id)
-    const name = add(profile, 'strong', bot.name)
-    add(name, 'small', info.workspaceName)
-    const config = group(body, t('Agent', '智能体'))
-    const route = add(config, 'div', '', 'pref-row')
-    brand(route, agent.tool)
-    const model = add(route, 'span', t('Agent and model', '智能体和模型'))
-    add(model, 'small', fleetComposer.modelName(agent))
-    const mode = fleetComposer.modeLabels[agent.execution]
-    if (mode) {
-      const permission = add(config, 'div', t('Permissions', '权限'), 'pref-row')
-      add(permission, 'span', mode, 'pref-value')
+  function preferences({ bot, agent, info, back, select, signal, idle, archived, id }) {
+    const editable = !archived && info.allow.includes('create') && !!bot.revision
+    const draft = { name: bot.name, role: bot.role, agent }
+    const cache = new Map()
+    const dirty = () =>
+      draft.name !== bot.name ||
+      draft.role !== bot.role ||
+      ['tool', 'provider', 'model', 'execution'].some((field) => draft.agent[field] !== agent[field])
+    function editProfile() {
+      const body = panel('bot-settings', t('Bot profile', 'Bot 资料'), show)
+      function field(label, tag, value, limit) {
+        const box = add(body, 'label', '', 'bot-field')
+        add(box, 'span', label, 'pref-section')
+        const input = add(box, tag, '')
+        input.value = value
+        input.maxLength = limit
+        input.autocomplete = 'off'
+        return input
+      }
+      const name = field(t('Name', '名称'), 'input', draft.name, 40)
+      const role = field(t('Role', '角色设定'), 'textarea', draft.role, 800)
+      const done = button(
+        body,
+        t('Done', '完成'),
+        () => {
+          draft.name = name.value.trim()
+          draft.role = role.value.trim()
+          show()
+        },
+        'primary bot-apply',
+      )
+      name.oninput = role.oninput = () => {
+        done.disabled = !name.value.trim() || !role.value.trim()
+      }
     }
-    if (data?.computerName) {
-      const host = row(config, t('Computer', '电脑'), () => openTool(5, '', 'host'))
-      add(host, 'span', data.computerName, 'pref-value')
-      icon(add(host, 'span', '', 'pref-end'), 'next')
+    function pick(modesOnly) {
+      return fleetComposer.editAgent({
+        agent: draft.agent,
+        modesOnly,
+        signal,
+        cache,
+        done(choice) {
+          if (signal.aborted) return
+          if (choice) draft.agent = choice
+          show()
+        },
+      })
     }
-    if (bot.role) add(group(body, t('Role', '角色设定')), 'div', bot.role, 'pref-row bot-role')
-    const display = group(body, t('On this device', '此设备'))
-    const chat = row(display, t('Chat display', '聊天显示'), () => openTool(5, '', 'chat'), 'chat')
-    icon(add(chat, 'span', '', 'pref-end'), 'next')
+    function show() {
+      const body = panel('bot-settings', archived ? t('Past settings', '历史设置') : settings, back)
+      function setting(parent, action) {
+        const item = add(parent, editable ? 'button' : 'div', '', 'pref-row')
+        if (editable) item.onclick = action
+        return item
+      }
+      function end(item) {
+        if (editable) icon(add(item, 'span', '', 'pref-end'), 'next')
+      }
+      const profile = setting(group(body), editProfile)
+      fleetIndex.face(profile, bot.id)
+      const name = add(profile, 'strong', draft.name)
+      add(name, 'small', info.workspaceName)
+      end(profile)
+      const config = group(body, t('Agent', '智能体'))
+      const route = setting(config, () => pick(false))
+      brand(route, draft.agent.tool)
+      const model = add(route, 'span', t('Agent and model', '智能体和模型'))
+      add(model, 'small', fleetComposer.modelName(draft.agent))
+      end(route)
+      const mode = fleetComposer.modeLabels[draft.agent.execution]
+      if (mode || editable) {
+        const permission = setting(config, () => pick(true))
+        add(permission, 'span', t('Permissions', '权限'))
+        add(permission, 'span', mode ?? t('Select', '请选择'), 'pref-value')
+        end(permission)
+      }
+      if (data?.computerName && !dirty()) {
+        const host = row(config, t('Computer', '电脑'), () => openTool(5, '', 'host'))
+        add(host, 'span', data.computerName, 'pref-value')
+        icon(add(host, 'span', '', 'pref-end'), 'next')
+      }
+      const role = setting(group(body, t('Role', '角色设定')), editProfile)
+      add(role, 'span', draft.role, 'bot-role')
+      end(role)
+      if (dirty()) return saveBar(body)
+      const display = group(body, t('On this device', '此设备'))
+      const chat = row(display, t('Chat display', '聊天显示'), () => openTool(5, '', 'chat'), 'chat')
+      icon(add(chat, 'span', '', 'pref-end'), 'next')
+    }
+    function saveBar(body) {
+      const bar = add(body, 'div', '', 'bot-save')
+      const note = add(bar, 'p', '', 'pref-note')
+      note.setAttribute('role', 'status')
+      const label = bot.home ? t('Save and start a new chat', '保存并开始新聊天') : t('Save changes', '保存修改')
+      const save = button(bar, label, commit, 'primary bot-apply')
+      const readDraft = () => JSON.parse(localStorage.getItem(fleetChats.key(info, 'draft', id)) || '{}')
+      function blocked() {
+        if (bot.home && !idle()) return t('Wait until this chat is idle.', '请等当前聊天空闲后再保存。')
+        const pending = readDraft()
+        if (pending.body || pending.hasFiles || pending.requestId)
+          return t('Send or clear the current draft first.', '请先发送或清空当前聊天草稿。')
+        if (!draft.agent.execution) return t('Select a permission mode.', '请先选择权限模式。')
+      }
+      const message = bot.home
+        ? t('This chat will stay in history with its original settings.', '当前对话将按原设置保留在历史聊天中。')
+        : ''
+      const auto =
+        draft.agent.execution === 'auto'
+          ? t('YOLO can edit files and run commands without asking.', 'YOLO 可直接修改文件、执行命令。')
+          : ''
+      bar.sync = () => {
+        if (body.inert) return
+        const warning = blocked()
+        note.textContent = warning || [message, auto].filter(Boolean).join(' ')
+        save.disabled = !!warning
+      }
+      bar.sync()
+      async function commit() {
+        if (signal.aborted || body.inert) return
+        bar.sync()
+        if (save.disabled) return
+        const { tool, model, provider, execution } = draft.agent
+        save.disabled = true
+        save.textContent = t('Saving…', '正在保存…')
+        body.inert = true
+        try {
+          const result = await fleetResource(
+            '/conversations/bots/' + bot.id + '/edit',
+            {
+              revision: bot.revision,
+              expectedHome: bot.home ?? null,
+              name: draft.name,
+              role: draft.role,
+              agent: tool,
+              model,
+              provider,
+              execution,
+            },
+            signal,
+          )
+          if (signal.aborted) return
+          if (result?.id !== bot.id || !result.revision) throw Error('Unknown result')
+          fleetIndex.forget()
+          if (extras.open && extras.querySelector('.bot-settings') === body)
+            select('bot-' + bot.id, true, draft.name, { owner: bot.id })
+        } catch (error) {
+          if (signal.aborted) return
+          body.inert = false
+          save.disabled = false
+          save.textContent = label
+          cache.clear()
+          if (error.message === '400')
+            note.textContent = t('Check the selected agent and model.', '请检查 Agent 和模型是否可用。')
+          else if (error.message === '409')
+            note.textContent = t(
+              'Check the name or reopen the Bot to see the latest settings.',
+              '请检查名称是否重复，或重新打开 Bot 查看最新设置。',
+            )
+          else
+            note.textContent = t(
+              'Could not confirm changes. Reopen the Bot or retry.',
+              '未能确认保存结果，请重新打开 Bot 查看或重试。',
+            )
+        }
+      }
+    }
+    show()
   }
   function attach({ info, id, bot, agent, details, select, signal, archived, idle }) {
     const owner = bot?.id ?? history.state.tabOwner
@@ -153,7 +295,13 @@ globalThis.fleetBotMenu = (() => {
     }
     function menu() {
       const pop = panel('bot-pop', t('Tab menu', '标签页菜单'))
-      if (bot) row(pop, settings, () => preferences(bot, agent, info, menu), 'settings')
+      if (bot)
+        row(
+          pop,
+          settings,
+          () => preferences({ bot, agent, info, back: menu, select, signal, idle, archived, id }),
+          'settings',
+        )
       row(pop, t('Chat details', '对话详情'), details, 'info')
       row(pop, newTab, () => create(menu), 'plus')
       if (canRestart) row(pop, restart, confirmRestart, 'refresh')

@@ -63,7 +63,8 @@ function status(text, networkFailed = false) {
     (text === 'Connecting' &&
       !header.dataset.centered &&
       (!data || openingSheet || !!content.querySelector('.phone-title')))
-  if (text !== 'Live' && extras.open && extras.querySelector('.bot-panel')) extras.close()
+  if (text !== 'Live' && extras.open && (extras.querySelector('.bot-panel') || extras.querySelector('.bot-picker')))
+    extras.close()
   statusLabel.dataset.live = String(text === 'Live')
   statusLabel.textContent = fleetLabel(
     text,

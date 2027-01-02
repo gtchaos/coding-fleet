@@ -2350,6 +2350,116 @@ test('Bot tabs keep independent chats and drafts separate and load only the chos
   assert.ok(!Array.from(storage.values()).some((value) => value.includes('Research')))
 })
 
+test('Bot settings stage a new agent and permission mode and pin the saved revision on first send', async (t) => {
+  const origin = 'https://dev.example.ts.net'
+  const info = {
+    host: 'server',
+    origin,
+    page: origin,
+    workspace: 'test',
+    workspaceName: 'Test',
+    id: 'phone',
+    allow: ['chat', 'create'],
+    features: ['conversations'],
+  }
+  const { client, requests, element } = remotePage(t, '', new Map(), info.features)
+  const reply = async (path: string, body: unknown, status = 200) => {
+    const pending = requests.findLast((row) => row.url === path)
+    assert.ok(pending, path)
+    pending.reply(Response.json(body, { status }))
+    await setImmediate()
+  }
+  const agent = { tool: 'claude', model: 'sonnet', execution: 'auto' }
+  const bot = { id: 'ab', name: 'Lin', role: 'Review', agent, revision: 'original' }
+  const panel = element('#extras')
+  const dock = element('#dock')
+  const pick = (label: string) => {
+    const button = panel.find((el) => el.tag === 'button' && el.text.includes(label))
+    assert.ok(button?.onclick, label)
+    button.click()
+  }
+  client.fleetChats.select('bot-ab')
+  await reply('/descriptor', info)
+  await reply('/conversations/inbox', { chats: [], bots: [bot] })
+  element('#roster').click()
+  click(panel, 'Bot settings')
+  assert.ok(!panel.querySelector('.bot-apply'))
+  pick('Lin')
+  const name = panel.querySelector('input')!
+  name.value = 'Mina'
+  name.oninput!()
+  click(panel, 'Done')
+  const tools = [
+    { tool: 'claude', installed: true },
+    { tool: 'pi', installed: true },
+  ]
+  pick('Agent and model')
+  await reply('/conversations/tools', tools)
+  assert.ok(!requests.some((request) => request.url.includes('/options/')))
+  pick('Pi')
+  panel.querySelector('.sheet-close')!.click()
+  await reply('/conversations/options/pi', { agents: [] })
+  assert.match(panel.text, /Mina.*Claude.*Sonnet/)
+  pick('Agent and model')
+  await reply('/conversations/tools', tools)
+  pick('Pi')
+  const pi = {
+    tool: 'pi',
+    provider: 'sample',
+    models: ['chat'],
+    requiredModel: true,
+    modes: ['text', 'read', 'auto'],
+    locked: ['edit'],
+  }
+  await reply('/conversations/options/pi', { agents: [pi] })
+  pick('chat')
+  assert.match(panel.text, /Pi · chat · sample.*No tools/)
+  pick('Permissions')
+  await reply('/conversations/options/pi', { agents: [pi] })
+  assert.ok(panel.find((el) => el.tag === 'button' && el.text.includes('Auto-edit'))?.disabled)
+  pick('Read only')
+  assert.ok(requests.every((row) => row.method !== 'POST'))
+  click(panel, 'Save changes')
+  assert.ok(panel.querySelector('.bot-apply')!.disabled)
+  const path = '/conversations/bots/ab/edit'
+  assert.equal(requests.at(-1)?.url, path)
+  assert.deepEqual(JSON.parse(requests.at(-1)!.body!), {
+    revision: 'original',
+    expectedHome: null,
+    name: 'Mina',
+    role: 'Review',
+    agent: 'pi',
+    model: 'chat',
+    provider: 'sample',
+    execution: 'read',
+  })
+  await reply(path, {}, 409)
+  assert.match(panel.text, /Mina.*Read only.*latest settings/)
+  assert.equal(element('#topic').textContent, 'Lin')
+  click(panel, 'Save changes')
+  await reply(path, { id: bot.id, revision: 'updated' })
+  const edited = {
+    ...bot,
+    name: 'Mina',
+    revision: 'updated',
+    agent: { tool: 'pi', provider: 'sample', model: 'chat', execution: 'read' },
+  }
+  await reply('/descriptor', info)
+  await reply('/conversations/inbox', { chats: [], bots: [edited] })
+  assert.equal(element('#topic').textContent, 'Mina')
+  assert.ok(!dock.querySelector('.recipient') && !dock.querySelector('.execution-mode'))
+  const field = dock.querySelector('textarea')!
+  field.value = 'Ready?'
+  field.oninput!()
+  dock.querySelector('.primary')!.click()
+  assert.equal(requests.at(-1)?.url, '/conversations')
+  const sent = JSON.parse(requests.at(-1)!.body!)
+  assert.equal(sent.botRevision, 'updated')
+  assert.equal(sent.agent, 'pi')
+  assert.equal(sent.model, 'chat')
+  assert.equal(sent.execution, 'read')
+})
+
 test('Bot restart confirms the exact Home and keeps its previous messages in read-only history', async (t) => {
   const origin = 'https://dev.example.ts.net'
   const info = {

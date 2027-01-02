@@ -1336,6 +1336,50 @@ test('Server cutover separates status, renews the same Device and reattaches sur
       await new Promise((resolve) => setTimeout(resolve, 50))
     }
   }
+  const autoProfile = profiles.bots.find((b: { id: string }) => b.id === autoBot.id)
+  const editPath = bots + '/' + autoBot.id + '/edit'
+  const edit = {
+    revision: autoProfile.revision,
+    expectedHome: (await value(limited, '/conversations/inbox')).bots.find((b: { id: string }) => b.id === autoBot.id)
+      .home,
+    name: 'Helper',
+    role: 'Help me',
+    agent: 'claude',
+    model: 'opus',
+    execution: 'ask',
+  }
+  assert.equal((await call(status, editPath, edit)).status, 403)
+  assert.equal((await call(scoped, editPath, edit)).status, 409)
+  assert.equal((await call(limited, editPath, { ...edit, model: 'not-a-model' })).status, 400)
+  assert.equal((await call(limited, editPath, { ...edit, execution: 'read' })).status, 409)
+  assert.equal((await call(limited, editPath, { ...edit, storage: 'other' })).status, 400)
+  const savedBot = await value(limited, editPath, edit)
+  assert.deepEqual(await value(limited, editPath, edit), savedBot)
+  assert.equal((await call(limited, editPath, { ...edit, role: 'Stale' })).status, 409)
+  const past = await value(limited, '/conversations/' + edit.expectedHome + '/history')
+  assert.equal(past.bot.name, 'Automatic')
+  assert.deepEqual(past.bot.agent, past.agent)
+  assert.equal(past.bot.revision, undefined)
+  assert.equal(past.agent.execution, 'auto')
+  assert.equal(past.agent.model, 'sonnet')
+  assert.equal(past.send, false)
+  const edited = (await value(limited, '/conversations/inbox')).bots.find((b: { id: string }) => b.id === autoBot.id)
+  assert.equal(edited.home, undefined)
+  assert.equal(edited.name, 'Helper')
+  assert.equal(edited.agent.model, 'opus')
+  assert.equal(edited.agent.execution, 'ask')
+  const nextMessage = {
+    agent: 'claude',
+    model: 'opus',
+    execution: 'ask',
+    requestId: randomUUID(),
+    bot: autoBot.id,
+    body: 'Mode probe',
+  }
+  assert.equal((await call(limited, '/conversations', nextMessage)).status, 409)
+  const nextChat = await value(limited, '/conversations', { ...nextMessage, botRevision: savedBot.revision })
+  assert.notEqual(nextChat.conversation, edit.expectedHome)
+  assert.equal((await value(limited, '/conversations/' + nextChat.conversation + '/history')).agent.model, 'opus')
   const unchanged = await (await exchange(pair('--allow', 'chat,create', '--agent-policy'))).text()
   assert.equal((await value(unchanged, '/descriptor')).policy.permissions, 'ask')
   r.stub('codex', '')

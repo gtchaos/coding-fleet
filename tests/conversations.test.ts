@@ -1760,6 +1760,86 @@ test('Bot restart archives only an idle Home, preserves receipts and never reuse
   assert.deepEqual(deviceBots(source)[0].previous, [home])
 })
 
+test('Bot edits preserve earlier roles and receipts and atomically switch only the expected idle Home', async (t) => {
+  const { ws } = setup(t)
+  const { requestKey, sourceOf, checkSource } = await import('../src/devices/source.ts')
+  const { saveDeviceBot, deviceBots } = await import('../src/store/db/device-bots.ts')
+  const registry = deviceRegistry(ws)
+  const origin = 'https://test.example'
+  const target = { host: registry.initialize(), workspace: scope(ws, origin), origin, page: origin }
+  const source = sourceOf(registry.issue(target, ['chat', 'create']).grant)
+  const other = sourceOf(registry.issue(target, ['chat', 'create']).grant)
+  const bot = { id: crypto.randomUUID(), name: 'Lin', role: 'Review', route: 'one', storage: 'one' }
+  saveDeviceBot(source, bot)
+  saveDeviceBot(source, { ...bot, id: crypto.randomUUID(), name: 'Taken' })
+  const current = (history?: string) => deviceBots(source, history).find((item) => item.id === bot.id)!
+  const authority = { remoteOnly: true, check: (s: typeof source) => checkSource(registry, s) }
+  const store = conversations(ws, 'owner', bot, authority)
+  const input = () => ({
+    request: requestKey(source, crypto.randomUUID()),
+    body: 'Ready?',
+    options: { bot: bot.id, permissions: 'ask' as const },
+  })
+  const first = input()
+  const receipt = store.send(first, source)
+  const settle = (home: string) => {
+    const turn = store.claim(home)!
+    store.submitting(turn, home)
+    store.settle(turn, 'Yes', undefined, home)
+  }
+  settle(receipt.conversation)
+  store.restartBot(source, bot.id, receipt.conversation)
+  const { conversation } = store.send(input(), source)
+  const change = {
+    ...bot,
+    expectedHome: conversation,
+    revision: current().revision!,
+    name: 'Mina',
+    role: 'Explain',
+    route: 'two',
+    storage: 'two',
+  }
+  const allowed = () => true
+  assert.throws(() => store.editBot(source, change, allowed), /unavailable/)
+  settle(conversation)
+  assert.throws(() => store.editBot(source, change, () => false), /policy/)
+  assert.throws(() => store.editBot(other, change, allowed), /Unknown Bot/)
+  assert.throws(() => store.editBot(source, { ...change, expectedHome: null }, allowed), /changed/)
+  assert.throws(() => store.editBot(source, { ...change, name: 'taken' }, allowed), /UNIQUE/)
+  assert.equal(current().home, conversation)
+  assert.deepEqual(current().previous, [receipt.conversation])
+  const result = store.editBot(source, change, allowed)
+  assert.notEqual(result.revision, change.revision)
+  assert.deepEqual(store.editBot(source, change, allowed), result)
+  assert.throws(() => store.editBot(source, { ...change, role: 'Lost edit' }, allowed), /changed/)
+  assert.equal(current().home, undefined)
+  assert.deepEqual(current().previous, [conversation, receipt.conversation])
+  assert.equal(current(receipt.conversation).role, bot.role)
+  assert.equal(current(conversation).name, bot.name)
+  assert.deepEqual(store.send(first, source), receipt)
+  assert.throws(() => store.send(input(), source), /changed/)
+  const snapshotEdit = await snapshot('manual')
+  const profile = { ...change, revision: result.revision, expectedHome: null, role: 'Translate' }
+  const updated = store.editBot(source, profile, allowed)
+  const nextStore = conversations(ws, 'owner', profile, authority)
+  const next = input()
+  assert.throws(
+    () => nextStore.send({ ...next, options: { ...next.options, botRevision: result.revision } }, source),
+    /changed/,
+  )
+  const sent = nextStore.send({ ...next, options: { ...next.options, botRevision: updated.revision } }, source)
+  assert.equal(nextStore.history(sent.conversation)?.[0].body, 'You are Mina. Translate\n\nReady?')
+  assert.deepEqual(store.editBot(source, profile, allowed), updated)
+  assert.equal(current().home, sent.conversation)
+  assert.equal(current(conversation).role, bot.role)
+  await restore(snapshotEdit!.id, new AbortController().signal)
+  assert.equal(current().role, 'Explain')
+  assert.equal(current().revision, result.revision)
+  assert.equal(current(conversation).role, bot.role)
+  registry.revoke(source.id)
+  assert.throws(() => store.editBot(source, profile, allowed), /access denied/)
+})
+
 test('remote input and receipt share one grant across rotations and never acquire local authority', async (t) => {
   const { ws, chat } = setup(t)
   const { requestKey, sourceOf, checkSource } = await import('../src/devices/source.ts')
