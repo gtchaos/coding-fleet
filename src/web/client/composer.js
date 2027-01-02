@@ -450,7 +450,7 @@ globalThis.fleetComposer = (() => {
           })
           if (!active()) return
           storeForm(undefined)
-          select('bot-' + id, true)
+          select('bot-' + id, true, name.value.trim())
         } catch (error) {
           if (!active()) return
           note.textContent = ['400', '409'].includes(error.message)

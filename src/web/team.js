@@ -136,6 +136,7 @@ function openMember(id) {
 const topic = document.querySelector('#topic')
 const roster = document.querySelector('#roster')
 function chatHeader(run, current) {
+  delete header.dataset.centered
   topic.hidden = !run
   topic.textContent = ''
   roster.replaceChildren()

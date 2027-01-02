@@ -4,6 +4,71 @@
   padding: 0;
   margin-right: -10px;
 }
+
+/* Equal edge columns keep the Bot centered even before its menu is available. */
+header[data-centered] {
+  > div {
+    display: grid;
+    grid-template-columns: 44px minmax(0, 1fr) 44px;
+    grid-template-rows: 1fr 1fr;
+    padding-inline: 8px;
+    gap: 0;
+    text-align: center;
+  }
+  #back,
+  #roster[data-details] {
+    grid-row: 1 / -1;
+    margin: 0;
+  }
+  #roster {
+    grid-column: 3;
+  }
+  #caption {
+    display: contents;
+  }
+  #topic {
+    grid-area: 1 / 2;
+    align-self: end;
+    font-size: 17px;
+    line-height: 21px;
+  }
+  #project,
+  #status {
+    grid-area: 2 / 2;
+    align-self: start;
+    justify-content: center;
+    font-size: 13px;
+    line-height: 19px;
+    margin: 0;
+  }
+  #status.live,
+  &:not(:has(#status.live)) #project {
+    display: none;
+  }
+  #status::before {
+    background: var(--amber);
+  }
+}
+
+main:has(.connecting-bot) {
+  display: grid;
+  align-items: center;
+  text-align: center;
+}
+.connecting-bot::before {
+  content: "";
+  display: block;
+  margin: 0 auto 8px;
+  width: 18px;
+  height: 18px;
+  border: 2px solid var(--line);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  @media (prefers-reduced-motion: no-preference) {
+    animation: sending 0.85s linear infinite;
+  }
+}
+
 body:has(.chat-welcome) #status.live,
 #roster[data-details] + #status.live {
   display: none;

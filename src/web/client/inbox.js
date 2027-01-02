@@ -197,7 +197,7 @@ globalThis.fleetIndex = (() => {
       const byChat = new Map(chats.map((c) => [c.conversation, c]))
       function row(container, item, bot) {
         const control = add(container, 'button', '', 'chat-row')
-        control.onclick = () => select(item?.conversation ?? 'bot-' + bot.id)
+        control.onclick = () => select(item?.conversation ?? 'bot-' + bot.id, false, bot?.name)
         if (container.className === 'chat-group') {
           const dot = add(control, 'span', '', 'chat-dot')
           if (item?.unread) dot.dataset.unread = 'true'
@@ -251,7 +251,7 @@ globalThis.fleetIndex = (() => {
               const tile = add(strip, 'button', '', 'bot-tile')
               face(tile, bot.id)
               add(tile, 'strong', bot.name)
-              tile.onclick = () => select(bot.home ?? 'bot-' + bot.id)
+              tile.onclick = () => select(bot.home ?? 'bot-' + bot.id, false, bot.name)
             }
           }
           if (query) {

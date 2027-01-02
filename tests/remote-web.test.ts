@@ -2209,6 +2209,53 @@ test('Web opens a local draft, recovers a lost first receipt and reconnects to t
   assert.ok(third.requests.every((r) => !r.body))
 })
 
+test('Bot headers retain the selected name and distinguish a lost network from server and pairing errors', async (t) => {
+  const page = remotePage(t, '', new Map(), ['conversations'])
+  const { client, element, network, requests, status } = page
+  page.stream(0)('Host', undefined, ['chat', 'create'])
+  requests.at(-1)!.reply(
+    Response.json({
+      chats: [{ conversation: 'saved', title: 'First prompt', agent: { tool: 'pi' } }],
+      bots: [{ id: 'ab', name: 'Javis', home: 'saved' }],
+    }),
+  )
+  await setImmediate()
+  network(false)
+  element('#content').querySelector('.chat-row')!.click()
+  assert.equal(element('#topic').textContent, 'Javis')
+  assert.ok(!element('#back').hidden && !element('header').hidden)
+  assert.match(status(), /check Tailscale/)
+  page.location.hostname = 'host.example.org'
+  network(false)
+  assert.match(status(), /check network/)
+  page.location.hostname = 'dev.example.ts.net'
+  const fetch = client.fetch
+  client.fetch = async () => {
+    throw new TypeError('Failed to fetch')
+  }
+  network(true)
+  await setImmediate()
+  assert.match(status(), /check Tailscale/)
+  page.visibility(true)
+  page.visibility(false)
+  await setImmediate()
+  assert.equal(element('#topic').textContent, 'Chat')
+  assert.match(status(), /check Tailscale/)
+  client.fetch = fetch
+  for (const [code, label] of [
+    [503, 'Unavailable'],
+    [429, 'Rate limited'],
+    [401, 'Not paired'],
+  ] as const) {
+    void client.connect()
+    requests.findLast((r) => r.url === '/descriptor')!.reply(new Response(null, { status: code }))
+    await setImmediate()
+    assert.equal(status(), label)
+  }
+  assert.equal(element('#topic').textContent, '')
+  assert.equal(element('header').dataset.centered, undefined)
+})
+
 test('Bot history keeps its name across reconnects and separates approval from tool chatter', async (t) => {
   const origin = 'https://dev.example.ts.net'
   const info = {
@@ -2282,7 +2329,11 @@ test('Bot history keeps its name across reconnects and separates approval from t
   assert.match(page.content(), /Allow access/)
   assert.match(page.content(), /Stop reply/)
   assert.doesNotMatch(page.content(), /Planning|Inspecting|git log|You are Lin/)
-  void client.connect()
+  page.network(false)
+  assert.match(page.status(), /check Tailscale/)
+  assert.equal(element('#topic').textContent, bot.name)
+  assert.equal(field.value, 'Follow up')
+  page.network(true)
   await reply('/descriptor', info)
   assert.equal(element('#topic').textContent, bot.name)
   assert.match(page.content(), /Thoughts/)
@@ -2293,6 +2344,7 @@ test('Bot history keeps its name across reconnects and separates approval from t
     items: [input, picture, { id: 'a1', from: 'agent', body: 'Here is my answer' }],
   })
   assert.match(page.content(), /Here is my answer/)
+  assert.equal(page.status(), 'Live')
   assert.ok(!dock.querySelector('.recipient') && !dock.querySelector('.execution-mode'))
   assert.equal(dock.querySelector('textarea')!.value, 'Follow up')
   assert.doesNotMatch(page.content(), /Replying|Allow access|Stop reply/)
