@@ -98,12 +98,18 @@ function forgetPairing(card) {
     pair()
   })
 }
+function forgetPreviews() {
+  fleetIndex.forget()
+  fleetChats.forget()
+}
 function expiredWorkspace(info) {
+  forgetPreviews()
   if (!info?.primary) return pair()
   disconnect()
   fleetWorkspaces.unavailable(info.primary)
 }
 function pair(renew = false) {
+  forgetPreviews()
   navigation.close()
   fleetWorkbench.detachTerminal()
   fleetWorkbench.closePreview()
@@ -247,6 +253,7 @@ async function connect(navigation = false) {
       active.abort()
       if (error.message === '401') return pair()
       if (['403', '404'].includes(error.message)) {
+        forgetPreviews()
         notify('Conversation unavailable.')
         return go(0)
       }
@@ -265,12 +272,24 @@ async function connect(navigation = false) {
   }
   try {
     refresh()
-    const response = await fleetTarget.current('/events' + (selected ? '/' + selected : ''), {
+    const stream = fleetTarget.current('/events' + (selected ? '/' + selected : ''), {
       signal: active.signal,
     })
+    // Overlap two read-only requests on cold start. Only a matching stream
+    // frame can install the inbox into a page.
+    if (
+      !data &&
+      !selected &&
+      [0, 1, 7, 8].includes(tab) &&
+      !history.state?.workspaces &&
+      saved?.info.features?.includes('conversations')
+    )
+      fleetIndex.prefetch(saved.info)
+    const response = await stream
     if (lifecycle.current !== active) return
     if (response.status === 401) return pair()
     if (response.status === 403 && saved?.info.primary) {
+      forgetPreviews()
       disconnect()
       return fleetWorkspaces.unavailable(saved.info.primary)
     }
@@ -329,10 +348,11 @@ async function connect(navigation = false) {
           connection.latency = Math.max(0, connection.frame.getTime() - started)
           connection.stream = active
         }
+        const firstFrame = !live
         live = true
         failures = 0
         status('Live')
-        render()
+        render({ firstFrame })
         void fleetInbox.drain(data.device)
         if (hiddenOffset !== undefined) {
           main.scrollTop = hiddenOffset
@@ -512,6 +532,7 @@ const navigation = fleetNavigation(nav, headings, (index) => {
 const badge = add(nav.children[1], 'span', '', 'count')
 function go(index, id = '') {
   navigation.close()
+  fleetIndex.leave()
   if (tab === 6 && index !== 6) fleetChats.leave()
   const saved = fleetTarget.load()?.info
   if (index === 2 && saved?.features?.includes('conversations')) index = 7
@@ -571,7 +592,10 @@ function go(index, id = '') {
     if (id) syncHistory(data.snapshot.current)
     render()
   } else if (index === 6 && !fleetChats.isSheet(history.state?.conversation)) {
-    add(content, 'p', fleetLabel('Loading…', '正在加载…'))
+    const loading = add(content, 'div', '', 'opening-chat')
+    loading.setAttribute('role', 'status')
+    loading.setAttribute('aria-label', fleetLabel('Loading chat', '正在加载对话'))
+    for (let i = 0; i < 3; i++) add(loading, 'span', '')
     button(content, fleetLabel('Back', '返回'), () => history.back(), 'plain loading-back')
   } else add(content, 'p', 'Loading…')
   if (restoring && !content.querySelector('.conversation-list')) main.scrollTop = listOffset
@@ -1053,7 +1077,7 @@ function showReplyPreview() {
 function needsAttention(run) {
   return run.needs || ['blocked', 'failed', 'interrupted', 'timed_out'].includes(run.state)
 }
-function render({ position } = {}) {
+function render({ position, firstFrame } = {}) {
   if (!data || tab === 6) return
   if (position) positions.set(selected, position)
   else rememberPosition()
@@ -1158,7 +1182,7 @@ function render({ position } = {}) {
     if (tab !== 2) {
       if (tab === 1) fleetInbox.outboxView()
       const list = add(content, 'div', '', 'conversation-list')
-      void fleetIndex.list(list, heading, tab, fleetChats.select, () => refreshRuns?.())
+      void fleetIndex.list(list, heading, tab, fleetChats.select, () => refreshRuns?.(), firstFrame)
       if (
         (tab === 0 && data.workspaces && history.state?.workspaces) ||
         tab >= 7 ||
@@ -2099,6 +2123,7 @@ document.addEventListener('visibilitychange', () => {
     reviewPending.hidden = latest.hidden = true
     if (data && !selected) hiddenOffset = main.scrollTop
     if (tab !== 6) fleetIndex.capture()
+    forgetPreviews()
     if (fleetWorkbench.closePreview() && history.state?.reading) history.back()
     sheet.close()
     extras.close()

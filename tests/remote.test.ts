@@ -216,7 +216,28 @@ test('remote CLI pairs once, observes without presence, fences writes and cuts l
   }
   const get = (path: string, token = '') =>
     fetch(origin + path, { headers: { authorization: 'Bearer ' + token }, signal: AbortSignal.timeout(10000) })
-  const html = await (await get('/')).text()
+  const shell = await get('/')
+  assert.equal(shell.headers.get('cache-control'), 'no-store')
+  const html = await shell.text()
+  const entries = Array.from(html.matchAll(/"(\/fleet-[a-f0-9]+\.(js|css))"/g))
+  assert.deepEqual(
+    entries.map((match) => match[2]),
+    ['css', 'js'],
+  )
+  for (const [, path, extension] of entries) {
+    const compressed = await fetch(origin + path, { headers: { 'accept-encoding': 'gzip' } })
+    assert.equal(compressed.headers.get('content-encoding'), 'gzip')
+    assert.match(compressed.headers.get('cache-control') ?? '', /immutable/)
+    const plain = await fetch(origin + path, { headers: { 'accept-encoding': 'identity' } })
+    assert.equal(plain.headers.get('content-encoding'), null)
+    const text = await plain.text()
+    assert.equal(await compressed.text(), text)
+    if (extension === 'js') {
+      assert.match(text, /fleetConnection/)
+      assert.match(text, /fleetChats/)
+    } else assert.match(text, /\.chat-row/)
+  }
+  assert.equal((await get('/fleet-000000000000000000000000.js')).status, 404)
   const touch = html.match(/rel="apple-touch-icon"[^>]*href="([^"]+)"/)?.[1]
   assert.ok(touch)
   const manifest = await (await get('/app.webmanifest')).json()
@@ -247,6 +268,8 @@ test('remote CLI pairs once, observes without presence, fences writes and cuts l
     (await fetch(origin + '/chat', { method: 'POST', headers: { authorization: 'Bearer ' + token } })).status,
     405,
   )
+  const descriptor = await get('/descriptor', token)
+  assert.equal(descriptor.headers.get('cache-control'), 'no-store')
   const list = await get('/events', token)
   const read = async (res: Response) => {
     const reader = res.body!.getReader()

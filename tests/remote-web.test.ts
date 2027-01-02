@@ -1839,6 +1839,48 @@ test('Mobile settings persist for this phone, and a new snapshot preserves the u
   assert.equal(page.client.history.state?.run, 'demo')
 })
 
+test('Mobile inbox overlaps startup, validates before paint and catches snapshots during a slow read', async (t) => {
+  const page = remotePage(t, '', new Map(), ['conversations'])
+  const { requests, element } = page
+  const reads = () => requests.filter((r) => r.url === '/conversations/inbox')
+  const respond = async (title: string) => {
+    reads()
+      .at(-1)!
+      .reply(Response.json({ bots: [], chats: [{ conversation: 'c', title, agent: { tool: 'pi' } }] }))
+    await setImmediate()
+  }
+  assert.deepEqual(
+    requests.map((r) => r.url),
+    ['/events', '/conversations/inbox'],
+  )
+  const live = page.stream(0)
+  await respond('Ready')
+  assert.doesNotMatch(page.content(), /Ready/)
+  live('Host', undefined, ['chat', 'create'])
+  await setImmediate()
+  assert.match(page.content(), /Ready/)
+  assert.equal(reads().length, 1)
+  element('#start').click()
+  element('#back').click()
+  assert.match(page.content(), /Ready/)
+  const resumed = page.stream(requests.findLastIndex((r) => r.url === '/events'))
+  resumed('Host', undefined, ['chat', 'create'])
+  await setImmediate()
+  assert.equal(reads().length, 2)
+  resumed('Change', undefined, ['chat', 'create'])
+  resumed('Another change', undefined, ['chat', 'create'])
+  await setImmediate()
+  await respond('Obsolete')
+  assert.equal(reads().length, 3)
+  assert.doesNotMatch(page.content(), /Obsolete/)
+  await respond('Latest')
+  assert.match(page.content(), /Latest/)
+  assert.equal(reads().length, 3)
+  page.visibility(true)
+  page.visibility(false)
+  assert.doesNotMatch(page.content(), /Latest/)
+})
+
 test('Mobile search filters completed chats, shows empty results and clears without leaving the tab', async (t) => {
   const page = remotePage(t, '', new Map(), ['conversations'])
   const { element, requests } = page
@@ -1943,9 +1985,16 @@ test('A late inbox behind a new chat cannot erase collapsed groups or the return
   live('Refresh', undefined, ['chat', 'create'])
   await setImmediate()
   element('#start').click()
-  await respond()
-  assert.doesNotMatch(root.text, /Javis/)
+  requests
+    .findLast((row) => row.url === '/conversations/inbox')!
+    .reply(Response.json({ bots: [], chats: [{ conversation: 'wrong', title: 'Late result' }] }))
+  await setImmediate()
+  assert.match(root.text, /Javis/)
+  assert.doesNotMatch(root.text, /Late result/)
   element('#back').click()
+  assert.match(root.text, /Javis/)
+  assert.equal(root.querySelector('.chat-group')!.open, false)
+  assert.equal(element('main').scrollTop, 120)
   await respond()
   assert.equal(root.querySelector('.chat-group')!.open, false)
   assert.equal(element('main').scrollTop, 120)
@@ -1972,7 +2021,7 @@ test('Web opens a local draft, recovers a lost first receipt and reconnects to t
   const fresh = () => remotePage(t, '', storage, info.features)
   const first = fresh()
   const respond = async (page: typeof first, url: string, value: unknown) => {
-    const request = page.requests.at(-1)!
+    const request = url === '/descriptor' ? page.requests.findLast((row) => row.url === url)! : page.requests.at(-1)!
     assert.equal(request.url, url)
     request.reply(value instanceof Response ? value : Response.json(value))
     await setImmediate()
@@ -2175,8 +2224,9 @@ test('Bot history keeps its name across reconnects and separates approval from t
   const page = remotePage(t, '', new Map(), info.features)
   const { client, requests, element } = page
   const reply = async (path: string, body: unknown) => {
-    assert.equal(requests.at(-1)?.url, path)
-    requests.at(-1)!.reply(Response.json(body))
+    const request = requests.findLast((row) => row.url === path)
+    assert.ok(request)
+    request.reply(Response.json(body))
     await setImmediate()
   }
   const bot = { id: 'lin', name: 'Lin', role: 'Review', home: 'saved' }
@@ -2197,8 +2247,14 @@ test('Bot history keeps its name across reconnects and separates approval from t
     },
   }
   client.fleetChats.select('saved')
-  await reply('/descriptor', info)
+  assert.deepEqual(
+    requests.slice(-2).map((row) => row.url),
+    ['/descriptor', '/conversations/saved/history'],
+  )
   await reply('/conversations/saved/history', history)
+  assert.doesNotMatch(page.content(), /Thoughts|Allow access/)
+  assert.ok(element('#dock').hidden)
+  await reply('/descriptor', info)
   assert.equal(element('#topic').textContent, bot.name)
   assert.match(page.content(), /Thoughts/)
   assert.match(page.content(), /Replying/)
@@ -2219,6 +2275,21 @@ test('Bot history keeps its name across reconnects and separates approval from t
   })
   assert.match(page.content(), /Here is my answer/)
   assert.doesNotMatch(page.content(), /Replying|Allow access|Stop reply/)
+  client.history.back()
+  client.fleetChats.select('saved')
+  assert.match(page.content(), /Here is my answer/)
+  assert.equal(element('#content').querySelector('.timeline')!.attributes.get('aria-busy'), 'true')
+  assert.doesNotMatch(page.content(), /View image|Allow access|Stop reply/)
+  assert.ok(element('#dock').hidden)
+  await reply('/descriptor', info)
+  await reply('/conversations/saved/history', history)
+  assert.doesNotMatch(page.content(), /Here is my answer/)
+  page.visibility(true)
+  page.visibility(false)
+  assert.doesNotMatch(page.content(), /Thoughts|Allow access/)
+  client.history.back()
+  client.fleetChats.select('saved')
+  assert.doesNotMatch(page.content(), /Thoughts|Allow access/)
 })
 
 test('Workspace switching isolates drafts, blocks stale tabs and forgets every view', async (t) => {
@@ -2277,7 +2348,7 @@ test('Mobile Bots create a scoped draft and keep photos out of storage across re
   const page = remotePage(t, '', storage, info.features)
   const { element, requests } = page
   const respond = async (url: string, value: unknown) => {
-    const request = requests.at(-1)!
+    const request = url === '/descriptor' ? requests.findLast((row) => row.url === url)! : requests.at(-1)!
     assert.equal(request.url, url)
     request.reply(value instanceof Response ? value : Response.json(value))
     await setImmediate()
