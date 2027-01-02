@@ -32,6 +32,7 @@ export const conversationMethods = {
   automations: { permission: 'read', fields: [] },
   list: { permission: 'read', fields: ['inbox'] },
   agents: { permission: 'create', fields: ['options', 'tool'] },
+  restartBot: { permission: 'create', fields: ['id', 'home'] },
   createBot: { permission: 'create', fields: ['id', 'name', 'role', 'agent', 'provider', 'execution', 'model'] },
   preview: { permission: 'read', fields: ['conversation'] },
   history: { permission: 'read', fields: ['conversation', 'before', 'limit'] },

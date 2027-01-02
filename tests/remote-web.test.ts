@@ -1913,8 +1913,10 @@ test('Phone filters mixed results locally and restores the same list when a shee
   const page = remotePage(t, '', new Map(), ['conversations'])
   const { element, requests } = page
   const inbox = {
-    bots: [{ id: 'ab', name: 'Javis', role: 'Review changes', home: 'bot-home' }],
+    bots: [{ id: 'ab', name: 'Javis', role: 'Review changes', home: 'bot-home', previous: ['older'] }],
     chats: [
+      { conversation: 'older', title: 'Javis in drawer', archived: true },
+      { conversation: 'foreign', title: 'Javis on another device', archived: true },
       { conversation: 'bot-home', title: 'First prompt', unread: true, agent: { tool: 'pi' } },
       { conversation: 'other', title: 'Javis notes', unread: false, agent: { tool: 'pi' } },
     ],
@@ -1936,6 +1938,8 @@ test('Phone filters mixed results locally and restores the same list when a shee
   search('ja')
   await respond()
   assert.match(root.text, /Javis notes/)
+  assert.doesNotMatch(root.text, /Javis in drawer/)
+  assert.match(root.text, /Javis on another device.*Read only/)
   assert.doesNotMatch(root.text, /Demo/)
   search('Demo')
   assert.match(root.text, /Demo/)
@@ -2344,6 +2348,104 @@ test('Bot tabs keep independent chats and drafts separate and load only the chos
   assert.ok(tabs.hidden)
   assert.ok(requests.every((request) => (request.method ?? 'GET') === 'GET'))
   assert.ok(!Array.from(storage.values()).some((value) => value.includes('Research')))
+})
+
+test('Bot restart confirms the exact Home and keeps its previous messages in read-only history', async (t) => {
+  const origin = 'https://dev.example.ts.net'
+  const info = {
+    host: 'server',
+    origin,
+    page: origin,
+    workspace: 'test',
+    workspaceName: 'Test',
+    id: 'phone',
+    allow: ['chat', 'create'],
+    features: ['conversations'],
+  }
+  const { client, requests, element, content, storage } = remotePage(t, '', new Map(), info.features)
+  const reply = async (path: string, body: unknown) => {
+    const pending = requests.findLast((row) => row.url === path)
+    assert.ok(pending, path)
+    pending.reply(Response.json(body))
+    await setImmediate()
+  }
+  const agent = { tool: 'claude', model: 'sonnet', execution: 'ask' }
+  const bot = { id: 'ab', name: 'Lin', role: 'Review', agent }
+  const saved = {
+    state: 'idle',
+    send: true,
+    agent,
+    bot: { ...bot, home: 'first' },
+    items: [{ id: 'i1', from: 'user', body: 'You are Lin. Review\n\nOld question' }],
+  }
+  const past = { ...bot, previous: ['first'] }
+  const inbox = {
+    bots: [past],
+    chats: [{ conversation: 'first', archived: true, preview: 'Previous answer', updatedAt: '2026-12-01T12:34:56Z' }],
+  }
+  const dock = element('#dock')
+  const panel = element('#extras')
+  const menu = element('#roster')
+  client.fleetChats.select('first')
+  await reply('/descriptor', info)
+  await reply('/conversations/first/history', saved)
+  const draft = dock.querySelector('textarea')!
+  draft.value = 'Finish writing'
+  draft.oninput!()
+  menu.click()
+  click(panel, 'Restart main chat')
+  assert.ok(panel.querySelector('.primary')!.disabled)
+  click(panel, 'Cancel')
+  assert.equal(draft.value, 'Finish writing')
+  draft.value = ''
+  draft.oninput!()
+  menu.click()
+  click(panel, 'Restart main chat')
+  click(panel, 'Cancel')
+  assert.ok(requests.every((request) => request.method !== 'POST'))
+  menu.click()
+  click(panel, 'Restart main chat')
+  click(panel, 'New main chat')
+  assert.ok(panel.querySelector('.primary')!.disabled)
+  const restart = '/conversations/bots/ab/restart'
+  assert.equal(requests.at(-1)?.url, restart)
+  assert.deepEqual(JSON.parse(requests.at(-1)!.body!), { home: 'first' })
+  await reply(restart, { previous: 'first' })
+  await reply('/descriptor', info)
+  await reply('/conversations/inbox', inbox)
+  assert.doesNotMatch(content(), /Old question/)
+  assert.equal(dock.querySelector('textarea')!.value, '')
+  assert.ok(!dock.querySelector('.recipient'))
+  element('#bot-tabs').click()
+  await reply('/conversations/inbox', inbox)
+  assert.match(panel.text, /Chat history.*Previous answer/)
+  const key = client.fleetChats.key(info, 'draft', 'first')
+  const requestId = crypto.randomUUID()
+  storage.set(key, JSON.stringify({ body: 'Other phone draft', requestId }))
+  panel.querySelector('.past-chat')!.parent!.click()
+  await reply('/descriptor', info)
+  await reply('/conversations/first/history', { ...saved, archived: true, send: false, bot: past })
+  assert.match(content(), /Old question/)
+  assert.doesNotMatch(content(), /You are Lin/)
+  assert.match(content(), /Other phone draft.*Copy draft/)
+  const check = () => click(element('#content'), 'Check delivery')
+  check()
+  await reply('/conversations/receipts/' + requestId, null)
+  assert.ok(storage.has(key))
+  check()
+  await reply('/conversations/receipts/' + requestId, { conversation: 'first' })
+  assert.ok(!storage.has(key))
+  assert.match(content(), /Delivered to this chat/)
+  assert.ok(!dock.querySelector('textarea'))
+  menu.click()
+  assert.doesNotMatch(panel.text, /Restart main chat/)
+  panel.close()
+  click(dock, 'Back to main chat')
+  await reply('/descriptor', info)
+  await reply('/conversations/inbox', inbox)
+  assert.equal(element('#topic').textContent, 'Lin')
+  assert.doesNotMatch(content(), /Old question/)
+  assert.equal(requests.filter((request) => request.method === 'POST').length, 1)
 })
 
 test('Bot history keeps its name across reconnects and separates approval from tool chatter', async (t) => {

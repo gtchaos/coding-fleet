@@ -171,3 +171,64 @@ header[data-tabs] {
 .bot-panel .pref-row:disabled {
   opacity: 0.55;
 }
+
+.bot-restart {
+  padding: 24px 18px calc(18px + var(--safe-bottom));
+  .bot-panel-top {
+    margin: 0;
+  }
+  h2 {
+    text-align: left;
+    margin-right: 8px;
+  }
+  .bot-panel-top button {
+    display: none;
+  }
+  .actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    margin-top: 20px;
+  }
+  .action {
+    padding: 8px;
+    font-size: 16px;
+  }
+  #extras & .plain {
+    color: var(--ink);
+    background: var(--soft);
+  }
+  .primary:disabled {
+    opacity: 0.5;
+  }
+}
+#extras .bot-restart p {
+  font-size: 14px;
+}
+#extras .restart-note {
+  color: var(--amber);
+}
+.past-chat {
+  min-width: 0;
+  :where(span) {
+    display: block;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    overflow: hidden;
+  }
+}
+.return-home {
+  width: 100%;
+  border-radius: 20px;
+}
+
+.archived-draft {
+  margin: 16px 0;
+  padding: 14px;
+  border-radius: 16px;
+  background: var(--surface);
+  :where(p) {
+    white-space: pre-wrap;
+    user-select: text;
+    -webkit-user-select: text;
+  }
+}

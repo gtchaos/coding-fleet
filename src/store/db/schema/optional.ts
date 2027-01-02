@@ -49,4 +49,11 @@ export const deviceBotsTable = `CREATE TABLE IF NOT EXISTS device_bots (
   home TEXT UNIQUE REFERENCES conversations(id),
   PRIMARY KEY(workspace,device,id),
   UNIQUE(workspace,device,name)
+) STRICT;
+CREATE TABLE IF NOT EXISTS device_bot_history (
+  workspace TEXT NOT NULL,
+  device TEXT NOT NULL,
+  bot TEXT NOT NULL,
+  home TEXT PRIMARY KEY REFERENCES conversations(id),
+  FOREIGN KEY(workspace,device,bot) REFERENCES device_bots(workspace,device,id)
 ) STRICT`

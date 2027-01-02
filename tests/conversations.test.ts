@@ -1703,6 +1703,63 @@ test('Device Bot Home restores with its first message and does not survive an ol
   )
 })
 
+test('Bot restart archives only an idle Home, preserves receipts and never reuses a session', async (t) => {
+  const { ws } = setup(t)
+  const { requestKey, sourceOf, checkSource } = await import('../src/devices/source.ts')
+  const { saveDeviceBot, deviceBots } = await import('../src/store/db/device-bots.ts')
+  const registry = deviceRegistry(ws)
+  const origin = 'https://test.example'
+  const target = { host: registry.initialize(), workspace: scope(ws, origin), origin, page: origin }
+  const source = sourceOf(registry.issue(target, ['chat', 'create']).grant)
+  const other = sourceOf(registry.issue(target, ['chat', 'create']).grant)
+  const bot = { id: crypto.randomUUID(), name: 'Lin', role: 'Review', route: 'test', storage: 'test' }
+  saveDeviceBot(source, bot)
+  const store = conversations(ws, 'owner', bot, { remoteOnly: true, check: (s) => checkSource(registry, s) })
+  const request = () => requestKey(source, crypto.randomUUID())
+  const input = { request: request(), body: 'Ready?', options: { bot: bot.id, permissions: 'ask' as const } }
+  const receipt = store.send(input, source)
+  const home = receipt.conversation
+  const restart = () => store.restartBot(source, bot.id, home)
+  assert.throws(restart, /unavailable/)
+  const turn = store.claim(home)!
+  store.submitting(turn, 'old-session')
+  assert.throws(restart, /unavailable/)
+  store.settle(turn, 'Yes', undefined, 'old-session')
+  assert.throws(() => store.restartBot(other, bot.id, home), /changed/)
+  assert.throws(() => store.restartBot(source, crypto.randomUUID(), home), /changed/)
+  assert.equal(deviceBots(source)[0].home, home)
+  const before = await snapshot('manual')
+  assert.deepEqual(restart(), { previous: home })
+  assert.deepEqual(restart(), { previous: home })
+  assert.equal(deviceBots(source)[0].home, undefined)
+  assert.deepEqual(deviceBots(source)[0].previous, [home])
+  assert.equal(store.history(home)?.at(-1)?.body, 'Yes')
+  assert.equal(store.isBotHome(home), true)
+  assert.equal(store.list(home)[0].archived, true)
+  assert.throws(() => store.send({ request: request(), body: 'Late', conversation: home }, source), /archived/)
+  assert.deepEqual(store.send(input, source), receipt)
+  assert.throws(() => store.send({ request: input.request, body: 'You are Lin. Review\n\nReady?' }, source), /changed/)
+  const after = await snapshot('manual')
+  const next = store.send({ ...input, request: request(), body: 'Next' }, source)
+  assert.notEqual(next.conversation, home)
+  assert.throws(restart, /changed/)
+  assert.equal(deviceBots(source)[0].home, next.conversation)
+  assert.deepEqual(store.send(input, source), receipt)
+  const fresh = store.claim(next.conversation)!
+  assert.equal(fresh.session, undefined)
+  assert.equal(fresh.body, 'You are Lin. Review\n\nNext')
+  store.submitting(fresh, 'new-session')
+  store.settle(fresh, 'Done', undefined, 'new-session')
+  registry.revoke(source.id)
+  assert.throws(() => store.restartBot(source, bot.id, next.conversation), /access denied/)
+  const signal = new AbortController().signal
+  await restore(before!.id, signal)
+  assert.equal(deviceBots(source)[0].home, home)
+  assert.equal(store.list(home)[0].archived, undefined)
+  await restore(after!.id, signal)
+  assert.deepEqual(deviceBots(source)[0].previous, [home])
+})
+
 test('remote input and receipt share one grant across rotations and never acquire local authority', async (t) => {
   const { ws, chat } = setup(t)
   const { requestKey, sourceOf, checkSource } = await import('../src/devices/source.ts')

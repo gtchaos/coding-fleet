@@ -480,6 +480,51 @@ globalThis.fleetComposer = (() => {
     name.oninput = role.oninput = update
     sync()
   }
+  // Another paired device may have restarted this chat while this phone
+  // was offline. Keep the local draft readable without enabling a new send.
+  function archivedDraft(parent, id, draftKey, signal) {
+    const saved = localStorage.getItem(draftKey)
+    if (!saved) return
+    const draft = JSON.parse(saved)
+    const card = add(parent, 'section', '', 'archived-draft')
+    const label = add(
+      card,
+      'strong',
+      draft.requestId ? t('Delivery unconfirmed', '投递未确认') : t('Local draft', '本机草稿'),
+    )
+    if (draft.body) add(card, 'p', draft.body)
+    if (draft.hasFiles) add(card, 'small', t('Reselect photos in a new chat.', '请在新聊天中重新选择图片。'))
+    const actions = add(card, 'div', '', 'actions')
+    if (draft.body)
+      button(actions, t('Copy draft', '复制草稿'), async () => {
+        try {
+          await navigator.clipboard.writeText(draft.body)
+          if (!signal.aborted) notify(t('Copied', '已复制'))
+        } catch {
+          if (!signal.aborted) notify(t('Select the text to copy it.', '请长按文字复制。'))
+        }
+      })
+    if (!draft.requestId) return
+    const check = button(actions, t('Check delivery', '查询结果'), async () => {
+      if (signal.aborted || check.disabled) return
+      check.disabled = true
+      const receipt = await fleetResource('/conversations/receipts/' + draft.requestId, undefined, signal).catch(
+        () => null,
+      )
+      if (signal.aborted) return
+      if (receipt?.conversation !== id) {
+        label.textContent = t('Still unconfirmed. Try again later.', '暂未确认，请稍后再查。')
+        check.disabled = false
+        return
+      }
+      if (localStorage.getItem(draftKey) === saved) {
+        localStorage.removeItem(draftKey)
+        photos.delete(draftKey)
+      }
+      card.replaceChildren()
+      add(card, 'strong', t('Delivered to this chat', '已投递到此聊天'))
+    })
+  }
   function open({ info, draftKey, agent, bot, active, details, select, id }) {
     const fresh = id === 'new' || id.startsWith('bot-')
     let previous = localStorage.getItem(draftKey)
@@ -720,5 +765,5 @@ globalThis.fleetComposer = (() => {
       if (!previous && /^[a-z]+$/.test(pickTool)) void picker.models(pickTool)
     }
   }
-  return { open, createBot, sheetTitle, modelName, modeLabels }
+  return { open, archivedDraft, createBot, sheetTitle, modelName, modeLabels }
 })()

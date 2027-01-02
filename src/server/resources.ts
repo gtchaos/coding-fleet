@@ -83,6 +83,8 @@ async function conversationRequest(req: IncomingMessage, parts: string[]): Promi
     if (method === 'history' && parts.length <= 3) return { op: 'history', conversation, before: parts[2] }
   }
   need(req.method === 'POST', 'Invalid request')
+  if (parts.length === 3 && conversation === 'bots' && parts[2] === 'restart')
+    return { op: 'restartBot', id: method, ...(await json(req, ['home'])) }
   if (parts.length === 1 && conversation === 'bots')
     return {
       op: 'createBot',
