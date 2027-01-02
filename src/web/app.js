@@ -43,12 +43,26 @@ function showConnection() {
   if (connection.issue) details.push(fleetLabel('Last interruption: ', '上次中断 · ') + connection.issue)
   line.textContent = details.join(' · ')
 }
-function status(text) {
+function connectingChat(name) {
+  fleetChats.heading(name, true)
+  back.hidden = false
+  nav.hidden = true
+  const loading = content.querySelector('.opening-chat') ?? add(content, 'div', '', 'opening-chat')
+  loading.replaceChildren()
+  add(loading, 'p', fleetLabel('Connecting to computer…', '正在连接电脑…'), 'connecting-bot').setAttribute(
+    'role',
+    'status',
+  )
+}
+function status(text, networkFailed = false) {
   // A sheet owns its title while the host is being checked. Keep actual
   // connection failures visible, including when the sheet is still opening.
   const openingSheet = tab === 6 && fleetChats.isSheet(history.state?.conversation)
   header.hidden =
-    text === 'Paused' || (text === 'Connecting' && (!data || openingSheet || !!content.querySelector('.phone-title')))
+    text === 'Paused' ||
+    (text === 'Connecting' &&
+      !header.dataset.centered &&
+      (!data || openingSheet || !!content.querySelector('.phone-title')))
   statusLabel.dataset.live = String(text === 'Live')
   statusLabel.textContent = fleetLabel(
     text,
@@ -63,6 +77,16 @@ function status(text) {
       'Rate limited': '请稍后再试',
     }[text] ?? text,
   )
+  const disconnected = networkFailed || (text === 'Offline' && !navigator.onLine)
+  if (disconnected && tab === 6 && !openingSheet && topic.hidden) {
+    // A cold restore has no verified title yet. Keep Back and the network hint available.
+    connectingChat()
+  }
+  if (header.dataset.centered && disconnected) {
+    statusLabel.textContent = location.hostname.endsWith('.ts.net')
+      ? fleetLabel('Can’t connect — check Tailscale', '无法连接 — 检查 Tailscale')
+      : fleetLabel('Can’t connect — check network', '无法连接 — 检查网络')
+  }
   statusLabel.classList.toggle('live', text === 'Live')
   if (['Offline', 'Rate limited', 'Unavailable', 'Reconnecting'].includes(text))
     connection.issue =
@@ -250,6 +274,7 @@ async function connect(navigation = false) {
       await fleetChats.open(active, saved)
     } catch (error) {
       if (lifecycle.current !== active) return
+      const unreachable = active.signal.aborted || ['TypeError', 'TimeoutError'].includes(error.name)
       active.abort()
       if (error.message === '401') return pair()
       if (['403', '404'].includes(error.message)) {
@@ -257,7 +282,9 @@ async function connect(navigation = false) {
         notify('Conversation unavailable.')
         return go(0)
       }
-      status('Reconnecting')
+      if (error.message === '429') status('Rate limited')
+      else if (Number(error.message) >= 500) status('Unavailable')
+      else status('Reconnecting', unreachable)
       lifecycle.schedule(active, Math.min(15000, 500 * 2 ** failures++))
     }
     return
@@ -530,7 +557,7 @@ const navigation = fleetNavigation(nav, headings, (index) => {
   else go(index)
 })
 const badge = add(nav.children[1], 'span', '', 'count')
-function go(index, id = '') {
+function go(index, id = '', botName) {
   navigation.close()
   fleetIndex.leave()
   if (tab === 6 && index !== 6) fleetChats.leave()
@@ -592,11 +619,16 @@ function go(index, id = '') {
     if (id) syncHistory(data.snapshot.current)
     render()
   } else if (index === 6 && !fleetChats.isSheet(history.state?.conversation)) {
-    const loading = add(content, 'div', '', 'opening-chat')
-    loading.setAttribute('role', 'status')
-    loading.setAttribute('aria-label', fleetLabel('Loading chat', '正在加载对话'))
-    for (let i = 0; i < 3; i++) add(loading, 'span', '')
-    button(content, fleetLabel('Back', '返回'), () => history.back(), 'plain loading-back')
+    if (botName) {
+      connectingChat(botName)
+      status('Connecting')
+    } else {
+      const loading = add(content, 'div', '', 'opening-chat')
+      loading.setAttribute('role', 'status')
+      loading.setAttribute('aria-label', fleetLabel('Loading chat', '正在加载对话'))
+      for (let i = 0; i < 3; i++) add(loading, 'span', '')
+      button(content, fleetLabel('Back', '返回'), () => history.back(), 'plain loading-back')
+    }
   } else add(content, 'p', 'Loading…')
   if (restoring && !content.querySelector('.conversation-list')) main.scrollTop = listOffset
   if (!keepStream) connect(true)

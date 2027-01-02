@@ -42,7 +42,14 @@ globalThis.fleetChats = (() => {
       button(loading, t('Cancel', '取消'), () => history.back(), 'plain')
     }
   }
-  function select(id, replace = false) {
+  function heading(title, centered) {
+    if (centered) header.dataset.centered = 'true'
+    else delete header.dataset.centered
+    const label = title ?? t('Chat', '对话')
+    if (topic.textContent !== label) topic.textContent = label
+    topic.hidden = false
+  }
+  function select(id, replace = false, botName) {
     const info = fleetTarget.load().info
     const previous = history.state?.conversation
     const state = { page: 6, child: true, conversation: id, scope: key(info, 'last') }
@@ -60,7 +67,7 @@ globalThis.fleetChats = (() => {
     const title = tab !== 6 && content.querySelector('.phone-title')
     const list = content.querySelector('.conversation-list')
     const offset = main.scrollTop
-    go(6)
+    go(6, '', botName)
     if (title && list && isSheet(id)) {
       const scrim = add(content, 'div', '', 'sheet-context')
       scrim.setAttribute('aria-hidden', 'true')
@@ -122,8 +129,7 @@ globalThis.fleetChats = (() => {
       timeline = add(content, 'div', '', 'timeline')
       timeline.inert = true
       timeline.setAttribute('aria-busy', 'true')
-      topic.textContent = bot?.name ?? cached.title ?? t('Chat', '对话')
-      topic.hidden = false
+      heading(bot?.name ?? cached.title, !!bot)
       if (cached.footer) timeline.style.paddingBottom = cached.footer + 'px'
       draw(true)
       const top = localStorage.getItem(cursor)
@@ -143,7 +149,7 @@ globalThis.fleetChats = (() => {
       fleetIndex.rememberInbox(info, initial)
       bot = initial.bots.find((b) => 'bot-' + b.id === id)
       if (!bot) return go(0)
-      if (bot.home && !pending) return select(bot.home, true)
+      if (bot.home && !pending) return select(bot.home, true, bot.name)
     }
     items = []
     search.hidden = form.hidden = true
@@ -207,7 +213,7 @@ globalThis.fleetChats = (() => {
     }
     if (fresh) {
       // Pending receipts and Bot homes resolve their original route without a model lookup.
-      topic.textContent = bot?.name ?? (id === 'create-bot' ? 'Bots' : t('New chat', '新建对话'))
+      heading(bot?.name ?? (id === 'create-bot' ? 'Bots' : t('New chat', '新建对话')), !!bot)
       if (bot) {
         agent = bot.agent
         menu()
@@ -390,8 +396,7 @@ globalThis.fleetChats = (() => {
       state = page.state
       unread = page.unread
       fleetIndex.remember(info, id, page)
-      const title = bot?.name ?? page.title ?? t('Chat', '对话')
-      if (topic.textContent !== title) topic.textContent = title
+      heading(bot?.name ?? page.title, !!bot)
       if (first && page.send) fleetComposer.open({ ...editor, agent, bot, details })
       remember(cacheKey, info, page, more)
       draw()
@@ -447,5 +452,5 @@ globalThis.fleetChats = (() => {
     }
     throw Error('Disconnected')
   }
-  return { select, open, restore, leave, labels, welcome, key, isSheet, prepareSheet, forget }
+  return { select, heading, open, restore, leave, labels, welcome, key, isSheet, prepareSheet, forget }
 })()
