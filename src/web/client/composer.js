@@ -294,6 +294,7 @@ globalThis.fleetComposer = (() => {
     }
     draw()
     return {
+      models: modelList,
       button: buttonEl,
       modeButton,
       updateImages(previous, images) {
@@ -713,6 +714,11 @@ globalThis.fleetComposer = (() => {
       select(receipt.conversation, true)
     }
     if (draft.requestId) void send()
+    else if (id === 'new' && history.state?.pickTool) {
+      const { pickTool, ...state } = history.state
+      history.replaceState(state, '')
+      if (!previous && /^[a-z]+$/.test(pickTool)) void picker.models(pickTool)
+    }
   }
   return { open, createBot, sheetTitle, modelName, modeLabels }
 })()
