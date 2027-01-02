@@ -7,6 +7,21 @@ globalThis.fleetBotMenu = (() => {
   const mainChat = t('Main chat', '主聊天')
   const restart = t('Restart main chat', '重新开始主聊天')
   const settings = t('Bot settings', 'Bot 设置')
+  // Only an interrupted editor can resume. Never persist role text or replay a save.
+  let editing, interrupted
+  function forget() {
+    editing = interrupted = undefined
+  }
+  function suspend() {
+    if (!extras.open) return
+    if (
+      extras.querySelector('.bot-settings') ||
+      extras.querySelector('.bot-picker') ||
+      extras.querySelector('.bot-conflict')
+    )
+      interrupted = editing
+    editing = undefined
+  }
   function reset() {
     tabs.hidden = true
     tabs.onclick = null
@@ -44,15 +59,17 @@ globalThis.fleetBotMenu = (() => {
   document.addEventListener('click', (event) => {
     if (event.target === extras && extras.querySelector('.bot-panel')) extras.close()
   })
-  function preferences({ bot, agent, info, back, select, signal, idle, archived, id }) {
+  function preferences({ bot, agent, info, back, select, signal, idle, archived, id }, resume) {
     const editable = !archived && info.allow.includes('create') && !!bot.revision
-    const draft = { name: bot.name, role: bot.role, agent }
+    const draft = resume?.draft ?? { name: bot.name, role: bot.role, agent }
+    const edit = { info, id, bot: bot.id, revision: bot.revision, home: bot.home, draft }
+    editing = editable ? edit : undefined
     const cache = new Map()
     const dirty = () =>
       draft.name !== bot.name ||
       draft.role !== bot.role ||
       ['tool', 'provider', 'model', 'execution'].some((field) => draft.agent[field] !== agent[field])
-    function editProfile() {
+    function editProfile(fields = draft) {
       const body = panel('bot-settings', t('Bot profile', 'Bot 资料'), show)
       function field(label, tag, value, limit) {
         const box = add(body, 'label', '', 'bot-field')
@@ -63,8 +80,8 @@ globalThis.fleetBotMenu = (() => {
         input.autocomplete = 'off'
         return input
       }
-      const name = field(t('Name', '名称'), 'input', draft.name, 40)
-      const role = field(t('Role', '角色设定'), 'textarea', draft.role, 800)
+      const name = field(t('Name', '名称'), 'input', fields.name, 40)
+      const role = field(t('Role', '角色设定'), 'textarea', fields.role, 800)
       const done = button(
         body,
         t('Done', '完成'),
@@ -76,8 +93,10 @@ globalThis.fleetBotMenu = (() => {
         'primary bot-apply',
       )
       name.oninput = role.oninput = () => {
+        edit.fields = { name: name.value, role: role.value }
         done.disabled = !name.value.trim() || !role.value.trim()
       }
+      name.oninput()
     }
     function pick(modesOnly) {
       return fleetComposer.editAgent({
@@ -93,10 +112,11 @@ globalThis.fleetBotMenu = (() => {
       })
     }
     function show() {
+      delete edit.fields
       const body = panel('bot-settings', archived ? t('Past settings', '历史设置') : settings, back)
       function setting(parent, action) {
         const item = add(parent, editable ? 'button' : 'div', '', 'pref-row')
-        if (editable) item.onclick = action
+        if (editable) item.onclick = () => action()
         return item
       }
       function end(item) {
@@ -210,9 +230,29 @@ globalThis.fleetBotMenu = (() => {
         }
       }
     }
-    show()
+    if (resume?.fields) editProfile(resume.fields)
+    else show()
   }
-  function attach({ info, id, bot, agent, details, select, signal, archived, idle }) {
+  function showConflict(saved) {
+    editing = saved
+    const body = panel('bot-conflict', t('Bot changed', 'Bot 已变更'))
+    add(
+      body,
+      'p',
+      t(
+        'Review the latest settings before editing again. Your draft is below.',
+        '请先核对最新设置。以下是之前的草稿。',
+      ),
+      'pref-note',
+    )
+    const fields = saved.fields ?? saved.draft
+    const agent = saved.draft.agent
+    add(body, 'p', fields.name)
+    add(body, 'p', fields.role)
+    add(body, 'p', [fleetComposer.modelName(agent), fleetComposer.modeLabels[agent.execution]].join(' · '), 'pref-note')
+  }
+  function attach(context) {
+    const { info, id, bot, details, select, signal, archived, idle } = context
     const owner = bot?.id ?? history.state.tabOwner
     const canRestart = bot?.home === id && !archived && info.allow.includes('create')
     const key = 'bot-tabs.' + owner
@@ -238,7 +278,7 @@ globalThis.fleetBotMenu = (() => {
     roster.setAttribute('aria-label', t('Tab menu', '标签页菜单'))
     roster.onclick = menu
     icon(roster, 'menu')
-    let profile = bot
+    let profile = archived ? undefined : bot
     function home() {
       if (bot && !archived) extras.close()
       else if (history.state.fromHome) history.back()
@@ -264,13 +304,15 @@ globalThis.fleetBotMenu = (() => {
         if (!idle()) note.textContent = t('Wait for the chat to become idle.', '请等当前聊天空闲后再试。')
         else if (localStorage.getItem(fleetChats.key(info, 'draft', id)))
           note.textContent = t('Send or clear your draft first.', '请先发送或清空当前草稿。')
-        else return true
-        submit.disabled = true
-        return false
+        else note.textContent = ''
+        submit.disabled = !!note.textContent
+        return !submit.disabled
       }
+      body.sync = ready
       ready()
       async function submitRestart() {
         if (submit.disabled || signal.aborted || !ready()) return
+        delete body.sync
         submit.disabled = cancel.disabled = true
         submit.textContent = t('Starting…', '正在创建…')
         try {
@@ -293,15 +335,23 @@ globalThis.fleetBotMenu = (() => {
         }
       }
     }
+    function settingsPanel(resume) {
+      preferences({ ...context, back: menu }, resume)
+    }
+    if (interrupted) {
+      const saved = interrupted
+      forget()
+      if (bot && saved.bot === bot.id && info.allow.includes('create') && fleetTarget.matches(saved.info, info)) {
+        // Another tab can send the first message while this phone is offline.
+        // Keep the draft readable across that redirect, without rebasing it.
+        const unchanged = !archived && saved.id === id && saved.revision === bot.revision && saved.home === bot.home
+        if (unchanged) settingsPanel(saved)
+        else showConflict(saved)
+      }
+    }
     function menu() {
       const pop = panel('bot-pop', t('Tab menu', '标签页菜单'))
-      if (bot)
-        row(
-          pop,
-          settings,
-          () => preferences({ bot, agent, info, back: menu, select, signal, idle, archived, id }),
-          'settings',
-        )
+      if (bot) row(pop, settings, () => settingsPanel(), 'settings')
       row(pop, t('Chat details', '对话详情'), details, 'info')
       row(pop, newTab, () => create(menu), 'plus')
       if (canRestart) row(pop, restart, confirmRestart, 'refresh')
@@ -430,5 +480,5 @@ globalThis.fleetBotMenu = (() => {
       }
     }
   }
-  return { reset, attach }
+  return { reset, attach, suspend, forget }
 })()

@@ -226,11 +226,11 @@ header[data-tabs] {
   padding: 14px;
   border-radius: 16px;
   background: var(--surface);
-  :where(p) {
-    white-space: pre-wrap;
-    user-select: text;
-    -webkit-user-select: text;
-  }
+}
+:is(.archived-draft, .bot-conflict) :where(p) {
+  white-space: pre-wrap;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .bot-settings {

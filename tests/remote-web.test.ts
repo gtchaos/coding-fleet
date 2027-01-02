@@ -2362,7 +2362,7 @@ test('Bot settings stage a new agent and permission mode and pin the saved revis
     allow: ['chat', 'create'],
     features: ['conversations'],
   }
-  const { client, requests, element } = remotePage(t, '', new Map(), info.features)
+  const { client, requests, element, network, visibility } = remotePage(t, '', new Map(), info.features)
   const reply = async (path: string, body: unknown, status = 200) => {
     const pending = requests.findLast((row) => row.url === path)
     assert.ok(pending, path)
@@ -2388,6 +2388,14 @@ test('Bot settings stage a new agent and permission mode and pin the saved revis
   const name = panel.querySelector('input')!
   name.value = 'Mina'
   name.oninput!()
+  network(false)
+  assert.ok(!panel.open)
+  network(true)
+  await reply('/descriptor', info)
+  assert.ok(!panel.open)
+  await reply('/conversations/inbox', { chats: [], bots: [bot] })
+  assert.ok(panel.open)
+  assert.equal(panel.querySelector('input')!.value, 'Mina')
   click(panel, 'Done')
   const tools = [
     { tool: 'claude', installed: true },
@@ -2418,6 +2426,13 @@ test('Bot settings stage a new agent and permission mode and pin the saved revis
   await reply('/conversations/options/pi', { agents: [pi] })
   assert.ok(panel.find((el) => el.tag === 'button' && el.text.includes('Auto-edit'))?.disabled)
   pick('Read only')
+  pick('Agent and model')
+  visibility(true)
+  visibility(false)
+  await reply('/descriptor', info)
+  await reply('/conversations/inbox', { chats: [], bots: [bot] })
+  assert.ok(panel.open)
+  assert.match(panel.text, /Mina.*Pi · chat · sample.*Read only/)
   assert.ok(requests.every((row) => row.method !== 'POST'))
   click(panel, 'Save changes')
   assert.ok(panel.querySelector('.bot-apply')!.disabled)
@@ -2460,6 +2475,61 @@ test('Bot settings stage a new agent and permission mode and pin the saved revis
   assert.equal(sent.execution, 'read')
 })
 
+test('An interrupted Bot edit remains read-only if another tab changed the Bot or opened its first chat', async (t) => {
+  const origin = 'https://dev.example.ts.net'
+  const info = {
+    host: 'server',
+    origin,
+    page: origin,
+    workspace: 'test',
+    workspaceName: 'Test',
+    id: 'phone',
+    allow: ['chat', 'create'],
+    features: ['conversations'],
+  }
+  const { client, requests, element, network } = remotePage(t, '', new Map(), info.features)
+  const panel = element('#extras')
+  const agent = { tool: 'claude', model: 'sonnet', execution: 'ask' }
+  const bot = { id: 'ab', name: 'Mina', role: 'Review', agent, revision: 'original' }
+  const reply = async (path: string, body: unknown) => {
+    const pending = requests.findLast((row) => row.url === path)
+    assert.ok(pending, path)
+    pending.reply(Response.json(body))
+    await setImmediate()
+  }
+  client.fleetChats.select('bot-ab')
+  await reply('/descriptor', info)
+  await reply('/conversations/inbox', { chats: [], bots: [bot] })
+  const updated = { ...bot, revision: 'updated' }
+  for (const next of [updated, { ...updated, home: 'first' }]) {
+    element('#roster').click()
+    click(panel, 'Bot settings')
+    panel.find((el) => el.tag === 'button' && el.text.includes('Mina'))!.click()
+    const role = panel.querySelector('textarea')!
+    role.value = 'Unsaved role'
+    role.oninput!()
+    network(false)
+    network(true)
+    await reply('/descriptor', info)
+    await reply('/conversations/inbox', { chats: [], bots: [next] })
+    if ('home' in next) {
+      await reply('/descriptor', info)
+      await reply('/conversations/first/history', {
+        bot: next,
+        agent,
+        state: 'idle',
+        send: true,
+        items: [{ id: 'other', from: 'user', body: 'Other tab' }],
+      })
+    }
+    assert.ok(panel.open)
+    assert.match(panel.text, /Bot changed.*Unsaved role/)
+    assert.ok(!panel.querySelector('.bot-apply'))
+    assert.ok(requests.every((r) => r.method !== 'POST'))
+    panel.close()
+  }
+})
+
 test('Bot restart confirms the exact Home and keeps its previous messages in read-only history', async (t) => {
   const origin = 'https://dev.example.ts.net'
   const info = {
@@ -2498,7 +2568,35 @@ test('Bot restart confirms the exact Home and keeps its previous messages in rea
   const menu = element('#roster')
   client.fleetChats.select('first')
   await reply('/descriptor', info)
-  await reply('/conversations/first/history', saved)
+  await reply('/conversations/first/history', { ...saved, state: 'running' })
+  let output!: ReadableStreamDefaultController<Uint8Array>
+  requests.at(-1)!.reply(
+    new Response(
+      new ReadableStream({
+        start(c) {
+          output = c
+        },
+      }),
+    ),
+  )
+  const update = async (state: string) => {
+    const snapshot = { last: 'i1', state }
+    output.enqueue(new TextEncoder().encode('data: ' + JSON.stringify({ snapshot }) + '\n\n'))
+    await setImmediate()
+    await reply('/conversations/first/history', { ...saved, state })
+  }
+  menu.click()
+  click(panel, 'Restart main chat')
+  const restartButton = panel.querySelector('.primary')!
+  assert.ok(restartButton.disabled)
+  assert.match(panel.text, /idle/)
+  await update('idle')
+  assert.ok(!restartButton.disabled)
+  assert.doesNotMatch(panel.text, /idle/)
+  await update('running')
+  assert.ok(restartButton.disabled)
+  await update('idle')
+  click(panel, 'Cancel')
   const draft = dock.querySelector('textarea')!
   draft.value = 'Finish writing'
   draft.oninput!()
@@ -2520,6 +2618,9 @@ test('Bot restart confirms the exact Home and keeps its previous messages in rea
   const restart = '/conversations/bots/ab/restart'
   assert.equal(requests.at(-1)?.url, restart)
   assert.deepEqual(JSON.parse(requests.at(-1)!.body!), { home: 'first' })
+  await update('running')
+  await update('idle')
+  assert.ok(panel.querySelector('.primary')!.disabled)
   await reply(restart, { previous: 'first' })
   await reply('/descriptor', info)
   await reply('/conversations/inbox', inbox)
@@ -2551,9 +2652,10 @@ test('Bot restart confirms the exact Home and keeps its previous messages in rea
   assert.doesNotMatch(panel.text, /Restart main chat/)
   panel.close()
   click(dock, 'Back to main chat')
+  assert.notEqual(element('#topic').textContent, 'Lin')
   await reply('/descriptor', info)
-  await reply('/conversations/inbox', inbox)
-  assert.equal(element('#topic').textContent, 'Lin')
+  await reply('/conversations/inbox', { ...inbox, bots: [{ ...past, name: 'Mina' }] })
+  assert.equal(element('#topic').textContent, 'Mina')
   assert.doesNotMatch(content(), /Old question/)
   assert.equal(requests.filter((request) => request.method === 'POST').length, 1)
 })

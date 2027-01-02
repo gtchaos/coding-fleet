@@ -166,6 +166,7 @@ globalThis.fleetChats = (() => {
     project.textContent = info.workspaceName
     hideDock()
     const backdrop = sheet && content.querySelector('.sheet-context')
+    fleetBotMenu.suspend()
     extras.close()
     if (backdrop) content.replaceChildren(backdrop)
     else content.replaceChildren()
@@ -256,7 +257,7 @@ globalThis.fleetChats = (() => {
     timeline = add(content, 'div', '', 'timeline')
     const live = add(content, 'div', '', 'chat-live')
     const controls = add(content, 'div', '', 'chat-controls')
-    let last, instance
+    let last, instance, stale
     let offered = ''
     const command = async (method, body) => {
       controls.replaceChildren()
@@ -407,7 +408,10 @@ globalThis.fleetChats = (() => {
       bot = page.bot
       agent = page.agent
       state = page.state
-      if (extras.open) extras.querySelector('.bot-save')?.sync()
+      if (extras.open) {
+        extras.querySelector('.bot-save')?.sync()
+        extras.querySelector('.bot-restart')?.sync?.()
+      }
       unread = page.unread
       fleetIndex.remember(info, id, page)
       heading(bot?.name ?? page.title, !!bot)
@@ -427,7 +431,7 @@ globalThis.fleetChats = (() => {
             button(
               dock,
               t('Back to main chat', '返回主聊天'),
-              () => select(bot.home ?? 'bot-' + bot.id, true, bot.name, { owner: bot.id }),
+              () => select(bot.home ?? 'bot-' + bot.id, true, undefined, { owner: bot.id }),
               'return-home',
             )
           }
@@ -468,6 +472,7 @@ globalThis.fleetChats = (() => {
         if (!active()) return
         if (record.startsWith('event: expired')) return expiredWorkspace(saved.info)
         if (record.startsWith('event: stale')) {
+          stale = true
           status('Offline')
           continue
         }
@@ -475,6 +480,7 @@ globalThis.fleetChats = (() => {
         const frame = JSON.parse(record.slice(6))
         const current = frame.snapshot
         if (
+          stale ||
           archived !== !!current.archived ||
           last !== current.last ||
           (instance && instance !== frame.instance) ||
@@ -483,6 +489,8 @@ globalThis.fleetChats = (() => {
           // History can be newer than the notification which triggered this read.
           await refresh()
           if (!active()) return
+          if (stale) menu()
+          stale = false
         } else {
           state = current.state
           paint(current.stream)
