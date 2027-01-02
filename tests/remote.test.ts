@@ -216,6 +216,22 @@ test('remote CLI pairs once, observes without presence, fences writes and cuts l
   }
   const get = (path: string, token = '') =>
     fetch(origin + path, { headers: { authorization: 'Bearer ' + token }, signal: AbortSignal.timeout(10000) })
+  const html = await (await get('/')).text()
+  const touch = html.match(/rel="apple-touch-icon"[^>]*href="([^"]+)"/)?.[1]
+  assert.ok(touch)
+  const manifest = await (await get('/app.webmanifest')).json()
+  assert.equal(manifest.display, 'standalone')
+  assert.equal(manifest.start_url, '/')
+  for (const size of [180, 192, 512]) {
+    const path =
+      size === 180 ? touch : manifest.icons.find((icon: { sizes: string }) => icon.sizes === size + 'x' + size)?.src
+    assert.ok(path)
+    const image = await get(path)
+    assert.equal(image.headers.get('content-type'), 'image/png')
+    const bytes = Buffer.from(await image.arrayBuffer())
+    assert.equal(bytes.readUInt32BE(16), size)
+    assert.equal(bytes.readUInt32BE(20), size)
+  }
   assert.equal((await get('/events')).status, 401)
   const code = local('pair', '--allow', 'read').split(' ').at(-1)!
   const pair = (from: string, body = code) =>

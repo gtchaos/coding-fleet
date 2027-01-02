@@ -54,6 +54,9 @@ const assets = new Map([
   ['/style.css', ['style.css', 'text/css']],
   ['/app.webmanifest', ['app.webmanifest', 'application/manifest+json']],
   ['/icon.svg', ['icon.svg', 'image/svg+xml']],
+  ['/apple-touch-icon.png', ['apple-touch-icon.png', 'image/png']],
+  ['/icon-192.png', ['icon-192.png', 'image/png']],
+  ['/icon-512.png', ['icon-512.png', 'image/png']],
 ])
 
 // Never resolve a browser-provided path on the host.

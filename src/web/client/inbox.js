@@ -8,16 +8,56 @@ globalThis.fleetIndex = (() => {
     mark.dataset.tint = String(n % 4)
     return mark
   }
-  function group(parent, name) {
+  // Keep navigation state in this tab only. A fresh snapshot may replace
+  // the list before its first inbox request has finished.
+  let saved
+  function reset() {
+    saved = undefined
+    narrow.dataset.unread = 'false'
+    narrow.setAttribute('aria-pressed', 'false')
+  }
+  function capture() {
+    const list = content.querySelector('.conversation-list')
+    if (!list || tab === 6 || selected) return
+    const info = fleetTarget.load()?.info
+    if (!info) return reset()
+    const scope = fleetChats.key(info, 'index', tab)
+    if (!list.dataset.ready && saved?.scope === scope) return
+    saved = {
+      scope,
+      query: lookup.value,
+      unread: narrow.dataset.unread === 'true',
+      offset: main.scrollTop,
+      closed: Array.from(list.querySelectorAll('.chat-group'))
+        .filter((group) => !group.open)
+        .map((group) => group.dataset.group),
+    }
+  }
+  function group(parent, name, id, closed) {
     const block = add(parent, 'details', '', 'chat-group')
-    block.open = true
+    block.dataset.group = id
+    block.open = !closed.includes(id)
     const title = add(block, 'summary', '')
     add(title, 'span', name)
     icon(title, 'next')
     return block
   }
-  async function list(parent, heading, page, select) {
+  async function list(parent, heading, page, select, filterRuns) {
     const info = fleetTarget.load().info
+    const root = parent
+    // A sheet can keep the previous index connected as an inert backdrop.
+    const version = viewVersion
+    const active = () => version === viewVersion && page === tab && root === content.querySelector('.conversation-list')
+    const previous = saved?.scope === fleetChats.key(info, 'index', page) ? saved : undefined
+    if (saved && !previous) reset()
+    if (previous) {
+      lookup.value = previous.query
+      if (page < 2) filter.value = previous.query
+      narrow.dataset.unread = String(previous.unread)
+      narrow.setAttribute('aria-pressed', String(previous.unread))
+    }
+    let closed = previous?.closed ?? []
+    let offset = previous?.offset ?? 0
     const create = data.allow.includes('create')
     const botPage = page === 8
     const feed = page === 7
@@ -61,22 +101,46 @@ globalThis.fleetIndex = (() => {
         control.onclick = () => {
           if (value === workspaceView) return
           history.replaceState(fleetTarget.state({ page, workspaces: value }), '')
+          reset()
           lookup.value = filter.value = ''
+          main.scrollTop = 0
           content.replaceChildren()
           render()
         }
       }
       parent = add(parent, 'div', '')
-      if (workspaceView && data.workspaces) return fleetWorkspaces.open(parent, info)
+      if (workspaceView && data.workspaces) {
+        lookup.oninput = null
+        return fleetWorkspaces.open(parent, info)
+      }
       if (!workspaceView && data.workspaces) {
         const current = add(heading, 'button', workspace, 'current-workspace')
         icon(current, 'folder')
         current.onclick = () => tabs.children[1].click()
       }
     }
+    let redraw
+    function applyFilter() {
+      if (!active()) return
+      saved = undefined
+      closed = []
+      offset = main.scrollTop = 0
+      if (page < 2) {
+        filter.value = lookup.value
+        filterRuns()
+      }
+      redraw?.()
+    }
+    lookup.oninput = applyFilter
+    narrow.onclick = () => {
+      const value = narrow.dataset.unread !== 'true'
+      narrow.dataset.unread = String(value)
+      narrow.setAttribute('aria-pressed', String(value))
+      applyFilter()
+    }
     try {
       const { chats, bots } = await fleetResource('/conversations/inbox')
-      if (!parent.isConnected) return
+      if (!active()) return
       const byHome = new Map(bots.filter((b) => b.home).map((b) => [b.home, b]))
       const byChat = new Map(chats.map((c) => [c.conversation, c]))
       function row(container, item, bot) {
@@ -112,8 +176,12 @@ globalThis.fleetIndex = (() => {
         const query = lookup.value.trim().toLowerCase()
         const matches = (value) => value.toLowerCase().includes(query)
         const onlyUnread = !narrow.hidden && narrow.dataset.unread === 'true'
-        const results = chats.filter((c) => (!onlyUnread || c.unread) && matches(c.title + ' ' + (c.preview ?? '')))
-        const available = bots.filter((b) => matches(b.name))
+        const results = chats.filter((c) => {
+          if (onlyUnread && !c.unread) return false
+          const bot = byHome.get(c.conversation)
+          return matches([bot?.name, c.title, c.preview].join(' '))
+        })
+        const available = bots.filter((b) => matches(b.name) || (botPage && matches(b.role ?? '')))
         if (botPage) {
           for (const bot of available) row(parent, byChat.get(bot.home), bot)
           if (!available.length && !query) {
@@ -158,18 +226,18 @@ globalThis.fleetIndex = (() => {
           for (const item of results) row(parent, item, byHome.get(item.conversation))
         } else {
           if (workspaceView) {
-            const block = group(parent, workspace)
+            const block = group(parent, workspace, 'chats', closed)
             add(block, 'p', t('Paired workspace', '已配对工作区') + ' · ' + results.length + t(' chats', ' 个对话'))
             for (const item of results) row(block, item, byHome.get(item.conversation))
           } else {
             const homes = results.filter((item) => byHome.has(item.conversation))
             if (homes.length) {
-              const block = group(parent, 'Bots')
+              const block = group(parent, 'Bots', 'bots', closed)
               for (const item of homes) row(block, item, byHome.get(item.conversation))
             }
             const regular = results.filter((item) => !byHome.has(item.conversation))
             if (regular.length) {
-              const block = group(parent, workspace)
+              const block = group(parent, workspace, 'chats', closed)
               for (const item of regular) row(block, item)
             }
           }
@@ -178,7 +246,7 @@ globalThis.fleetIndex = (() => {
           !feed &&
           !workspaceView &&
           !(botPage ? available : results).length &&
-          (botPage || !data.snapshot.runs.length)
+          (botPage || !data.snapshot.runs.length || (query && !content.querySelector('.run')))
         ) {
           if (query || onlyUnread) add(parent, 'p', t('No matches', '没有匹配的结果'), 'index-empty')
           else if (activity)
@@ -197,25 +265,17 @@ globalThis.fleetIndex = (() => {
             )
         }
       }
-      lookup.oninput = () => {
-        if (data?.snapshot.runs.length && page < 2) {
-          filter.value = lookup.value
-          render()
-        } else draw()
-      }
-      narrow.onclick = () => {
-        const value = narrow.dataset.unread !== 'true'
-        narrow.dataset.unread = String(value)
-        narrow.setAttribute('aria-pressed', String(value))
-        draw()
-      }
+      redraw = draw
       draw()
+      root.dataset.ready = 'true'
+      saved = undefined
+      if (offset && !main.scrollTop) main.scrollTop = offset
     } catch {
-      if (!parent.isConnected) return
+      if (!active()) return
       parent.replaceChildren()
       add(parent, 'p', t('Chats unavailable.', '无法加载对话。'))
       button(parent, t('Refresh', '刷新'), connect)
     }
   }
-  return { list, face }
+  return { list, face, capture, reset }
 })()
