@@ -1139,9 +1139,9 @@ header:not([hidden]) + main .loading-back {
 .opening-chat span:last-child {
   width: 48%;
 }
-/* Anchor to the fixed app shell, outside the scrolling list and any sheet backdrop. */
-body:has(#content > :is(.timeline, .conversation-list)[aria-busy="true"])::before {
-  content: "";
+/* Keep the bar mounted through the final sweep, even when the list is replaced. */
+#refresh-bar {
+  display: none;
   position: absolute;
   inset: env(safe-area-inset-top, 0px) 0 auto;
   z-index: 4;
@@ -1149,13 +1149,28 @@ body:has(#content > :is(.timeline, .conversation-list)[aria-busy="true"])::befor
   pointer-events: none;
   background: var(--accent);
   transform-origin: left;
+  opacity: 0;
   @media (prefers-reduced-motion: no-preference) {
-    transform: scaleX(0);
-    animation: fleet-sync 3s ease-out 280ms forwards;
+    transition:
+      transform 140ms ease-out,
+      opacity 100ms 160ms,
+      display 260ms allow-discrete;
   }
 }
-@keyframes fleet-sync {
-  to {
-    transform: scaleX(0.9);
+body:has(#content > :is(.timeline, .conversation-list)[aria-busy="true"]) > #refresh-bar {
+  display: block;
+  opacity: 1;
+  transition: opacity 0s 150ms;
+  @starting-style {
+    opacity: 0;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    transform: scaleX(0.92);
+    transition:
+      transform 850ms ease-out 150ms,
+      opacity 0s 150ms;
+    @starting-style {
+      transform: scaleX(0);
+    }
   }
 }
