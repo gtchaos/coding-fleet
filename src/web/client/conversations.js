@@ -43,16 +43,23 @@ globalThis.fleetChats = (() => {
     }
   }
   function heading(title, centered) {
-    if (centered) header.dataset.centered = 'true'
+    if (centered || (history.state?.tabOwner && !isSheet(history.state.conversation))) header.dataset.centered = 'true'
     else delete header.dataset.centered
     const label = title ?? t('Chat', '对话')
     if (topic.textContent !== label) topic.textContent = label
     topic.hidden = false
   }
-  function select(id, replace = false, botName) {
+  function select(id, replace = false, botName, tabs) {
     const info = fleetTarget.load().info
     const previous = history.state?.conversation
     const state = { page: 6, child: true, conversation: id, scope: key(info, 'last') }
+    if (tabs) {
+      state.tabOwner = tabs.owner
+      if (tabs.tool) state.pickTool = tabs.tool
+    } else if (replace && history.state?.tabOwner) state.tabOwner = history.state.tabOwner
+    // A new draft pushes an entry so Cancel can return to the Bot. Reuse
+    // that return path after delivery instead of stacking two copies of home.
+    if (tabs?.fromHome || (replace && state.tabOwner && history.state?.fromHome)) state.fromHome = true
     if (replace) history.replaceState(fleetTarget.state(state), '')
     else {
       if (tab !== 6) history.replaceState(fleetTarget.state({ page: tab }), '')
@@ -61,7 +68,7 @@ globalThis.fleetChats = (() => {
     localStorage.setItem(state.scope, id)
     // A receipt stays in the same thread, including a Bot's first send.
     // Keep the visible conversation in place until history is ready.
-    if (replace && tab === 6 && (previous === id || previous?.startsWith('bot-'))) return connect(true)
+    if (replace && !tabs && tab === 6 && (previous === id || previous?.startsWith('bot-'))) return connect(true)
     // Keep only the current index behind a new sheet. Never carry a thread
     // or its controls into a new conversation or a restored session.
     const title = tab !== 6 && content.querySelector('.phone-title')
@@ -142,6 +149,7 @@ globalThis.fleetChats = (() => {
     ])
     if (!active()) return
     if (!fleetTarget.matches(saved.info, info)) return pair()
+    localStorage.setItem(scope, id)
     const allow = info.allow
     const draftKey = key(info, 'draft', id)
     const pending = fresh && JSON.parse(localStorage.getItem(draftKey) || '{}').requestId
@@ -207,9 +215,14 @@ globalThis.fleetChats = (() => {
       roster.replaceChildren()
       roster.hidden = false
       roster.dataset.details = 'true'
-      roster.setAttribute('aria-label', t('Chat details', '对话详情'))
-      roster.onclick = details
-      icon(roster, 'more')
+      if (bot || history.state?.tabOwner) {
+        fleetBotMenu.attach({ info, id, bot, agent, details, select, signal })
+      } else {
+        fleetBotMenu.reset()
+        roster.setAttribute('aria-label', t('Chat details', '对话详情'))
+        roster.onclick = details
+        icon(roster, 'more')
+      }
     }
     if (fresh) {
       // Pending receipts and Bot homes resolve their original route without a model lookup.
@@ -239,7 +252,6 @@ globalThis.fleetChats = (() => {
       } else fleetComposer.open(editor)
       return
     }
-    menu()
     timeline = add(content, 'div', '', 'timeline')
     const live = add(content, 'div', '', 'chat-live')
     const controls = add(content, 'div', '', 'chat-controls')
@@ -397,6 +409,7 @@ globalThis.fleetChats = (() => {
       unread = page.unread
       fleetIndex.remember(info, id, page)
       heading(bot?.name ?? page.title, !!bot)
+      if (first) menu()
       if (first && page.send) fleetComposer.open({ ...editor, agent, bot, details })
       remember(cacheKey, info, page, more)
       draw()

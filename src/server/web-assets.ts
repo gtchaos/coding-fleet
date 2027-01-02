@@ -14,6 +14,8 @@ const assets = new Map([
   ['/client/overview.js', ['client/overview.js', 'text/javascript']],
   ['/client/navigation.js', ['client/navigation.js', 'text/javascript']],
   ['/client/composer.js', ['client/composer.js', 'text/javascript']],
+  ['/client/bot-menu.css', ['client/bot-menu.css', 'text/css']],
+  ['/client/bot-menu.js', ['client/bot-menu.js', 'text/javascript']],
   ['/client/conversations.js', ['client/conversations.js', 'text/javascript']],
   ['/client/target.js', ['client/target.js', 'text/javascript']],
   ['/team.js', ['team.js', 'text/javascript']],

@@ -63,6 +63,7 @@ function status(text, networkFailed = false) {
     (text === 'Connecting' &&
       !header.dataset.centered &&
       (!data || openingSheet || !!content.querySelector('.phone-title')))
+  if (text !== 'Live' && extras.open && extras.querySelector('.bot-panel')) extras.close()
   statusLabel.dataset.live = String(text === 'Live')
   statusLabel.textContent = fleetLabel(
     text,
@@ -405,6 +406,7 @@ function add(parent, tag, text, cls = '') {
   return el
 }
 const icons = {
+  menu: 'M4 8h16M4 16h10',
   usage: 'M4 19a10 10 0 1 1 16 0M12 15l5-7M12 15h.1',
   automation: 'm14 2-11 12h8l-1 8 11-13h-8z',
   tasks: 'm3 6 1 1 3-3m4 2h10M3 12l1 1 3-3m4 2h10M3 18l1 1 3-3m4 2h10',

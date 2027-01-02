@@ -136,6 +136,7 @@ function remotePage(
   const window = Object.assign(new EventTarget(), { visualViewport: viewport, innerHeight: 844 })
   const navigator = { onLine: true }
   const requests: {
+    method?: string
     url: string
     signal: AbortSignal
     body?: string
@@ -164,6 +165,7 @@ function remotePage(
     'client/overview.js',
     'client/navigation.js',
     'client/composer.js',
+    'client/bot-menu.js',
     'client/conversations.js',
     'inbox.js',
     'workbench.js',
@@ -2256,6 +2258,94 @@ test('Bot headers retain the selected name and distinguish a lost network from s
   assert.equal(element('header').dataset.centered, undefined)
 })
 
+test('Bot tabs keep independent chats and drafts separate and load only the chosen catalog', async (t) => {
+  const origin = 'https://dev.example.ts.net'
+  const info = {
+    host: 'server',
+    origin,
+    page: origin,
+    workspace: 'test',
+    workspaceName: 'Test',
+    id: 'phone',
+    allow: ['chat', 'create'],
+    features: ['conversations', 'terminals'],
+  }
+  const { client, requests, element, storage } = remotePage(t, '', new Map(), info.features)
+  const reply = async (path: string, body: unknown) => {
+    const request = requests.findLast((row) => row.url === path)
+    assert.ok(request, path)
+    request.reply(Response.json(body))
+    await setImmediate()
+  }
+  const agent = { tool: 'claude', model: 'sonnet', execution: 'ask' }
+  const bot = { id: 'ab', name: 'Lin', role: 'Code review', home: 'saved', agent }
+  const inbox = {
+    bots: [bot, { ...bot, id: 'bb', home: 'another' }],
+    chats: [
+      { conversation: 'saved', title: 'Bot home', agent },
+      { conversation: 'another', title: 'Other Bot', agent },
+      { conversation: 'regular', title: 'Research', agent },
+    ],
+  }
+  const open = async (id: string) => {
+    await reply('/descriptor', info)
+    await reply('/conversations/' + id + '/history', {
+      state: 'idle',
+      send: true,
+      agent,
+      bot: id === 'saved' ? bot : undefined,
+      title: 'Research',
+      items: [],
+    })
+  }
+  const menu = element('#roster')
+  const tabs = element('#bot-tabs')
+  const panel = element('#extras')
+  const dock = element('#dock')
+  client.fleetChats.select('saved')
+  await open('saved')
+  const draft = dock.querySelector('textarea')!
+  draft.value = 'Keep this'
+  draft.oninput!()
+  menu.click()
+  click(panel, 'Bot settings')
+  assert.match(panel.text, /Lin.*Claude · Sonnet.*Ask.*Code review/)
+  assert.ok(!panel.querySelector('.recipient'))
+  panel.close()
+  tabs.click()
+  assert.match(panel.text, /Main chat/)
+  click(panel, 'New tab')
+  assert.doesNotMatch(panel.text, /Workspace terminal/)
+  await reply('/conversations/tools', [{ tool: 'codex', installed: true }])
+  assert.ok(!requests.some((request) => request.url.includes('/options/')))
+  click(panel, 'Add existing chat')
+  await reply('/conversations/inbox', inbox)
+  assert.doesNotMatch(panel.text, /Bot home|Other Bot/)
+  click(panel, 'Research')
+  await open('regular')
+  assert.equal(tabs.text.trim(), '2')
+  assert.equal(dock.querySelector('textarea')!.value, '')
+  assert.ok(dock.querySelector('.recipient'))
+  tabs.click()
+  await reply('/conversations/inbox', inbox)
+  assert.match(panel.text, /Lin.*Main chat.*Research/)
+  menu.click()
+  assert.doesNotMatch(panel.text, /Bot settings/)
+  click(panel, 'Close tab')
+  await open('saved')
+  assert.equal(tabs.text.trim(), '1')
+  assert.equal(dock.querySelector('textarea')!.value, draft.value)
+  menu.click()
+  click(panel, 'New tab')
+  await reply('/conversations/tools', [{ tool: 'codex', installed: true }])
+  click(panel, 'Codex')
+  await reply('/descriptor', info)
+  assert.equal(requests.at(-1)?.url, '/conversations/options/codex')
+  assert.ok(tabs.hidden)
+  assert.ok(requests.every((request) => (request.method ?? 'GET') === 'GET'))
+  assert.ok(!Array.from(storage.values()).some((value) => value.includes('Research')))
+})
+
 test('Bot history keeps its name across reconnects and separates approval from tool chatter', async (t) => {
   const origin = 'https://dev.example.ts.net'
   const info = {
@@ -2318,6 +2408,7 @@ test('Bot history keeps its name across reconnects and separates approval from t
   assert.ok(!dock.querySelector('.primary')!.disabled)
   element('#roster').click()
   const details = element('#extras')
+  click(details, 'Chat details')
   assert.doesNotMatch(details.text, /Start a new chat|New chat/)
   const technical = details.querySelector('details')!
   assert.ok(!technical.open)
@@ -2329,7 +2420,17 @@ test('Bot history keeps its name across reconnects and separates approval from t
   assert.match(page.content(), /Allow access/)
   assert.match(page.content(), /Stop reply/)
   assert.doesNotMatch(page.content(), /Planning|Inspecting|git log|You are Lin/)
+  element('#roster').click()
+  click(details, 'New tab')
+  assert.ok(details.open)
+  const pending = requests.at(-1)!
+  assert.equal(pending.url, '/conversations/tools')
   page.network(false)
+  assert.ok(!details.open)
+  assert.ok(pending.signal.aborted)
+  pending.reply(Response.json([{ tool: 'codex', installed: true }]))
+  await setImmediate()
+  assert.ok(!details.open)
   assert.match(page.status(), /check Tailscale/)
   assert.equal(element('#topic').textContent, bot.name)
   assert.equal(field.value, 'Follow up')

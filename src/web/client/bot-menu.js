@@ -1,0 +1,216 @@
+// Tabs are shortcuts on this device. A regular conversation keeps its own
+// agent, draft and history. Only host-provided Bot metadata identifies a home.
+globalThis.fleetBotMenu = (() => {
+  const t = fleetLabel
+  const tabs = document.querySelector('#bot-tabs')
+  const newTab = t('New tab', '新标签页')
+  const mainChat = t('Main chat', '主聊天')
+  const settings = t('Bot settings', 'Bot 设置')
+  function reset() {
+    tabs.hidden = true
+    tabs.onclick = null
+    delete header.dataset.tabs
+  }
+  function row(parent, label, action, symbol) {
+    const el = add(parent, 'button', label, 'pref-row')
+    if (symbol) icon(el, symbol)
+    el.onclick = action
+    return el
+  }
+  function group(parent, label) {
+    if (label) add(parent, 'h3', label, 'pref-section')
+    return add(parent, 'div', '', 'pref-group')
+  }
+  function panel(kind, label, back) {
+    if (document.activeElement?.matches('textarea, input')) document.activeElement.blur()
+    extras.replaceChildren()
+    const body = add(extras, 'div', '', 'bot-panel ' + kind)
+    const top = add(body, 'div', '', 'bot-panel-top')
+    if (back) {
+      const prev = row(top, '', back, 'arrow')
+      prev.setAttribute('aria-label', t('Back', '返回'))
+    }
+    const title = add(top, 'h2', label)
+    title.id = 'extras-title'
+    title.tabIndex = -1
+    const close = row(top, '', () => extras.close(), 'close')
+    close.setAttribute('aria-label', t('Close', '关闭'))
+    if (!extras.open) extras.showModal()
+    extras.scrollTop = 0
+    title.focus()
+    return body
+  }
+  document.addEventListener('click', (event) => {
+    if (event.target === extras && extras.querySelector('.bot-panel')) extras.close()
+  })
+  function preferences(bot, agent, info, back) {
+    const body = panel('bot-settings', settings, back)
+    const profile = add(group(body), 'div', '', 'pref-row')
+    fleetIndex.face(profile, bot.id)
+    const name = add(profile, 'strong', bot.name)
+    add(name, 'small', info.workspaceName)
+    const config = group(body, t('Agent', '智能体'))
+    const route = add(config, 'div', '', 'pref-row')
+    brand(route, agent.tool)
+    const model = add(route, 'span', t('Agent and model', '智能体和模型'))
+    add(model, 'small', fleetComposer.modelName(agent))
+    const mode = fleetComposer.modeLabels[agent.execution]
+    if (mode) {
+      const permission = add(config, 'div', t('Permissions', '权限'), 'pref-row')
+      add(permission, 'span', mode, 'pref-value')
+    }
+    if (data?.computerName) {
+      const host = row(config, t('Computer', '电脑'), () => openTool(5, '', 'host'))
+      add(host, 'span', data.computerName, 'pref-value')
+      icon(add(host, 'span', '', 'pref-end'), 'next')
+    }
+    if (bot.role) add(group(body, t('Role', '角色设定')), 'div', bot.role, 'pref-row bot-role')
+    const display = group(body, t('On this device', '此设备'))
+    const chat = row(display, t('Chat display', '聊天显示'), () => openTool(5, '', 'chat'), 'chat')
+    icon(add(chat, 'span', '', 'pref-end'), 'next')
+  }
+  function attach({ info, id, bot, agent, details, select, signal }) {
+    const owner = bot?.id ?? history.state.tabOwner
+    const key = 'bot-tabs.' + owner
+    const stored = fleetTarget.recall(key)
+    const ids = new Set(Array.isArray(stored) ? stored : [])
+    function update() {
+      const count = ids.size + 1
+      tabs.replaceChildren()
+      add(tabs, 'span', count > 99 ? '99+' : String(count))
+      tabs.setAttribute('aria-label', t('Tabs', '标签页') + ' · ' + count)
+    }
+    function save() {
+      fleetTarget.remember(key, [...ids])
+      update()
+    }
+    if (!bot && !ids.has(id)) {
+      ids.add(id)
+      save()
+    } else update()
+    header.dataset.tabs = 'true'
+    tabs.hidden = false
+    tabs.onclick = drawer
+    roster.setAttribute('aria-label', t('Tab menu', '标签页菜单'))
+    roster.onclick = menu
+    icon(roster, 'menu')
+    let profile = bot
+    function home() {
+      if (bot) extras.close()
+      else if (history.state.fromHome) history.back()
+      else select(profile?.home ?? 'bot-' + owner, true, profile?.name, { owner })
+    }
+    function menu() {
+      const pop = panel('bot-pop', t('Tab menu', '标签页菜单'))
+      if (bot) row(pop, settings, () => preferences(bot, agent, info, menu), 'settings')
+      row(pop, t('Chat details', '对话详情'), details, 'info')
+      row(pop, newTab, () => create(menu), 'plus')
+      if (!bot) {
+        row(
+          pop,
+          t('Close tab', '关闭标签页'),
+          () => {
+            ids.delete(id)
+            save()
+            home()
+          },
+          'close',
+        ).className += ' close-tab'
+      }
+      if (ids.size > (bot ? 0 : 1)) {
+        row(
+          pop,
+          t('Close other tabs', '关闭其他标签页'),
+          () => {
+            ids.clear()
+            if (!bot) ids.add(id)
+            save()
+            extras.close()
+          },
+          'close',
+        ).className += ' close-tab'
+      }
+    }
+    async function read(box, path, retry) {
+      const pending = add(box, 'div', t('Loading…', '加载中…'), 'pref-note tab-loading')
+      pending.setAttribute('role', 'status')
+      const current = () => !signal.aborted && extras.open && extras.querySelector('.tab-loading') === pending
+      try {
+        const result = await fleetResource('/conversations/' + path, undefined, signal)
+        if (!current()) return
+        pending.remove()
+        return result
+      } catch {
+        if (!current()) return
+        pending.textContent = t('Can’t connect to computer', '无法连接电脑')
+        row(box, t('Retry', '重试'), retry, 'refresh')
+      }
+    }
+    function openChat(chat) {
+      if (chat.conversation === id) return extras.close()
+      select(chat.conversation, true, undefined, { owner })
+    }
+    function independent(inbox) {
+      const homes = new Set(inbox.bots.map((profile) => profile.home))
+      return inbox.chats.filter((chat) => !homes.has(chat.conversation))
+    }
+    function chatRow(list, chat) {
+      const item = row(list, chat.title, () => openChat(chat))
+      brand(item, chat.agent?.tool)
+      if (id === chat.conversation) item.setAttribute('aria-current', 'true')
+    }
+    async function drawer() {
+      const body = panel('bot-drawer', bot?.name ?? t('Tabs', '标签页'))
+      add(body, 'small', statusLabel.textContent, 'tab-status')
+      const list = add(body, 'div', '', 'tab-list')
+      const main = row(list, '', home)
+      fleetIndex.face(main, owner)
+      add(main, 'span', mainChat)
+      if (bot) main.setAttribute('aria-current', 'true')
+      row(body, newTab, () => create(drawer), 'plus').className += ' new-tab'
+      if (!ids.size) return
+      const inbox = await read(list, 'inbox', drawer)
+      if (!inbox) return
+      profile = inbox.bots.find((item) => item.id === owner)
+      if (profile) body.querySelector('h2').textContent = profile.name
+      const chats = independent(inbox).filter((item) => ids.has(item.conversation))
+      if (chats.length) add(list, 'h3', t('Independent chats', '独立对话'), 'pref-section')
+      for (const chat of chats) chatRow(list, chat)
+    }
+    async function existing(back) {
+      const body = panel('bot-new', t('Add existing chat', '添加已有对话'), back)
+      const list = group(body)
+      const inbox = await read(list, 'inbox', () => existing(back))
+      if (!inbox) return
+      const chats = independent(inbox).filter((item) => !ids.has(item.conversation))
+      if (!chats.length) add(list, 'div', t('No other chats', '暂无其他对话'), 'pref-note')
+      for (const chat of chats) chatRow(list, chat)
+    }
+    async function create(back) {
+      const body = panel('bot-new', newTab, back)
+      const draft = localStorage.getItem(fleetChats.key(info, 'draft', 'new'))
+      const list = info.allow.includes('create') && group(body, t('Independent chats', '独立对话'))
+      const more = group(body, t('More', '更多'))
+      row(more, t('Add existing chat', '添加已有对话'), () => existing(() => create(back)), 'chat')
+      if (info.features?.includes('terminals') && info.allow.includes('terminal'))
+        row(more, t('Workspace terminal', '工作区终端'), () => openTool(4), 'terminal')
+      if (!list) return
+      const start = (tool) => select('new', false, undefined, { owner, tool, fromHome: !!bot })
+      if (draft) {
+        row(list, t('Continue draft', '继续普通对话草稿'), () => start(), 'file')
+        return
+      }
+      const result = await read(list, 'tools', () => create(back))
+      if (!result) return
+      for (const { tool, installed } of result) {
+        const item = row(list, toolName(tool), () => start(tool))
+        brand(item, tool)
+        if (!installed) {
+          item.disabled = true
+          add(item, 'small', t('Not installed', '未安装'), 'pref-value')
+        }
+      }
+    }
+  }
+  return { reset, attach }
+})()
