@@ -1139,25 +1139,23 @@ header:not([hidden]) + main .loading-back {
 .opening-chat span:last-child {
   width: 48%;
 }
-/* Give a slow synchronization one quiet cue, without dimming the text. */
-:where(.timeline, .conversation-list)[aria-busy="true"]::before {
+/* Anchor to the fixed app shell, outside the scrolling list and any sheet backdrop. */
+body:has(#content > :is(.timeline, .conversation-list)[aria-busy="true"])::before {
   content: "";
-  display: block;
+  position: absolute;
+  inset: env(safe-area-inset-top, 0px) 0 auto;
+  z-index: 4;
   height: 2px;
-  margin-bottom: -2px;
-  border-radius: 2px;
+  pointer-events: none;
   background: var(--accent);
-  opacity: 0.45;
-}
-@media (prefers-reduced-motion: no-preference) {
-  :where(.timeline, .conversation-list)[aria-busy="true"]::before {
-    transform-origin: left;
+  transform-origin: left;
+  @media (prefers-reduced-motion: no-preference) {
     transform: scaleX(0);
     animation: fleet-sync 3s ease-out 280ms forwards;
   }
-  @keyframes fleet-sync {
-    to {
-      transform: scaleX(0.9);
-    }
+}
+@keyframes fleet-sync {
+  to {
+    transform: scaleX(0.9);
   }
 }
