@@ -143,7 +143,8 @@ function pair(renew = false) {
   back.hidden = true
   quick.hidden = nav.hidden = true
   search.hidden = true
-  filter.value = ''
+  fleetIndex.reset()
+  filter.value = lookup.value = ''
   filter.hidden = true
 
   form.hidden = false
@@ -539,9 +540,14 @@ function go(index, id = '') {
     lifecycle.current &&
     !lifecycle.current.signal.aborted
   const restoring = selected && !id && tab === index
-  if (id && !selected) listOffset = main.scrollTop
+  if (id && !selected) {
+    fleetIndex.capture()
+    listOffset = main.scrollTop
+  }
   hiddenOffset = undefined
   if (tab !== index) {
+    if (index === 6) fleetIndex.capture()
+    else if (tab !== 6) fleetIndex.reset()
     filter.value = lookup.value = ''
     narrow.dataset.unread = 'false'
     narrow.setAttribute('aria-pressed', 'false')
@@ -568,7 +574,7 @@ function go(index, id = '') {
     add(content, 'p', fleetLabel('Loading…', '正在加载…'))
     button(content, fleetLabel('Back', '返回'), () => history.back(), 'plain loading-back')
   } else add(content, 'p', 'Loading…')
-  if (restoring) main.scrollTop = listOffset
+  if (restoring && !content.querySelector('.conversation-list')) main.scrollTop = listOffset
   if (!keepStream) connect(true)
 }
 const clock = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' })
@@ -1106,6 +1112,7 @@ function render({ position } = {}) {
     first.querySelector('.agent-picker')?.syncAgents()
     return
   }
+  fleetIndex.capture()
   content.replaceChildren()
   replyView = replyStatus = undefined
   navigation.update(conversations, data.allow, canReview, tab)
@@ -1142,6 +1149,7 @@ function render({ position } = {}) {
   }
   if (conversations && tab === 5 && history.state?.settings !== 'host')
     return fleetSettings.render(history.state?.settings)
+  let refreshRuns
   let heading = add(content, 'h1', headings[tab])
   if (conversations && pages.includes(tab)) {
     heading.className = 'phone-title'
@@ -1149,7 +1157,8 @@ function render({ position } = {}) {
     if (tab >= 9) return fleetOverview(heading, tab)
     if (tab !== 2) {
       if (tab === 1) fleetInbox.outboxView()
-      void fleetIndex.list(add(content, 'div', '', 'conversation-list'), heading, tab, fleetChats.select)
+      const list = add(content, 'div', '', 'conversation-list')
+      void fleetIndex.list(list, heading, tab, fleetChats.select, () => refreshRuns?.())
       if (
         (tab === 0 && data.workspaces && history.state?.workspaces) ||
         tab >= 7 ||
@@ -1251,6 +1260,14 @@ function render({ position } = {}) {
     add(revoke, 'code', 'fleet pair revoke ' + (target.primary?.id ?? target.id))
     return
   }
+  const parent = conversations ? add(content, 'div', '', 'run-results') : content
+  refreshRuns = () => {
+    if (conversations) parent.replaceChildren()
+    renderRuns(parent, { runs, unavailable, conversations, pendingMessages, pending, offline, canCreate })
+  }
+  refreshRuns()
+}
+function renderRuns(parent, { runs, unavailable, conversations, pendingMessages, pending, offline, canCreate }) {
   const query = filter.value.trim().toLowerCase()
   const matching = runs.filter((r) => r.title.toLowerCase().includes(query))
   if (tab === 1) {
@@ -1266,10 +1283,10 @@ function render({ position } = {}) {
     }
     for (const [label, rows] of groups) {
       if (!rows.length) continue
-      add(content, 'h2', label, 'activity-group')
-      chatList(label === 'Recent' && !query ? rows.slice(0, 10) : rows, true)
+      add(parent, 'h2', label, 'activity-group')
+      chatList(parent, label === 'Recent' && !query ? rows.slice(0, 10) : rows, true)
     }
-    if (unavailable) add(content, 'p', unavailable + ' unavailable. Check Fleet on the host.')
+    if (unavailable) add(parent, 'p', unavailable + ' unavailable. Check Fleet on the host.')
     if ([...groups.values()].some((rows) => rows.length) || (pendingMessages && !query)) return
   }
   const visible = []
@@ -1298,10 +1315,10 @@ function render({ position } = {}) {
       )
     }
   }
-  if (!tab && unavailable) add(content, 'p', unavailable + ' unavailable. Check Fleet on the host.')
+  if (!tab && unavailable) add(parent, 'p', unavailable + ' unavailable. Check Fleet on the host.')
   if (!visible.length) {
     if (conversations) return
-    const empty = add(content, 'div', '', 'empty')
+    const empty = add(parent, 'div', '', 'empty')
     icon(empty, tab ? 'review' : 'runs')
     add(empty, 'strong', query ? 'No matches' : tab ? 'All caught up' : 'No chats yet')
     if (!query && pending) return add(empty, 'p', 'Check whether your first message arrived before sending again.')
@@ -1320,10 +1337,10 @@ function render({ position } = {}) {
     )
     return
   }
-  chatList(visible, false)
+  chatList(parent, visible, false)
 }
-function chatList(visible, activity) {
-  const list = add(content, 'div', '', activity ? 'updates' : 'chats')
+function chatList(parent, visible, activity) {
+  const list = add(parent, 'div', '', activity ? 'updates' : 'chats')
   for (const r of visible) {
     const decisions = r.needs - (r.onHost ?? 0) - (r.tools ?? 0)
     const row = add(list, 'button', '', 'run')
@@ -2081,6 +2098,7 @@ document.addEventListener('visibilitychange', () => {
     rememberPosition()
     reviewPending.hidden = latest.hidden = true
     if (data && !selected) hiddenOffset = main.scrollTop
+    if (tab !== 6) fleetIndex.capture()
     if (fleetWorkbench.closePreview() && history.state?.reading) history.back()
     sheet.close()
     extras.close()

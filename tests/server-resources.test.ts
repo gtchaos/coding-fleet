@@ -148,9 +148,9 @@ test('HTTP status has no history and an offline event subscription cannot start 
   })
   assert.equal(store.firstUnread(conversation), undefined)
   assert.equal((await call(read.token, path + '/messages', { requestId: randomUUID(), body: 'no' })).status, 403)
-  assert.equal(
-    (await call(read.token, path + '/messages', { requestId: randomUUID(), body: 'no', role: 'owner' })).status,
-    400,
-  )
+  const chat = repo.issue(target, ['read', 'chat'])
+  const invalid = { requestId: randomUUID(), body: 'no', role: 'owner' }
+  assert.equal((await call(read.token, path + '/messages', invalid)).status, 403)
+  assert.equal((await call(chat.token, path + '/messages', invalid)).status, 400)
   assert.equal((await call(read.token, path + '/stop', { attempt: 'stale' })).status, 403)
 })

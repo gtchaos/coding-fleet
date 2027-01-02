@@ -62,8 +62,11 @@ class Element extends EventTarget {
     if (tag.startsWith('.')) return this.find((child) => child.className.split(' ').includes(tag.slice(1))) ?? null
     return this.find((child) => child.tag === tag) ?? null
   }
-  querySelectorAll(selector: string) {
-    return this.children.filter((child) => child.className === selector.slice(1))
+  querySelectorAll(selector: string): Element[] {
+    return this.children.flatMap((child) => {
+      const descendants = child.querySelectorAll(selector)
+      return child.className === selector.slice(1) ? [child, ...descendants] : descendants
+    })
   }
   setAttribute(name: string, value: string) {
     this.attributes.set(name, value)
@@ -1860,6 +1863,97 @@ test('Mobile search filters completed chats, shows empty results and clears with
   element('#quick .search-field').querySelector('.clear-search')!.click()
   assert.equal(field.value, '')
   assert.match(element('#content').text, /Connection details/)
+})
+
+test('Phone filters mixed results locally and restores the same list when a sheet closes', async (t) => {
+  const page = remotePage(t, '', new Map(), ['conversations'])
+  const { element, requests } = page
+  const inbox = {
+    bots: [{ id: 'ab', name: 'Javis', role: 'Review changes', home: 'bot-home' }],
+    chats: [
+      { conversation: 'bot-home', title: 'First prompt', unread: true, agent: { tool: 'pi' } },
+      { conversation: 'other', title: 'Javis notes', unread: false, agent: { tool: 'pi' } },
+    ],
+  }
+  const field = element('#lookup')
+  const root = element('#content')
+  const onlyUnread = element('#narrow')
+  function search(text: string) {
+    field.value = text
+    field.oninput!()
+  }
+  async function respond() {
+    requests.findLast((row) => row.url === '/conversations/inbox')!.reply(Response.json(inbox))
+    await setImmediate()
+  }
+  page.stream(0)('Test', undefined, ['chat', 'create'])
+  await setImmediate()
+  const count = requests.length
+  search('ja')
+  await respond()
+  assert.match(root.text, /Javis notes/)
+  assert.doesNotMatch(root.text, /Demo/)
+  search('Demo')
+  assert.match(root.text, /Demo/)
+  assert.doesNotMatch(root.text, /No matches/)
+  search('missing')
+  assert.match(root.text, /No matches/)
+  search('JAVIS')
+  onlyUnread.click()
+  assert.match(root.text, /Javis/)
+  assert.doesNotMatch(root.text, /Javis notes/)
+  assert.equal(requests.length, count)
+  element('main').scrollTop = 275
+  element('#start').click()
+  assert.equal(field.value, '')
+  element('#back').click()
+  await respond()
+  assert.equal(field.value, 'JAVIS')
+  assert.equal(onlyUnread.attributes.get('aria-pressed'), 'true')
+  assert.equal(element('main').scrollTop, 275)
+  assert.match(root.text, /Javis/)
+  assert.doesNotMatch(root.text, /Javis notes/)
+  element('nav').querySelector('.bots-tab')!.click()
+  await respond()
+  assert.equal(field.value, '')
+  assert.equal(onlyUnread.attributes.get('aria-pressed'), 'false')
+  search('changes')
+  assert.match(root.text, /Javis/)
+  assert.doesNotMatch(root.text, /No matches/)
+})
+
+test('A late inbox behind a new chat cannot erase collapsed groups or the return position', async (t) => {
+  const page = remotePage(t, '', new Map(), ['conversations'])
+  const { element, requests } = page
+  const root = element('#content')
+  const live = page.stream(0)
+  const inbox = {
+    bots: [{ id: 'ab', name: 'Javis', home: 'b' }],
+    chats: [{ conversation: 'b', title: 'Briefing', agent: { tool: 'pi' } }],
+  }
+  const respond = async () => {
+    requests.findLast((row) => row.url === '/conversations/inbox')!.reply(Response.json(inbox))
+    await setImmediate()
+  }
+  live('Test', undefined, ['chat', 'create'])
+  await setImmediate()
+  await respond()
+  root.querySelector('.chat-group')!.open = false
+  element('main').scrollTop = 120
+  live('Refresh', undefined, ['chat', 'create'])
+  await setImmediate()
+  element('#start').click()
+  await respond()
+  assert.doesNotMatch(root.text, /Javis/)
+  element('#back').click()
+  await respond()
+  assert.equal(root.querySelector('.chat-group')!.open, false)
+  assert.equal(element('main').scrollTop, 120)
+  root.querySelector('.run')!.click()
+  element('#back').click()
+  await respond()
+  assert.equal(root.querySelector('.chat-group')!.open, false)
+  assert.equal(element('main').scrollTop, 120)
 })
 
 test('Web opens a local draft, recovers a lost first receipt and reconnects to the exact Conversation', async (t) => {

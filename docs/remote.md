@@ -145,7 +145,7 @@ The gateway always listens on IPv4 loopback. Choose one of these private routes.
 fleet serve --workspace ~/coding-fleet --origin https://aws-dev.example.ts.net
 ```
 
-Keep the original Host header, Authorization header and unbuffered SSE responses. Pair after choosing the origin. The host rejects unexpected origins and hosts. Never expose the listener publicly. Add the page to the home screen if your browser supports it. A standalone browser profile may require its own pairing.
+Keep the original Host header, Authorization header and unbuffered SSE responses. Pair after choosing the origin. The host rejects unexpected origins and hosts. Never expose the listener publicly. For a Home Screen shortcut, open the plain HTTPS address without a pairing code. In Safari on iPhone, choose **Share → Add to Home Screen** and open Fleet from the new icon. If it asks you to pair, generate a fresh code on the computer and enter it there. The standalone browser may use separate storage. Keep the Server running while using Fleet.
 
 ## Use Tailscale and Cloudflare Access together
 
