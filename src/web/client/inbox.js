@@ -62,7 +62,7 @@ globalThis.fleetIndex = (() => {
     // The first message can finish before the new thread appears in the index.
     const { title, state, agent, unread } = page
     const row = { conversation: id, title, state, agent, unread, archived: page.archived }
-    const profiles = page.bot ? [page.bot, ...bots.filter((b) => b.id !== page.bot.id)] : bots
+    const profiles = page.bot && !page.archived ? [page.bot, ...bots.filter((b) => b.id !== page.bot.id)] : bots
     recent.value = { chats: [row, ...chats], bots: profiles }
   }
   function reset() {

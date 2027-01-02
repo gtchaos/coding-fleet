@@ -57,3 +57,19 @@ CREATE TABLE IF NOT EXISTS device_bot_history (
   home TEXT PRIMARY KEY REFERENCES conversations(id),
   FOREIGN KEY(workspace,device,bot) REFERENCES device_bots(workspace,device,id)
 ) STRICT`
+
+export const deviceBotEdits = `CREATE TABLE IF NOT EXISTS device_bot_edits (
+  workspace TEXT NOT NULL,
+  device TEXT NOT NULL,
+  bot TEXT NOT NULL,
+  revision TEXT NOT NULL,
+  base TEXT NOT NULL,
+  home TEXT,
+  PRIMARY KEY(workspace,device,bot),
+  FOREIGN KEY(workspace,device,bot) REFERENCES device_bots(workspace,device,id)
+) STRICT;
+CREATE TABLE IF NOT EXISTS device_bot_labels (
+  home TEXT PRIMARY KEY REFERENCES device_bot_history(home),
+  name TEXT NOT NULL,
+  role TEXT NOT NULL
+) STRICT`

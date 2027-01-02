@@ -419,6 +419,8 @@ export async function restore(id: string, signal: AbortSignal) {
         'conversations',
         'device_bots',
         'device_bot_history',
+        'device_bot_edits',
+        'device_bot_labels',
         'automations',
         'conversation_items',
         'automation_schedules',

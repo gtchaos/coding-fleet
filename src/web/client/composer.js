@@ -46,7 +46,7 @@ globalThis.fleetComposer = (() => {
       ? t('Start read-only. Codex can request more access.', '从只读沙箱开始，Codex 可申请更多权限。')
       : t('Review requests raised by the agent.', '按 Agent 的规则请求批准。')
   }
-  function sheetTitle(title, back) {
+  function sheetTitle(title, back, dismiss = () => extras.close()) {
     // Keep the keyboard closed when dismissing a picker opened from a field.
     if (document.activeElement?.matches('input, textarea')) document.activeElement.blur()
     extras.replaceChildren()
@@ -61,7 +61,7 @@ globalThis.fleetComposer = (() => {
     h.id = 'extras-title'
     h.tabIndex = -1
     h.autofocus = true
-    const close = button(h, '', () => extras.close(), 'plain sheet-close')
+    const close = button(h, '', dismiss, 'plain sheet-close')
     close.setAttribute('aria-label', t('Close', '关闭'))
     icon(close, 'close')
   }
@@ -82,12 +82,22 @@ globalThis.fleetComposer = (() => {
     }, clear)
     return request
   }
-  function modelControl(parent, initial, change, active, details) {
+  function modelControl({ parent, initial, change, active, details, returnToSettings, cache = new Map() }) {
+    function chosen() {
+      if (returnToSettings) return returnToSettings({ ...selected, execution })
+      extras.close()
+      draw()
+      change()
+    }
+    const cancel = returnToSettings && (() => returnToSettings())
+    function title(label, back) {
+      sheetTitle(label, back, cancel)
+      if (returnToSettings) extras.querySelector('.chat-sheet-title').className += ' bot-picker'
+    }
     const editable = !details
     let selected = initial?.tool ? initial : undefined
     let execution = selected?.execution
     const choose = t('Choose model', '选择模型')
-    const cache = new Map()
     const matches = (choice) =>
       selected?.tool === choice.tool && selected.provider === choice.provider && selected.model === choice.model
 
@@ -117,11 +127,13 @@ globalThis.fleetComposer = (() => {
     }
     function clearChoice() {
       selected = execution = undefined
-      draw()
-      change()
+      if (parent) {
+        draw()
+        change()
+      }
     }
     async function agentList() {
-      sheetTitle(t('Choose agent', '选择 Agent'))
+      title(t('Choose agent', '选择 Agent'))
       if (!extras.open) extras.showModal()
       const tools = await load('tools', agentList)
       if (!tools) return
@@ -145,7 +157,7 @@ globalThis.fleetComposer = (() => {
       }
     }
     async function modelList(tool, modesOnly = false) {
-      sheetTitle(toolName(tool) + ' · ' + choose, agentList)
+      title(toolName(tool) + ' · ' + choose, agentList)
       if (!extras.open) extras.showModal()
       const retry = () => modelList(tool, modesOnly)
       const result = await load('options/' + tool, retry)
@@ -162,8 +174,10 @@ globalThis.fleetComposer = (() => {
         } else if (execution && !current.modes.includes(execution)) {
           selected = current
           execution = undefined
-          draw()
-          change()
+          if (parent) {
+            draw()
+            change()
+          }
           return modeSheet(current)
         }
       }
@@ -187,12 +201,12 @@ globalThis.fleetComposer = (() => {
             list,
             '',
             () => {
-              extras.close()
-              if (!matches(choice) || !choice.modes.includes(execution))
-                execution = choice.modes.find((mode) => mode !== 'auto')
+              const keepMode =
+                (matches(choice) || (returnToSettings && selected?.tool === tool)) && choice.modes.includes(execution)
+              if (!keepMode) execution = choice.modes.find((mode) => mode !== 'auto')
               selected = choice
-              draw()
-              change()
+              if (returnToSettings && !execution) return modeSheet(choice)
+              chosen()
             },
             'tool-row',
           )
@@ -226,9 +240,8 @@ globalThis.fleetComposer = (() => {
       const list = add(extras, 'div', '', 'recipient-list agent-choices')
       show('')
     }
-    const buttonEl = button(parent, '', details ?? agentList, 'recipient')
     function modeSheet(choice) {
-      sheetTitle(t('Execution mode', '执行模式'))
+      title(t('Execution mode', '执行模式'))
       if (!execution) add(extras, 'p', t('Select an available mode.', '请重新选择可用的执行模式。'), 'mode-note')
       const list = add(extras, 'div', '', 'recipient-list agent-choices')
       const modes = choice.modes
@@ -239,11 +252,9 @@ globalThis.fleetComposer = (() => {
           '',
           () => {
             if (!allowed) return
-            extras.close()
             selected = choice
             execution = mode
-            draw()
-            change()
+            chosen()
           },
           'tool-row',
         )
@@ -265,7 +276,9 @@ globalThis.fleetComposer = (() => {
       add(
         extras,
         'p',
-        t('The first message sets the mode for this conversation.', '发送首条消息后，模式固定。'),
+        returnToSettings
+          ? t('Changes take effect after saving.', '保存 Bot 设置后生效。')
+          : t('The first message sets the mode for this conversation.', '发送首条消息后，模式固定。'),
         'mode-note',
       )
       if (!extras.open) extras.showModal()
@@ -274,6 +287,8 @@ globalThis.fleetComposer = (() => {
       if (!selected) return
       return modelList(selected.tool, true)
     }
+    if (returnToSettings) return { agentList, pickMode }
+    const buttonEl = button(parent, '', details ?? agentList, 'recipient')
     const modeButton = button(parent, '', details ?? pickMode, 'execution-mode')
     function draw() {
       modeButton.hidden = editable ? !selected : !execution
@@ -307,6 +322,10 @@ globalThis.fleetComposer = (() => {
         return selected && { ...selected, execution }
       },
     }
+  }
+  function editAgent({ agent, modesOnly, signal, cache, done }) {
+    const picker = modelControl({ initial: agent, active: () => !signal.aborted, returnToSettings: done, cache })
+    return modesOnly ? picker.pickMode() : picker.agentList()
   }
   function createBot(info, active, select) {
     const box = add(content, 'div', '', 'bot-form')
@@ -369,7 +388,7 @@ globalThis.fleetComposer = (() => {
     role.value = draft.role ?? ''
     const modelRow = add(fields, 'div', '', 'bot-model')
     add(modelRow, 'span', t('Model', '模型'))
-    const pick = modelControl(modelRow, draft, update, active)
+    const pick = modelControl({ parent: modelRow, initial: draft, change: update, active })
     const modeRow = add(fields, 'div', '', 'bot-model bot-mode')
     add(modeRow, 'span', t('Mode', '执行模式'))
     pick.modeButton.remove()
@@ -559,19 +578,19 @@ globalThis.fleetComposer = (() => {
     // A Bot already owns its route. Never fall back to a model from its draft.
     const picker = bot
       ? undefined
-      : modelControl(
-          bar,
-          agent ?? {
+      : modelControl({
+          parent: bar,
+          initial: agent ?? {
             tool: draft.agent,
             provider: draft.provider,
             execution: draft.execution,
             model: draft.model,
             images: draft.images,
           },
-          () => changed(false),
+          change: () => changed(false),
           active,
           details,
-        )
+        })
     const route = () => (bot ? agent : picker.value)
     const submit = button(bar, '', send, 'primary')
     const note = add(wrapper, 'small', '', 'feedback')
@@ -711,6 +730,7 @@ globalThis.fleetComposer = (() => {
           execution: draft.execution,
           model: draft.model,
           bot: bot?.id,
+          botRevision: bot?.revision,
         })
       let receipt
       try {
@@ -765,5 +785,5 @@ globalThis.fleetComposer = (() => {
       if (!previous && /^[a-z]+$/.test(pickTool)) void picker.models(pickTool)
     }
   }
-  return { open, archivedDraft, createBot, sheetTitle, modelName, modeLabels }
+  return { open, archivedDraft, createBot, editAgent, sheetTitle, modelName, modeLabels }
 })()

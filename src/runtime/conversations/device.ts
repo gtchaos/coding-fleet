@@ -35,6 +35,18 @@ export type DeviceAction =
       execution?: ChatMode
       model?: string
     }
+  | {
+      op: 'editBot'
+      id: string
+      revision: string
+      expectedHome: string | null
+      name: string
+      role: string
+      agent: string
+      execution: ChatMode
+      model?: string
+      provider?: string
+    }
   | { op: 'history'; conversation: string; before?: string; limit?: number }
   | { op: 'attachment'; conversation: string; item: string; marker: number }
   | { op: 'receipt'; requestId: string }
@@ -48,6 +60,7 @@ export type DeviceAction =
       model?: string
       attachments?: Upload[]
       bot?: string
+      botRevision?: string
     }
   | { op: 'send'; conversation: string; requestId: string; body: string; attachments?: Upload[] }
   | { op: 'markRead'; conversation: string; item: string }
@@ -111,14 +124,15 @@ export async function deviceAction(
     const status = await probeAuth(ws.root, agent.binary, [...isolated, ...auth.check('')], auth.parse, env)
     if (status === 'Signed out' && !store.receipt(request, source)) throw Error('Restricted agent signed out')
   }
-  function bots() {
+  function bots(history?: string) {
     if (!source || !permits(grant, 'create')) return []
-    return deviceBots(source).map(({ id, name, role, home, route, previous }) => ({
+    return deviceBots(source, history).map(({ id, name, role, home, route, previous, revision }) => ({
       id,
       name,
       role,
       home,
       previous,
+      revision,
       agent: publicAgent(
         route,
         source.policy?.mode === 'self' && source.policy.permissions === 'auto' ? 'auto' : 'ask',
@@ -134,18 +148,17 @@ export async function deviceAction(
     need(source, 'Device access denied')
     return { value: store.restartBot(source, a.id, a.home) }
   }
-  if (a.op === 'createBot') {
+  if (a.op === 'createBot' || a.op === 'editBot') {
     need(source && env, 'Device access denied')
+    if (a.agent === 'agy' || a.agent === 'pi') need(text(a.model), 'Invalid model')
     const agent = await catalog().select(a)
-    return {
-      value: saveDeviceBot(
-        source,
-        { id: a.id, name: a.name, role: a.role, ...conversationBinding(agent, env) },
-        (settings) =>
-          (settings.workMode ?? 'self') === mode &&
-          canSend(source, agent, { mode, auto: a.execution === 'auto', settings }),
-      ),
-    }
+    const config = { id: a.id, name: a.name, role: a.role, ...conversationBinding(agent, env) }
+    const permitted = (current: ReturnType<typeof settings>) =>
+      (current.workMode ?? 'self') === mode &&
+      canSend(source, agent, { mode, auto: a.execution === 'auto', settings: current })
+    if (a.op === 'createBot') return { value: saveDeviceBot(source, config, permitted) }
+    const edit = { ...config, revision: a.revision, expectedHome: a.expectedHome }
+    return { value: store.editBot(source, edit, permitted) }
   }
   if (a.op === 'agents') {
     if (a.options === 'tools') return { value: catalog().tools() }
@@ -233,15 +246,19 @@ export async function deviceAction(
       case 'history': {
         const active = visibleStream()
         const summary = store.list(conversation)[0]
+        const agent = publicAgent(summary.route, summary.permissions)
+        const bot = bots(summary.archived ? conversation : undefined).find(
+          (b) => b.home === conversation || b.previous?.includes(conversation),
+        )
         return {
           value: {
             items: store.history(conversation, a.before, a.limit),
             send: eligible(summary),
             title: summary.title,
             state: summary.state,
-            agent: publicAgent(summary.route, summary.permissions),
+            agent,
             archived: summary.archived,
-            bot: bots().find((b) => b.home === conversation || b.previous?.includes(conversation)),
+            bot: bot && summary.archived ? { ...bot, agent, revision: undefined } : bot,
             unread: store.firstUnread(conversation),
             ...(active?.streaming ? { stream: active } : {}),
           },
@@ -311,7 +328,7 @@ export async function deviceAction(
       request: requestKey(grant, a.requestId),
       body: a.body,
       images: images(agent, a.attachments),
-      options: { bot: a.bot, workMode: mode, permissions: auto ? 'auto' : 'ask' },
+      options: { bot: a.bot, botRevision: a.botRevision, workMode: mode, permissions: auto ? 'auto' : 'ask' },
     },
     signal,
     source,

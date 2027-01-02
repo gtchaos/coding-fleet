@@ -1,5 +1,6 @@
+import { randomUUID } from 'node:crypto'
 import { readSettings, type Settings } from '../settings.ts'
-import { deviceBotsTable } from './schema/optional.ts'
+import { deviceBotEdits, deviceBotsTable } from './schema/optional.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import { need, text } from '../../governance/git.ts'
 import { requireCurrentGrant } from '../../devices/registry.ts'
@@ -17,6 +18,7 @@ interface Profile {
   storage: string
   home?: string
   previous?: string[]
+  revision?: string
 }
 
 function available(db: DatabaseSync) {
@@ -25,7 +27,15 @@ function available(db: DatabaseSync) {
 export function hasBotHistory(db: DatabaseSync) {
   return !!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='device_bot_history'").get()
 }
-export function deviceBots(source: RemoteSource): Profile[] {
+function hasEdits(db: DatabaseSync) {
+  return !!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='device_bot_edits'").get()
+}
+function labels(db: DatabaseSync, home: string) {
+  if (!hasEdits(db)) return
+  const row = db.prepare('SELECT name,role FROM device_bot_labels WHERE home=?').get(home)
+  if (row) return { name: String(row.name), role: String(row.role) }
+}
+export function deviceBots(source: RemoteSource, history?: string): Profile[] {
   return (
     query((db) => {
       if (!available(db)) return []
@@ -41,8 +51,13 @@ export function deviceBots(source: RemoteSource): Profile[] {
           previous.set(key, homes)
         }
       }
+      const past = history ? labels(db, history) : undefined
+      const revisions = hasEdits(db)
+        ? 'LEFT JOIN device_bot_edits e ON e.workspace=b.workspace AND e.device=b.device AND e.bot=b.id'
+        : ''
       return db
-        .prepare('SELECT * FROM device_bots WHERE workspace=? AND device=? ORDER BY rowid DESC')
+        .prepare(`SELECT b.*,${revisions ? 'e.revision' : 'NULL'} AS revision FROM device_bots b ${revisions}
+          WHERE b.workspace=? AND b.device=? ORDER BY b.rowid DESC`)
         .all(source.workspace, source.id)
         .map((row) => ({
           id: String(row.id),
@@ -51,14 +66,16 @@ export function deviceBots(source: RemoteSource): Profile[] {
           route: String(row.route),
           storage: String(row.storage),
           home: row.home === null ? undefined : String(row.home),
+          revision: String(row.revision ?? row.id),
           previous: previous.get(String(row.id)),
+          ...(history && past && previous.get(String(row.id))?.includes(history) ? past : {}),
         }))
     }) ?? []
   )
 }
 
-export function saveDeviceBot(source: RemoteSource, profile: Profile, permitted?: (settings: Settings) => boolean) {
-  const { id, role, route, storage } = profile
+function validated<T extends Profile>(source: RemoteSource, profile: T) {
+  const { role, id } = profile
   requestKey(source, id)
   const name = threadTitle(profile.name)
   need(name.isWellFormed() && name.length <= 40, 'Invalid Bot name')
@@ -66,6 +83,11 @@ export function saveDeviceBot(source: RemoteSource, profile: Profile, permitted?
     typeof role === 'string' && role.isWellFormed() && text(role.replace(/[\n\t]/g, ' ')) && role.length <= 800,
     'Invalid role',
   )
+  return { ...profile, name }
+}
+
+export function saveDeviceBot(source: RemoteSource, profile: Profile, permitted?: (settings: Settings) => boolean) {
+  const { id, role, route, storage, name } = validated(source, profile)
   return transaction((db) => {
     requireCurrentGrant(source)
     db.exec(deviceBotsTable)
@@ -93,6 +115,53 @@ export function saveDeviceBot(source: RemoteSource, profile: Profile, permitted?
   })
 }
 
+export interface BotEdit extends Profile {
+  revision: string
+  expectedHome: string | null
+}
+
+// The caller holds the workspace transaction. Check the exact profile and Home
+// the phone displayed, including when the Bot has never received a message.
+export function editDeviceBot(db: DatabaseSync, source: RemoteSource, edit: BotEdit, idle: (home: string) => void) {
+  const { id, name, role, route, storage, revision, expectedHome } = validated(source, edit)
+  requestKey(source, revision)
+  need(expectedHome === null || text(expectedHome), 'Invalid Home')
+  db.exec(deviceBotsTable)
+  db.exec(deviceBotEdits)
+  const keys = [source.workspace, source.id, id]
+  const current = db.prepare('SELECT * FROM device_bots WHERE workspace=? AND device=? AND id=?').get(...keys)
+  need(current, 'Unknown Bot')
+  const last = db.prepare('SELECT * FROM device_bot_edits WHERE workspace=? AND device=? AND bot=?').get(...keys)
+  const same = current.name === name && current.role === role && current.route === route && current.storage === storage
+  if (same && last?.base === revision && last.home === expectedHome) return { id, revision: String(last.revision) }
+  need((last?.revision ?? id) === revision && current.home === expectedHome, 'Bot changed')
+  if (same) return { id, revision }
+  if (expectedHome) {
+    idle(expectedHome)
+    archiveHome(db, source, id, expectedHome)
+  }
+  // Earlier manual restarts share the current role until the first edit.
+  db.prepare(`INSERT INTO device_bot_labels(home,name,role)
+    SELECT home,?,? FROM device_bot_history WHERE workspace=? AND device=? AND bot=?
+    ON CONFLICT(home) DO NOTHING`).run(current.name, current.role, ...keys)
+  db.prepare('UPDATE device_bots SET name=?,role=?,route=?,storage=? WHERE workspace=? AND device=? AND id=?').run(
+    name,
+    role,
+    route,
+    storage,
+    ...keys,
+  )
+  const next = randomUUID()
+  db.prepare(`INSERT INTO device_bot_edits(workspace,device,bot,revision,base,home) VALUES(?,?,?,?,?,?)
+    ON CONFLICT(workspace,device,bot) DO UPDATE SET revision=excluded.revision,base=excluded.base,home=excluded.home`).run(
+    ...keys,
+    next,
+    revision,
+    expectedHome,
+  )
+  return { id, revision: next }
+}
+
 // Reserve Home in the same transaction as the first input and its receipt.
 // The role is ordinary, visible user text, never a privileged instruction.
 export function botOpening(
@@ -101,6 +170,8 @@ export function botOpening(
   bot: string,
   route: string | null,
   storage: string | null,
+  revision?: string,
+  replay?: string,
 ) {
   requestKey(source, bot)
   const row =
@@ -108,8 +179,23 @@ export function botOpening(
     db
       .prepare('SELECT * FROM device_bots WHERE workspace=? AND device=? AND id=?')
       .get(source.workspace, source.id, bot)
-  need(row && row.route === route && row.storage === storage, 'Unknown Bot or changed route')
-  return { name: String(row.name), home: row.home, prefix: 'You are ' + row.name + '. ' + row.role + '\n\n' }
+  need(row, 'Unknown Bot or changed route')
+  // Replays validate the saved conversation's route, input and ownership in send().
+  if (!replay) {
+    const edit = hasEdits(db)
+      ? db
+          .prepare('SELECT revision FROM device_bot_edits WHERE workspace=? AND device=? AND bot=?')
+          .get(source.workspace, source.id, bot)
+      : undefined
+    need((edit?.revision ?? bot) === (revision ?? bot), 'Bot changed')
+    need(row.route === route && row.storage === storage, 'Unknown Bot or changed route')
+  }
+  const original = replay ? (labels(db, replay) ?? row) : row
+  return {
+    name: String(original.name),
+    home: row.home,
+    prefix: 'You are ' + original.name + '. ' + original.role + '\n\n',
+  }
 }
 
 export function bindHome(db: DatabaseSync, source: RemoteSource, bot: string, home: string) {

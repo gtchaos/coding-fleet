@@ -1,4 +1,13 @@
-import { archiveHome, archivedHome, botOpening, bindHome, hasBotHistory, isHome } from './device-bots.ts'
+import {
+  type BotEdit,
+  editDeviceBot,
+  archiveHome,
+  archivedHome,
+  botOpening,
+  bindHome,
+  hasBotHistory,
+  isHome,
+} from './device-bots.ts'
 import { scope as deviceScope } from '../../devices/target.ts'
 import { deviceRegistry } from '../../devices/registry.ts'
 import {
@@ -67,6 +76,7 @@ export class SessionConflict extends Error {
 
 export interface ConversationOptions {
   bot?: string
+  botRevision?: string
   workMode?: WorkMode
   permissions: 'ask' | 'auto'
   timeout?: number
@@ -681,10 +691,21 @@ export function conversations(
       if (remote) need(checkSource(deviceRegistry(ws), remote, true) === 'allowed', 'Device access denied')
       const bot = options?.bot
       if (bot !== undefined) need(remote && typeof bot === 'string', 'Invalid Bot')
-      const opening = bot !== undefined && remote ? botOpening(db, remote, bot, route, storage) : undefined
+      const prior = spent(db, owner, request, remote)
+      const opening =
+        bot !== undefined && remote
+          ? botOpening(
+              db,
+              remote,
+              bot,
+              route,
+              storage,
+              options?.botRevision,
+              prior ? String(prior.conversation_id) : undefined,
+            )
+          : undefined
       const message = (opening?.prefix ?? '') + body
       need(message.length <= 4000, 'Invalid message length')
-      const prior = spent(db, owner, request, remote)
       if (prior) {
         const id = String(prior.conversation_id)
         const saved = recipient(db, id, false, remote)
@@ -1326,18 +1347,31 @@ export function conversations(
     })
   }
 
+  function requireIdleHome(db: DatabaseSync, home: string) {
+    need(text(home), 'Invalid Home')
+    const current = conversationIndex(db, owner, [scope, scope], home)[0]
+    need(current?.state === 'idle', 'Bot Home unavailable')
+  }
+  function checkBotAccess(source: RemoteSource) {
+    checkWorkspace()
+    need(
+      source.allow.includes('create') && checkSource(deviceRegistry(ws), source, true) === 'allowed',
+      'Device access denied',
+    )
+  }
   return {
     send,
+    editBot(source: RemoteSource, edit: BotEdit, permitted: (settings: ReturnType<typeof readSettings>) => boolean) {
+      return transaction((db) => {
+        checkBotAccess(source)
+        need(permitted(readSettings(db)), 'Agent policy changed')
+        return editDeviceBot(db, source, edit, (home) => requireIdleHome(db, home))
+      })
+    },
     restartBot(source: RemoteSource, bot: string, home: string) {
       return transaction((db) => {
-        checkWorkspace()
-        need(
-          source.allow.includes('create') && checkSource(deviceRegistry(ws), source, true) === 'allowed',
-          'Device access denied',
-        )
-        need(text(home), 'Invalid Home')
-        const current = conversationIndex(db, owner, [scope, scope], home)[0]
-        need(current?.state === 'idle', 'Bot Home unavailable')
+        checkBotAccess(source)
+        requireIdleHome(db, home)
         archiveHome(db, source, bot, home)
         return { previous: home }
       })

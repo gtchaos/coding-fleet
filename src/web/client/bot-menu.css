@@ -232,3 +232,56 @@ header[data-tabs] {
     -webkit-user-select: text;
   }
 }
+
+.bot-settings {
+  .pref-row > :where(strong, span) {
+    min-width: 0;
+  }
+  button .bot-role {
+    display: -webkit-box;
+    -webkit-line-clamp: 5;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .bot-field,
+  .bot-field > :where(span) {
+    display: block;
+  }
+  .bot-field :is(input, textarea) {
+    display: block;
+    width: 100%;
+    border: 0;
+    border-radius: 14px;
+    background: var(--surface);
+    padding: 14px;
+    font: inherit;
+    color: var(--ink);
+    resize: none;
+  }
+  .bot-field textarea {
+    height: min(32dvh, 250px);
+  }
+  .bot-apply {
+    width: 100%;
+    margin-top: 16px;
+    font-size: 16px;
+    min-height: 48px;
+    border-radius: 14px;
+  }
+  .bot-apply:disabled {
+    opacity: 0.55;
+  }
+}
+.bot-save {
+  position: sticky;
+  bottom: 0;
+  background: var(--bg);
+  margin-top: 16px;
+  padding: 6px 0 calc(10px + var(--safe-bottom));
+  .pref-note {
+    padding: 4px 8px;
+  }
+  .pref-note:empty {
+    display: none;
+  }
+}

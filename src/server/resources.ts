@@ -83,6 +83,12 @@ async function conversationRequest(req: IncomingMessage, parts: string[]): Promi
     if (method === 'history' && parts.length <= 3) return { op: 'history', conversation, before: parts[2] }
   }
   need(req.method === 'POST', 'Invalid request')
+  if (parts.length === 3 && conversation === 'bots' && parts[2] === 'edit')
+    return {
+      op: 'editBot',
+      id: method,
+      ...(await json(req, ['revision', 'expectedHome', 'name', 'role', 'agent', 'execution'], ['model', 'provider'])),
+    }
   if (parts.length === 3 && conversation === 'bots' && parts[2] === 'restart')
     return { op: 'restartBot', id: method, ...(await json(req, ['home'])) }
   if (parts.length === 1 && conversation === 'bots')
@@ -93,7 +99,11 @@ async function conversationRequest(req: IncomingMessage, parts: string[]): Promi
   if (!parts.length)
     return {
       op: 'create',
-      ...(await json(req, ['agent', 'body', 'requestId'], ['model', 'provider', 'execution', 'attachments', 'bot'])),
+      ...(await json(
+        req,
+        ['agent', 'body', 'requestId'],
+        ['model', 'provider', 'execution', 'attachments', 'bot', 'botRevision'],
+      )),
     }
   need(parts.length === 2, 'Invalid request')
   switch (method) {
@@ -201,7 +211,10 @@ export function resources(ws: Workspace, track = () => {}, probe = passiveProbe(
           method: 'conversation',
           workspace: ws,
           args: { op: 'device', grant: ref, action },
-          wakeEnv: write || action.op === 'agents' || action.op === 'createBot' ? process.env : undefined,
+          wakeEnv:
+            write || action.op === 'agents' || action.op === 'createBot' || action.op === 'editBot'
+              ? process.env
+              : undefined,
         })
         if (write) track()
         return reply(value)

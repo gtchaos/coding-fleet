@@ -32,6 +32,10 @@ export const conversationMethods = {
   automations: { permission: 'read', fields: [] },
   list: { permission: 'read', fields: ['inbox'] },
   agents: { permission: 'create', fields: ['options', 'tool'] },
+  editBot: {
+    permission: 'create',
+    fields: ['id', 'revision', 'expectedHome', 'name', 'role', 'agent', 'provider', 'execution', 'model'],
+  },
   restartBot: { permission: 'create', fields: ['id', 'home'] },
   createBot: { permission: 'create', fields: ['id', 'name', 'role', 'agent', 'provider', 'execution', 'model'] },
   preview: { permission: 'read', fields: ['conversation'] },
@@ -41,7 +45,7 @@ export const conversationMethods = {
   send: { permission: 'chat', fields: ['conversation', 'requestId', 'body', 'attachments'] },
   create: {
     permission: 'create',
-    fields: ['requestId', 'body', 'agent', 'provider', 'execution', 'model', 'attachments', 'bot'],
+    fields: ['requestId', 'body', 'agent', 'provider', 'execution', 'model', 'attachments', 'bot', 'botRevision'],
   },
   markRead: { permission: 'chat', fields: ['conversation', 'item'] },
   stop: { permission: 'stop', fields: ['conversation', 'attempt'] },

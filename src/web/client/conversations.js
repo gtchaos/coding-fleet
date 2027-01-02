@@ -407,6 +407,7 @@ globalThis.fleetChats = (() => {
       bot = page.bot
       agent = page.agent
       state = page.state
+      if (extras.open) extras.querySelector('.bot-save')?.sync()
       unread = page.unread
       fleetIndex.remember(info, id, page)
       heading(bot?.name ?? page.title, !!bot)
