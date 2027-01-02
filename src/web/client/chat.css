@@ -1139,6 +1139,24 @@ header:not([hidden]) + main .loading-back {
 .opening-chat span:last-child {
   width: 48%;
 }
+
+#dock .bot-editor {
+  padding: 6px;
+  border-radius: 28px;
+  .composer-bar {
+    align-items: flex-end;
+  }
+  .add-options {
+    margin: 0;
+  }
+  textarea {
+    flex: 1;
+    min-width: 0;
+    max-height: min(30dvh, 160px);
+    padding: 10px 4px;
+  }
+}
+
 /* Keep the bar mounted through the final sweep, even when the list is replaced. */
 #refresh-bar {
   display: none;

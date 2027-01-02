@@ -492,9 +492,11 @@ globalThis.fleetComposer = (() => {
       const close = button(top, t('Cancel', '取消'), () => history.back(), 'plain')
       close.setAttribute('aria-label', t('Back to chats', '返回对话'))
     }
-    const wrapper = add(dock, 'div', '', 'composer chat-editor')
+    const wrapper = add(dock, 'div', '', bot ? 'composer chat-editor bot-editor' : 'composer chat-editor')
     const tray = fleetTeam.fileTray(wrapper, draft, draftKey, () => changed(true), { limits: info.uploads, active })
-    const input = add(wrapper, 'textarea', '')
+    const bar = document.createElement('div')
+    bar.className = 'composer-bar'
+    const input = add(bot ? bar : wrapper, 'textarea', '')
     input.setAttribute('aria-label', t('Message', '消息'))
     input.placeholder = bot
       ? t('Message ', '发消息给 ') + bot.name
@@ -504,34 +506,43 @@ globalThis.fleetComposer = (() => {
     input.rows = 1
     input.maxLength = 4000 - (fresh && bot ? ('You are ' + bot.name + '. ' + bot.role + '\n\n').length : 0)
     input.value = draft.body ?? ''
-    const bar = add(wrapper, 'div', '', 'composer-bar')
+    wrapper.append(bar)
     const plus = button(bar, '', () => tray.pick(true), 'add-options')
     icon(plus, 'plus')
     plus.setAttribute('aria-label', t('Add photos', '添加图片'))
-    const picker = modelControl(
-      bar,
-      agent ?? {
-        tool: draft.agent,
-        provider: draft.provider,
-        execution: draft.execution,
-        model: draft.model,
-        images: draft.images,
-      },
-      () => changed(false),
-      active,
-      details,
-    )
+    // A Bot already owns its route. Never fall back to a model from its draft.
+    const picker = bot
+      ? undefined
+      : modelControl(
+          bar,
+          agent ?? {
+            tool: draft.agent,
+            provider: draft.provider,
+            execution: draft.execution,
+            model: draft.model,
+            images: draft.images,
+          },
+          () => changed(false),
+          active,
+          details,
+        )
+    const route = () => (bot ? agent : picker.value)
     const submit = button(bar, '', send, 'primary')
     const note = add(wrapper, 'small', '', 'feedback')
     note.setAttribute('role', 'status')
     dock.hidden = false
-    const conflict = t('Remove photos or choose a model that supports them.', '请移除图片或选择支持图片的模型。')
+    const conflict = bot
+      ? t('Remove photos to send this message.', '请移除图片后再发送。')
+      : t('Remove photos or choose a model that supports them.', '请移除图片或选择支持图片的模型。')
+    function lock(locked) {
+      input.readOnly = plus.disabled = locked
+      if (picker) picker.modeButton.disabled = picker.button.disabled = locked
+    }
     function sync() {
-      const chosen = picker.value
-      input.readOnly = !!draft.requestId
-      picker.modeButton.disabled = picker.button.disabled = input.readOnly
+      const chosen = route()
+      const ready = bot ? !!chosen?.tool : picker.ready
+      lock(!!draft.requestId)
       plus.hidden = !info.uploads || chosen?.images === false
-      plus.disabled = input.readOnly
       submit.replaceChildren()
       if (input.readOnly) {
         submit.textContent = t('Check delivery', '查询结果')
@@ -540,7 +551,7 @@ globalThis.fleetComposer = (() => {
       if (note.textContent === conflict) note.textContent = ''
       if (!input.readOnly && draft.hasFiles && plus.hidden && !note.textContent) note.textContent = conflict
       const missing = draft.hasFiles && (!localFiles.get(draft)?.length || plus.hidden)
-      submit.disabled = !input.readOnly && (!picker.ready || missing || (!input.value.trim() && !draft.hasFiles))
+      submit.disabled = !input.readOnly && (!ready || missing || (!input.value.trim() && !draft.hasFiles))
       input.style.height = 'auto'
       input.style.height = input.scrollHeight + 'px'
     }
@@ -564,7 +575,8 @@ globalThis.fleetComposer = (() => {
     }
     function changed(files) {
       if (draft.requestId) return
-      const { tool, provider, model, execution } = picker.value ?? {}
+      const chosen = route()
+      const { tool, provider, model, execution } = chosen ?? {}
       if (
         files ||
         draft.body !== input.value ||
@@ -578,7 +590,7 @@ globalThis.fleetComposer = (() => {
       draft.body = input.value
       if (fresh) {
         draft.agent = tool
-        draft.images = picker.value?.images
+        draft.images = chosen?.images
         draft.provider = provider
         draft.execution = execution
         draft.model = model
@@ -591,13 +603,14 @@ globalThis.fleetComposer = (() => {
     sync()
     // Pinned routes and restored drafts predate the current Pi catalog.
     // Let the user type immediately while checking just this model.
-    const pinned = picker.value
+    const pinned = route()
     if (info.uploads && pinned?.tool === 'pi' && !draft.requestId) {
       void catalog('options/pi')
         .then(({ agents }) => {
           if (!active()) return
           const match = agents.find((row) => row.provider === pinned.provider && row.models.includes(pinned.model))
-          picker.updateImages(pinned, !!match?.images)
+          if (bot) agent = { ...pinned, images: !!match?.images }
+          else picker.updateImages(pinned, !!match?.images)
           if (!input.readOnly) sync()
         })
         .catch(() => {})
@@ -610,7 +623,8 @@ globalThis.fleetComposer = (() => {
         if (!changed(false)) return
         const files = localFiles.get(draft) ?? []
         if (files.length) {
-          input.readOnly = plus.disabled = picker.modeButton.disabled = picker.button.disabled = submit.disabled = true
+          lock(true)
+          submit.disabled = true
           note.textContent = 'Preparing photos…'
           const before = draft.deliveryId
           try {

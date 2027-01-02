@@ -161,18 +161,19 @@ globalThis.fleetChats = (() => {
     function details() {
       fleetComposer.sheetTitle(t('Chat details', '对话详情'))
       add(extras, 'strong', bot?.name ?? topic.textContent)
+      if (bot) add(extras, 'p', bot.role)
+      const technical = document.createElement('details')
+      add(technical, 'summary', t('Technical details', '技术信息'))
       if (agent) {
         const mode = fleetComposer.modeLabels[agent.execution]
-        add(extras, 'p', [fleetComposer.modelName(agent), mode].filter(Boolean).join(' · '))
+        add(bot ? technical : extras, 'p', [fleetComposer.modelName(agent), mode].filter(Boolean).join(' · '))
       }
+      extras.append(technical)
       const actions = document.createElement('div')
       actions.className = 'actions chat-detail-actions'
-      if (bot) add(extras, 'p', bot.role)
       if (!fresh) {
-        const ids = add(extras, 'details', '')
-        add(ids, 'summary', t('Technical details', '技术信息'))
-        add(ids, 'p', 'Conversation ' + id)
-        if (attempt) add(ids, 'p', 'Attempt ' + attempt)
+        add(technical, 'p', 'Conversation ' + id)
+        if (attempt) add(technical, 'p', 'Attempt ' + attempt)
         const seen = items.findLast(
           (item) => ['agent', 'report', 'result'].includes(item.from) || (item.from === 'leader' && item.question),
         )
@@ -182,7 +183,7 @@ globalThis.fleetChats = (() => {
             command('read', { item: seen.id })
           })
       }
-      if (allow.includes('create')) {
+      if (!bot && allow.includes('create')) {
         add(
           extras,
           'p',

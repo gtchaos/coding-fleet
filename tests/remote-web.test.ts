@@ -2220,6 +2220,7 @@ test('Bot history keeps its name across reconnects and separates approval from t
     id: 'phone',
     allow: ['chat', 'create', 'approval', 'stop'],
     features: ['conversations'],
+    uploads: { bytes: 8388608, count: 6 },
   }
   const page = remotePage(t, '', new Map(), info.features)
   const { client, requests, element } = page
@@ -2235,7 +2236,8 @@ test('Bot history keeps its name across reconnects and separates approval from t
   const history = {
     items: [input, picture],
     state: 'running',
-    agent: { tool: 'claude' },
+    send: true,
+    agent: { tool: 'pi', model: 'chat', provider: 'sample', execution: 'text', images: false },
     bot,
     stream: {
       turnId: 'task',
@@ -2257,6 +2259,23 @@ test('Bot history keeps its name across reconnects and separates approval from t
   await reply('/descriptor', info)
   assert.equal(element('#topic').textContent, bot.name)
   assert.match(page.content(), /Thoughts/)
+  const dock = element('#dock')
+  assert.ok(!dock.querySelector('.recipient') && !dock.querySelector('.execution-mode'))
+  assert.ok(dock.querySelector('.add-options')!.hidden)
+  const field = dock.querySelector('textarea')!
+  field.value = 'Follow up'
+  field.oninput!()
+  await reply('/conversations/options/pi', { agents: [{ provider: 'sample', models: ['chat'], images: true }] })
+  assert.ok(!dock.querySelector('.add-options')!.hidden)
+  assert.equal(field.value, 'Follow up')
+  assert.ok(!dock.querySelector('.primary')!.disabled)
+  element('#roster').click()
+  const details = element('#extras')
+  assert.doesNotMatch(details.text, /Start a new chat|New chat/)
+  const technical = details.querySelector('details')!
+  assert.ok(!technical.open)
+  assert.match(technical.text, /Pi · chat · sample · No tools/)
+  details.close()
   assert.match(page.content(), /Replying/)
   assert.match(page.content(), /View image 1/)
   assert.doesNotMatch(page.content(), /Image #1/)
@@ -2274,6 +2293,8 @@ test('Bot history keeps its name across reconnects and separates approval from t
     items: [input, picture, { id: 'a1', from: 'agent', body: 'Here is my answer' }],
   })
   assert.match(page.content(), /Here is my answer/)
+  assert.ok(!dock.querySelector('.recipient') && !dock.querySelector('.execution-mode'))
+  assert.equal(dock.querySelector('textarea')!.value, 'Follow up')
   assert.doesNotMatch(page.content(), /Replying|Allow access|Stop reply/)
   client.history.back()
   client.fleetChats.select('saved')
@@ -2438,7 +2459,7 @@ test('Mobile Bots create a scoped draft and keep photos out of storage across re
   await picker.click()
   pick('Claude Code').click()
   await respond('/conversations/options/claude', { agents: [agent] })
-  pick('Default').click()
+  pick('Sonnet').click()
   await modeButton.click()
   pick('Auto (YOLO)').click()
   assert.equal(modeButton.text.trim(), 'YOLO')
@@ -2450,12 +2471,21 @@ test('Mobile Bots create a scoped draft and keep photos out of storage across re
   name.oninput!()
   const creating = click(form, 'Create')
   const bot = JSON.parse(requests.at(-1)!.body!)
-  assert.deepEqual(bot, { name: 'Lin', role: 'Review', id: bot.id, agent: 'claude', execution: 'auto' })
+  assert.deepEqual(bot, {
+    name: 'Lin',
+    role: 'Review',
+    id: bot.id,
+    agent: 'claude',
+    model: 'sonnet',
+    execution: 'auto',
+  })
   await respond('/conversations/bots', { id: bot.id })
   await creating
   await respond('/descriptor', info)
-  await respond('/conversations/inbox', { chats: [], bots: [{ ...bot, agent }] })
+  const configured = { tool: bot.agent, model: bot.model, images: true, execution: bot.execution }
+  await respond('/conversations/inbox', { chats: [], bots: [{ ...bot, agent: configured }] })
   const dock = element('#dock')
+  assert.ok(!dock.querySelector('.recipient') && !dock.querySelector('.execution-mode'))
   const send = dock.querySelector('.primary')!
   assert.ok(send.disabled)
   function choose() {
@@ -2476,6 +2506,9 @@ test('Mobile Bots create a scoped draft and keep photos out of storage across re
   await setImmediate()
   const body = JSON.parse(requests.at(-1)!.body!)
   assert.equal(body.bot, bot.id)
+  assert.equal(body.agent, bot.agent)
+  assert.equal(body.model, bot.model)
+  assert.equal(body.execution, bot.execution)
   assert.equal(body.body, '[Image #1]')
   assert.deepEqual(body.attachments, [{ name: 'local.jpg', bytes: '/9j/AQ==' }])
   page.visibility(true)
