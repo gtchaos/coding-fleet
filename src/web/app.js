@@ -63,8 +63,10 @@ function status(text, networkFailed = false) {
     (text === 'Connecting' &&
       !header.dataset.centered &&
       (!data || openingSheet || !!content.querySelector('.phone-title')))
-  if (text !== 'Live' && extras.open && (extras.querySelector('.bot-panel') || extras.querySelector('.bot-picker')))
+  if (text !== 'Live' && extras.open && (extras.querySelector('.bot-panel') || extras.querySelector('.bot-picker'))) {
+    fleetBotMenu.suspend()
     extras.close()
+  }
   statusLabel.dataset.live = String(text === 'Live')
   statusLabel.textContent = fleetLabel(
     text,
@@ -129,12 +131,14 @@ function forgetPreviews() {
   fleetChats.forget()
 }
 function expiredWorkspace(info) {
+  fleetBotMenu.forget()
   forgetPreviews()
   if (!info?.primary) return pair()
   disconnect()
   fleetWorkspaces.unavailable(info.primary)
 }
 function pair(renew = false) {
+  fleetBotMenu.forget()
   forgetPreviews()
   navigation.close()
   fleetWorkbench.detachTerminal()
@@ -562,6 +566,7 @@ const navigation = fleetNavigation(nav, headings, (index) => {
 })
 const badge = add(nav.children[1], 'span', '', 'count')
 function go(index, id = '', botName) {
+  fleetBotMenu.forget()
   navigation.close()
   fleetIndex.leave()
   if (tab === 6 && index !== 6) fleetChats.leave()
@@ -2162,6 +2167,7 @@ document.addEventListener('visibilitychange', () => {
     forgetPreviews()
     if (fleetWorkbench.closePreview() && history.state?.reading) history.back()
     sheet.close()
+    fleetBotMenu.suspend()
     extras.close()
     extras.replaceChildren()
     disconnect()
