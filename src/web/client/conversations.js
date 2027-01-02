@@ -2,6 +2,27 @@
 // validates the saved target before restoring text or issuing any action.
 globalThis.fleetChats = (() => {
   const prefix = '/conversations'
+  // Only committed messages are previewable. Live actions, permissions,
+  // image data and drafts always require the current verified view.
+  const recent = new Map()
+  function forget() {
+    for (const entry of recent.values()) clearTimeout(entry.timer)
+    recent.clear()
+  }
+  function discard(key) {
+    clearTimeout(recent.get(key)?.timer)
+    recent.delete(key)
+  }
+  function remember(key, info, page, more) {
+    discard(key)
+    if (!page.items.length) return
+    if (recent.size >= 3) discard(recent.keys().next().value)
+    const until = Math.min(info.expires ?? Infinity, Date.now() + 30000)
+    const timer = setTimeout(() => recent.delete(key), until - Date.now())
+    const { items, bot, agent, title } = page
+    const footer = page.send ? dock.offsetHeight : 0
+    recent.set(key, { items, bot, agent, title, more, until, timer, footer })
+  }
   function key(info, kind, id = '') {
     return 'fleet.conversation.v1.' + JSON.stringify([info.host, info.origin, info.workspace, info.id, kind, id])
   }
@@ -82,25 +103,49 @@ globalThis.fleetChats = (() => {
     if (!id || history.state.scope !== scope) return go(0)
     const sheet = isSheet(id)
     nav.hidden = true
-    if (!sheet) back.hidden = false
-    const info = await fleetResource('/descriptor', undefined, signal)
+    if (!sheet) {
+      back.hidden = false
+      project.textContent = saved.info.workspaceName
+    }
+    const path = prefix + '/' + id
+    const botHome = id.startsWith('bot-')
+    const fresh = sheet || botHome
+    const cursor = key(saved.info, 'position', id)
+    const cacheKey = key(saved.info, 'preview', [id, saved.info.revision])
+    const cached = recent.get(cacheKey)
+    let bot, agent, attempt, unread, timeline
+    let items = [],
+      more = true
+    if (!fresh && cached && cached.until > Date.now() && content.querySelector('.opening-chat')) {
+      ;({ bot, agent, items, more } = cached)
+      content.replaceChildren()
+      timeline = add(content, 'div', '', 'timeline')
+      timeline.inert = true
+      timeline.setAttribute('aria-busy', 'true')
+      topic.textContent = bot?.name ?? cached.title ?? t('Chat', '对话')
+      topic.hidden = false
+      if (cached.footer) timeline.style.paddingBottom = cached.footer + 'px'
+      draw(true)
+      const top = localStorage.getItem(cursor)
+      main.scrollTop = top === null ? main.scrollHeight : Number(top)
+    }
+    const read = botHome ? prefix + '/inbox' : !sheet ? path + '/history' : undefined
+    const [info, initial] = await Promise.all([
+      fleetResource('/descriptor', undefined, signal),
+      read && fleetResource(read, undefined, signal),
+    ])
     if (!active()) return
     if (!fleetTarget.matches(saved.info, info)) return pair()
     const allow = info.allow
-    const path = prefix + '/' + id
-    const fresh = id === 'new' || id.startsWith('bot-') || id === 'create-bot'
     const draftKey = key(info, 'draft', id)
     const pending = fresh && JSON.parse(localStorage.getItem(draftKey) || '{}').requestId
-    let bot, agent, attempt, unread
-    if (id.startsWith('bot-')) {
-      const { bots } = await fleetResource(prefix + '/inbox', undefined, signal)
-      if (!active()) return
-      bot = bots.find((b) => 'bot-' + b.id === id)
+    if (botHome) {
+      fleetIndex.rememberInbox(info, initial)
+      bot = initial.bots.find((b) => 'bot-' + b.id === id)
       if (!bot) return go(0)
       if (bot.home && !pending) return select(bot.home, true)
     }
-    const initial = fresh ? undefined : await fleetResource(path + '/history', undefined, signal)
-    if (!active()) return
+    items = []
     search.hidden = form.hidden = true
     back.hidden = false
     project.textContent = info.workspaceName
@@ -188,15 +233,10 @@ globalThis.fleetChats = (() => {
       return
     }
     menu()
-    const cursor = key(info, 'position', id)
-    const timeline = add(content, 'div', '', 'timeline')
+    timeline = add(content, 'div', '', 'timeline')
     const live = add(content, 'div', '', 'chat-live')
     const controls = add(content, 'div', '', 'chat-controls')
-    let items = [],
-      more = true,
-      last,
-      state,
-      instance
+    let last, state, instance
     let offered = ''
     const command = async (method, body) => {
       controls.replaceChildren()
@@ -266,9 +306,9 @@ globalThis.fleetChats = (() => {
       }
       if (pinned) main.scrollTop = main.scrollHeight
     }
-    function draw() {
+    function draw(preview = false) {
       timeline.replaceChildren()
-      if (more && items.length)
+      if (!preview && more && items.length)
         button(timeline, t('Earlier messages', '更早的消息'), async () => {
           const before = items[0].id
           const page = await fleetResource(path + '/history/' + before).catch(() => null)
@@ -303,6 +343,7 @@ globalThis.fleetChats = (() => {
         } else globalThis.renderMarkdown(add(block, 'div', '', 'markdown'), item.body ?? '')
         if (item.phase === 'abandoned') add(block, 'small', 'Stopped', 'progress')
         else if (!mine && item.phase) add(block, 'small', item.phase, 'progress')
+        if (preview) continue
         for (const marker of item.images ?? []) {
           const show = button(block, t('View image ', '查看图片 ') + marker, async () => {
             if (show.disabled || !active()) return
@@ -347,9 +388,11 @@ globalThis.fleetChats = (() => {
       agent = page.agent
       state = page.state
       unread = page.unread
+      fleetIndex.remember(info, id, page)
       const title = bot?.name ?? page.title ?? t('Chat', '对话')
       if (topic.textContent !== title) topic.textContent = title
       if (first && page.send) fleetComposer.open({ ...editor, agent, bot, details })
+      remember(cacheKey, info, page, more)
       draw()
       paint(page.stream)
       const position = first ? localStorage.getItem(cursor) : null
@@ -403,5 +446,5 @@ globalThis.fleetChats = (() => {
     }
     throw Error('Disconnected')
   }
-  return { select, open, restore, leave, labels, welcome, key, isSheet, prepareSheet }
+  return { select, open, restore, leave, labels, welcome, key, isSheet, prepareSheet, forget }
 })()

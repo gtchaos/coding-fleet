@@ -11,6 +11,60 @@ globalThis.fleetIndex = (() => {
   // Keep navigation state in this tab only. A fresh snapshot may replace
   // the list before its first inbox request has finished.
   let saved
+  let recent
+  let pendingRead
+  let eviction
+  function leave() {
+    pendingRead = undefined
+    lookup.oninput = narrow.onclick = null
+  }
+  function forget() {
+    clearTimeout(eviction)
+    leave()
+    recent = undefined
+  }
+  function scope(info) {
+    return fleetChats.key(info, 'inbox', info.revision)
+  }
+  // Share the initial read between the local render and the first stream
+  // frame. Opening a new view always gets its own refresh.
+  function prefetch(info) {
+    const key = scope(info)
+    if (pendingRead?.key === key && pendingRead.version === viewVersion && pendingRead.until > Date.now())
+      return pendingRead
+    const promise = fleetResource('/conversations/inbox')
+    const read = { key, version: viewVersion, promise, until: Date.now() + 12000 }
+    pendingRead = read
+    // A navigation may leave before the verified stream consumes the read.
+    promise.catch(() => {
+      if (pendingRead === read) pendingRead = undefined
+    })
+    return read
+  }
+  function rememberInbox(info, value) {
+    const at = Date.now()
+    recent = {
+      key: scope(info),
+      value,
+      version: viewVersion,
+      at,
+      until: Math.min(info.expires ?? Infinity, at + 30000),
+    }
+    clearTimeout(eviction)
+    eviction = setTimeout(() => {
+      recent = undefined
+    }, recent.until - at)
+  }
+  function remember(info, id, page) {
+    if (recent?.key !== scope(info) || !page.title) return
+    const { chats, bots } = recent.value
+    if (chats.some((row) => row.conversation === id)) return
+    // The first message can finish before the new thread appears in the index.
+    const { title, state, agent, unread } = page
+    const row = { conversation: id, title, state, agent, unread }
+    const profiles = page.bot ? [page.bot, ...bots.filter((b) => b.id !== page.bot.id)] : bots
+    recent.value = { chats: [row, ...chats], bots: profiles }
+  }
   function reset() {
     saved = undefined
     narrow.dataset.unread = 'false'
@@ -42,7 +96,7 @@ globalThis.fleetIndex = (() => {
     icon(title, 'next')
     return block
   }
-  async function list(parent, heading, page, select, filterRuns) {
+  async function list(parent, heading, page, select, filterRuns, firstFrame) {
     const info = fleetTarget.load().info
     const root = parent
     // A sheet can keep the previous index connected as an inert backdrop.
@@ -138,9 +192,7 @@ globalThis.fleetIndex = (() => {
       narrow.setAttribute('aria-pressed', String(value))
       applyFilter()
     }
-    try {
-      const { chats, bots } = await fleetResource('/conversations/inbox')
-      if (!active()) return
+    function display({ chats, bots }) {
       const byHome = new Map(bots.filter((b) => b.home).map((b) => [b.home, b]))
       const byChat = new Map(chats.map((c) => [c.conversation, c]))
       function row(container, item, bot) {
@@ -270,12 +322,52 @@ globalThis.fleetIndex = (() => {
       root.dataset.ready = 'true'
       saved = undefined
       if (offset && !main.scrollTop) main.scrollTop = offset
-    } catch {
+    }
+    const cached = recent?.key === scope(info) && Date.now() < recent.until ? recent.value : undefined
+    if (cached) {
+      display(cached)
+      // Returning from a thread reconnects the stream. Its first snapshot
+      // often arrives just after this navigation's inbox has resolved.
+      if (firstFrame && recent.version === version && Date.now() - recent.at < 1000) return
+    }
+    // A subsequent snapshot may describe a change newer than the in-flight
+    // read. Only the latest active render starts the follow-up after it settles.
+    const inFlight = pendingRead
+    let read = prefetch(info)
+    if (firstFrame === false && read === inFlight) read.refresh = true
+    root.setAttribute('aria-busy', 'true')
+    try {
+      let value = await read.promise
+      if (read.refresh && active() && pendingRead === read) {
+        pendingRead = undefined
+        read = prefetch(info)
+        value = await read.promise
+      }
+      if (!active() || pendingRead !== read) return
+      pendingRead = undefined
+      rememberInbox(info, value)
+      root.setAttribute('aria-busy', 'false')
+      if (cached) {
+        if (JSON.stringify(cached) === JSON.stringify(value)) return
+        capture()
+        offset = saved?.offset ?? 0
+        closed = saved?.closed ?? []
+      }
+      display(value)
+    } catch (error) {
       if (!active()) return
+      root.setAttribute('aria-busy', 'false')
+      if (error.message === '401') return pair()
+      if (cached && !['403', '404'].includes(error.message)) {
+        notify(t('Showing recent chats. Refresh to reconnect.', '暂时显示上次的对话，请刷新重试。'))
+        return
+      }
+      recent = undefined
+      redraw = undefined
       parent.replaceChildren()
       add(parent, 'p', t('Chats unavailable.', '无法加载对话。'))
       button(parent, t('Refresh', '刷新'), connect)
     }
   }
-  return { list, face, capture, reset }
+  return { list, face, capture, reset, prefetch, leave, forget, remember, rememberInbox }
 })()
