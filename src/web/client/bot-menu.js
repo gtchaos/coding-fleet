@@ -5,6 +5,7 @@ globalThis.fleetBotMenu = (() => {
   const tabs = document.querySelector('#bot-tabs')
   const newTab = t('New tab', '新标签页')
   const mainChat = t('Main chat', '主聊天')
+  const restart = t('Restart main chat', '重新开始主聊天')
   const settings = t('Bot settings', 'Bot 设置')
   function reset() {
     tabs.hidden = true
@@ -69,8 +70,9 @@ globalThis.fleetBotMenu = (() => {
     const chat = row(display, t('Chat display', '聊天显示'), () => openTool(5, '', 'chat'), 'chat')
     icon(add(chat, 'span', '', 'pref-end'), 'next')
   }
-  function attach({ info, id, bot, agent, details, select, signal }) {
+  function attach({ info, id, bot, agent, details, select, signal, archived, idle }) {
     const owner = bot?.id ?? history.state.tabOwner
+    const canRestart = bot?.home === id && !archived && info.allow.includes('create')
     const key = 'bot-tabs.' + owner
     const stored = fleetTarget.recall(key)
     const ids = new Set(Array.isArray(stored) ? stored : [])
@@ -96,15 +98,65 @@ globalThis.fleetBotMenu = (() => {
     icon(roster, 'menu')
     let profile = bot
     function home() {
-      if (bot) extras.close()
+      if (bot && !archived) extras.close()
       else if (history.state.fromHome) history.back()
       else select(profile?.home ?? 'bot-' + owner, true, profile?.name, { owner })
+    }
+    function confirmRestart() {
+      const body = panel('bot-restart', t('Start a new main chat?', '开始新的主聊天？'))
+      add(
+        body,
+        'p',
+        bot.name +
+          t(
+            ' keeps its role and model. This chat stays in history and won’t be included in the new chat.',
+            ' 会保留角色和模型。当前对话将存入历史聊天，新聊天不会带入之前的消息。',
+          ),
+      )
+      const note = add(body, 'p', '', 'restart-note')
+      note.setAttribute('role', 'status')
+      const actions = add(body, 'div', '', 'actions')
+      const cancel = button(actions, t('Cancel', '取消'), () => extras.close(), 'plain')
+      const submit = button(actions, t('New main chat', '新的主聊天'), submitRestart, 'primary')
+      function ready() {
+        if (!idle()) note.textContent = t('Wait for the chat to become idle.', '请等当前聊天空闲后再试。')
+        else if (localStorage.getItem(fleetChats.key(info, 'draft', id)))
+          note.textContent = t('Send or clear your draft first.', '请先发送或清空当前草稿。')
+        else return true
+        submit.disabled = true
+        return false
+      }
+      ready()
+      async function submitRestart() {
+        if (submit.disabled || signal.aborted || !ready()) return
+        submit.disabled = cancel.disabled = true
+        submit.textContent = t('Starting…', '正在创建…')
+        try {
+          const result = await fleetResource('/conversations/bots/' + owner + '/restart', { home: id }, signal)
+          if (signal.aborted) return
+          if (result?.previous !== id) throw Error('Unexpected Home')
+          fleetIndex.forget()
+          if (extras.open && extras.querySelector('.bot-restart') === body)
+            select('bot-' + owner, true, bot.name, { owner })
+        } catch (error) {
+          if (signal.aborted) return
+          cancel.disabled = false
+          note.textContent =
+            error.message === '409'
+              ? t('Chat changed or busy. Reopen the Bot.', '聊天状态已变化或仍在忙，请重新打开 Bot。')
+              : t('Restart unconfirmed. Reopen the Bot to check.', '未能确认结果，请重新打开 Bot 查看。')
+          submit.textContent = t('Check status', '查看状态')
+          submit.disabled = false
+          submit.onclick = () => select('bot-' + owner, true, bot.name, { owner })
+        }
+      }
     }
     function menu() {
       const pop = panel('bot-pop', t('Tab menu', '标签页菜单'))
       if (bot) row(pop, settings, () => preferences(bot, agent, info, menu), 'settings')
       row(pop, t('Chat details', '对话详情'), details, 'info')
       row(pop, newTab, () => create(menu), 'plus')
+      if (canRestart) row(pop, restart, confirmRestart, 'refresh')
       if (!bot) {
         row(
           pop,
@@ -152,7 +204,7 @@ globalThis.fleetBotMenu = (() => {
     }
     function independent(inbox) {
       const homes = new Set(inbox.bots.map((profile) => profile.home))
-      return inbox.chats.filter((chat) => !homes.has(chat.conversation))
+      return inbox.chats.filter((chat) => !chat.archived && !homes.has(chat.conversation))
     }
     function chatRow(list, chat) {
       const item = row(list, chat.title, () => openChat(chat))
@@ -166,9 +218,9 @@ globalThis.fleetBotMenu = (() => {
       const main = row(list, '', home)
       fleetIndex.face(main, owner)
       add(main, 'span', mainChat)
-      if (bot) main.setAttribute('aria-current', 'true')
+      if (bot && !archived) main.setAttribute('aria-current', 'true')
       row(body, newTab, () => create(drawer), 'plus').className += ' new-tab'
-      if (!ids.size) return
+      if (!ids.size && !bot?.previous?.length) return
       const inbox = await read(list, 'inbox', drawer)
       if (!inbox) return
       profile = inbox.bots.find((item) => item.id === owner)
@@ -176,6 +228,18 @@ globalThis.fleetBotMenu = (() => {
       const chats = independent(inbox).filter((item) => ids.has(item.conversation))
       if (chats.length) add(list, 'h3', t('Independent chats', '独立对话'), 'pref-section')
       for (const chat of chats) chatRow(list, chat)
+      if (!profile?.previous?.length) return
+      const previous = new Map(inbox.chats.filter((item) => item.archived).map((item) => [item.conversation, item]))
+      add(list, 'h3', t('Chat history', '历史聊天'), 'pref-section')
+      for (const key of profile.previous) {
+        const chat = previous.get(key)
+        if (!chat) continue
+        const entry = row(list, '', () => openChat(chat), 'history')
+        const label = add(entry, 'span', '', 'past-chat')
+        add(label, 'span', chat.preview || chat.title)
+        add(label, 'small', new Date(chat.updatedAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }))
+        if (key === id) entry.setAttribute('aria-current', 'true')
+      }
     }
     async function existing(back) {
       const body = panel('bot-new', t('Add existing chat', '添加已有对话'), back)
@@ -188,6 +252,12 @@ globalThis.fleetBotMenu = (() => {
     }
     async function create(back) {
       const body = panel('bot-new', newTab, back)
+      if (canRestart) {
+        const entry = row(group(body), '', confirmRestart)
+        fleetIndex.face(entry, owner)
+        add(entry, 'span', mainChat)
+        add(entry, 'span', t('Restart', '重新开始'), 'pref-value')
+      }
       const draft = localStorage.getItem(fleetChats.key(info, 'draft', 'new'))
       const list = info.allow.includes('create') && group(body, t('Independent chats', '独立对话'))
       const more = group(body, t('More', '更多'))
@@ -195,7 +265,7 @@ globalThis.fleetBotMenu = (() => {
       if (info.features?.includes('terminals') && info.allow.includes('terminal'))
         row(more, t('Workspace terminal', '工作区终端'), () => openTool(4), 'terminal')
       if (!list) return
-      const start = (tool) => select('new', false, undefined, { owner, tool, fromHome: !!bot })
+      const start = (tool) => select('new', false, undefined, { owner, tool, fromHome: !!bot && !archived })
       if (draft) {
         row(list, t('Continue draft', '继续普通对话草稿'), () => start(), 'file')
         return

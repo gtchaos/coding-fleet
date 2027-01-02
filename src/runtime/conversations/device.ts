@@ -21,6 +21,7 @@ import type { LiveStreamState, PermissionAnswer } from '../agent-session/live-st
 export type DeviceAction =
   | { op: 'preview'; conversation: string }
   | { op: 'usage' }
+  | { op: 'restartBot'; id: string; home: string }
   | { op: 'automations' }
   | { op: 'list'; inbox?: boolean }
   | { op: 'agents'; options?: boolean | 'tools'; tool?: string }
@@ -112,11 +113,12 @@ export async function deviceAction(
   }
   function bots() {
     if (!source || !permits(grant, 'create')) return []
-    return deviceBots(source).map(({ id, name, role, home, route }) => ({
+    return deviceBots(source).map(({ id, name, role, home, route, previous }) => ({
       id,
       name,
       role,
       home,
+      previous,
       agent: publicAgent(
         route,
         source.policy?.mode === 'self' && source.policy.permissions === 'auto' ? 'auto' : 'ask',
@@ -127,6 +129,10 @@ export async function deviceAction(
   function catalog() {
     need(source && env, 'Device access denied')
     return deviceCatalog(ws.root, env, source, { mode, settings: profile }, signal)
+  }
+  if (a.op === 'restartBot') {
+    need(source, 'Device access denied')
+    return { value: store.restartBot(source, a.id, a.home) }
   }
   if (a.op === 'createBot') {
     need(source && env, 'Device access denied')
@@ -148,7 +154,8 @@ export async function deviceAction(
     if (!a.options) return { value: [...new Set(agents.map((row) => row.tool))] }
     return { value: { agents, blocked, bots: bots() } }
   }
-  function eligible({ route, workMode, permissions }: ConversationSummary) {
+  function eligible({ route, workMode, permissions, archived }: ConversationSummary) {
+    if (archived) return false
     return !!(
       route &&
       source &&
@@ -179,6 +186,7 @@ export async function deviceAction(
         updatedAt,
         unread: store.firstUnread(conversation),
         send: eligible(item),
+        ...(item.archived && { archived: true }),
       }
       if (!a.inbox) return summary
       return { ...summary, agent: publicAgent(item.route, item.permissions), preview: item.preview }
@@ -212,6 +220,7 @@ export async function deviceAction(
         return {
           value: {
             state: summary.state,
+            ...(summary.archived && { archived: true }),
             last: store.history(conversation, undefined, 1)?.at(-1)?.id,
             stream: visibleStream(),
           },
@@ -231,7 +240,8 @@ export async function deviceAction(
             title: summary.title,
             state: summary.state,
             agent: publicAgent(summary.route, summary.permissions),
-            bot: bots().find((b) => b.home === conversation),
+            archived: summary.archived,
+            bot: bots().find((b) => b.home === conversation || b.previous?.includes(conversation)),
             unread: store.firstUnread(conversation),
             ...(active?.streaming ? { stream: active } : {}),
           },

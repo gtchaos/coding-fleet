@@ -61,7 +61,7 @@ globalThis.fleetIndex = (() => {
     if (chats.some((row) => row.conversation === id)) return
     // The first message can finish before the new thread appears in the index.
     const { title, state, agent, unread } = page
-    const row = { conversation: id, title, state, agent, unread }
+    const row = { conversation: id, title, state, agent, unread, archived: page.archived }
     const profiles = page.bot ? [page.bot, ...bots.filter((b) => b.id !== page.bot.id)] : bots
     recent.value = { chats: [row, ...chats], bots: profiles }
   }
@@ -194,6 +194,8 @@ globalThis.fleetIndex = (() => {
     }
     function display({ chats, bots }) {
       const byHome = new Map(bots.filter((b) => b.home).map((b) => [b.home, b]))
+      // Other paired devices can read the chat without having this Bot's drawer.
+      const inDrawer = new Set(bots.flatMap((b) => b.previous ?? []))
       const byChat = new Map(chats.map((c) => [c.conversation, c]))
       function row(container, item, bot) {
         const control = add(container, 'button', '', 'chat-row')
@@ -209,6 +211,7 @@ globalThis.fleetIndex = (() => {
         add(copy, 'strong', bot?.name ?? item.title)
         const status = fleetChats.labels[item?.state]
         const preview =
+          (item?.archived && t('Chat history · Read only', '历史聊天 · 只读')) ||
           status ||
           (item?.preview !== item?.title && item?.preview) ||
           bot?.role ||
@@ -229,7 +232,7 @@ globalThis.fleetIndex = (() => {
         const matches = (value) => value.toLowerCase().includes(query)
         const onlyUnread = !narrow.hidden && narrow.dataset.unread === 'true'
         const results = chats.filter((c) => {
-          if (onlyUnread && !c.unread) return false
+          if (inDrawer.has(c.conversation) || (onlyUnread && !c.unread)) return false
           const bot = byHome.get(c.conversation)
           return matches([bot?.name, c.title, c.preview].join(' '))
         })

@@ -127,7 +127,8 @@ globalThis.fleetChats = (() => {
     const cursor = key(saved.info, 'position', id)
     const cacheKey = key(saved.info, 'preview', [id, saved.info.revision])
     const cached = recent.get(cacheKey)
-    let bot, agent, attempt, unread, timeline
+    let bot, agent, attempt, unread, timeline, state
+    let archived = false
     let items = [],
       more = true
     if (!fresh && cached && cached.until > Date.now() && content.querySelector('.opening-chat')) {
@@ -216,7 +217,7 @@ globalThis.fleetChats = (() => {
       roster.hidden = false
       roster.dataset.details = 'true'
       if (bot || history.state?.tabOwner) {
-        fleetBotMenu.attach({ info, id, bot, agent, details, select, signal })
+        fleetBotMenu.attach({ info, id, bot, agent, details, select, signal, archived, idle: () => state === 'idle' })
       } else {
         fleetBotMenu.reset()
         roster.setAttribute('aria-label', t('Chat details', '对话详情'))
@@ -255,7 +256,7 @@ globalThis.fleetChats = (() => {
     timeline = add(content, 'div', '', 'timeline')
     const live = add(content, 'div', '', 'chat-live')
     const controls = add(content, 'div', '', 'chat-controls')
-    let last, state, instance
+    let last, instance
     let offered = ''
     const command = async (method, body) => {
       controls.replaceChildren()
@@ -409,8 +410,29 @@ globalThis.fleetChats = (() => {
       unread = page.unread
       fleetIndex.remember(info, id, page)
       heading(bot?.name ?? page.title, !!bot)
-      if (first) menu()
-      if (first && page.send) fleetComposer.open({ ...editor, agent, bot, details })
+      if (first || archived !== !!page.archived) {
+        archived = !!page.archived
+        if (!first) {
+          fleetIndex.forget()
+          hideDock()
+          content.querySelector('.archived-draft')?.remove()
+          project.textContent = info.workspaceName
+        }
+        if (archived) {
+          fleetComposer.archivedDraft(content, id, draftKey, signal)
+          project.textContent = t('Chat history · Read only', '历史聊天 · 只读')
+          if (bot) {
+            dock.hidden = false
+            button(
+              dock,
+              t('Back to main chat', '返回主聊天'),
+              () => select(bot.home ?? 'bot-' + bot.id, true, bot.name, { owner: bot.id }),
+              'return-home',
+            )
+          }
+        } else if (page.send) fleetComposer.open({ ...editor, agent, bot, details })
+        menu()
+      }
       remember(cacheKey, info, page, more)
       draw()
       paint(page.stream)
@@ -451,7 +473,12 @@ globalThis.fleetChats = (() => {
         if (!record.startsWith('data: ')) continue
         const frame = JSON.parse(record.slice(6))
         const current = frame.snapshot
-        if (last !== current.last || (instance && instance !== frame.instance) || (state && state !== current.state)) {
+        if (
+          archived !== !!current.archived ||
+          last !== current.last ||
+          (instance && instance !== frame.instance) ||
+          (state && state !== current.state)
+        ) {
           // History can be newer than the notification which triggered this read.
           await refresh()
           if (!active()) return

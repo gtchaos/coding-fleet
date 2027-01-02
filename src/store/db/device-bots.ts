@@ -16,15 +16,31 @@ interface Profile {
   route: string
   storage: string
   home?: string
+  previous?: string[]
 }
 
 function available(db: DatabaseSync) {
   return !!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='device_bots'").get()
 }
+export function hasBotHistory(db: DatabaseSync) {
+  return !!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='device_bot_history'").get()
+}
 export function deviceBots(source: RemoteSource): Profile[] {
   return (
     query((db) => {
       if (!available(db)) return []
+      const previous = new Map<string, string[]>()
+      if (hasBotHistory(db)) {
+        const rows = db
+          .prepare('SELECT bot,home FROM device_bot_history WHERE workspace=? AND device=? ORDER BY rowid DESC')
+          .all(source.workspace, source.id)
+        for (const row of rows) {
+          const key = String(row.bot)
+          const homes = previous.get(key) ?? []
+          homes.push(String(row.home))
+          previous.set(key, homes)
+        }
+      }
       return db
         .prepare('SELECT * FROM device_bots WHERE workspace=? AND device=? ORDER BY rowid DESC')
         .all(source.workspace, source.id)
@@ -35,6 +51,7 @@ export function deviceBots(source: RemoteSource): Profile[] {
           route: String(row.route),
           storage: String(row.storage),
           home: row.home === null ? undefined : String(row.home),
+          previous: previous.get(String(row.id)),
         }))
     }) ?? []
   )
@@ -101,6 +118,30 @@ export function bindHome(db: DatabaseSync, source: RemoteSource, bot: string, ho
     .run(home, source.workspace, source.id, bot)
   need(result.changes === 1, 'Home already open')
 }
+// The expected Home doubles as the restart key. A late retry must never
+// detach a different conversation, even if a new first message already arrived.
+export function archiveHome(db: DatabaseSync, source: RemoteSource, bot: string, home: string) {
+  requestKey(source, bot)
+  db.exec(deviceBotsTable)
+  const keys = [source.workspace, source.id, bot]
+  const changed = db
+    .prepare('UPDATE device_bots SET home=NULL WHERE workspace=? AND device=? AND id=? AND home=?')
+    .run(...keys, home)
+  if (changed.changes) {
+    db.prepare('INSERT INTO device_bot_history(workspace,device,bot,home) VALUES(?,?,?,?)').run(...keys, home)
+    return
+  }
+  const previous = db
+    .prepare(`SELECT h.home FROM device_bot_history h JOIN device_bots b
+    ON b.workspace=h.workspace AND b.device=h.device AND b.id=h.bot
+    WHERE b.workspace=? AND b.device=? AND b.id=? AND b.home IS NULL ORDER BY h.rowid DESC LIMIT 1`)
+    .get(...keys)
+  need(previous?.home === home, 'Bot Home changed')
+}
+export function archivedHome(db: DatabaseSync, home: string) {
+  if (!hasBotHistory(db)) return
+  return db.prepare('SELECT workspace,device,bot FROM device_bot_history WHERE home=?').get(home)
+}
 export function isHome(db: DatabaseSync, home: string) {
-  return available(db) && !!db.prepare('SELECT 1 FROM device_bots WHERE home=?').get(home)
+  return (available(db) && !!db.prepare('SELECT 1 FROM device_bots WHERE home=?').get(home)) || !!archivedHome(db, home)
 }

@@ -1,4 +1,4 @@
-import { botOpening, bindHome, isHome } from './device-bots.ts'
+import { archiveHome, archivedHome, botOpening, bindHome, hasBotHistory, isHome } from './device-bots.ts'
 import { scope as deviceScope } from '../../devices/target.ts'
 import { deviceRegistry } from '../../devices/registry.ts'
 import {
@@ -224,6 +224,7 @@ export interface LinkedWork {
 
 export interface ConversationSummary {
   conversation: string
+  archived?: boolean
   route?: string
   storage?: string
   paused: boolean
@@ -688,7 +689,13 @@ export function conversations(
         const id = String(prior.conversation_id)
         const saved = recipient(db, id, false, remote)
         if (kind === 'first') {
-          if (remote) need(opening ? opening.home === id : !isHome(db, id), 'Request changed')
+          if (remote && opening && opening.home !== id) {
+            const past = archivedHome(db, id)
+            need(
+              past && past.workspace === remote.workspace && past.device === remote.id && past.bot === bot,
+              'Request changed',
+            )
+          } else if (remote && !opening) need(!isHome(db, id), 'Request changed')
           need(
             saved.workMode === workMode && saved.permissions === permissions && saved.timeout === timeout,
             'Request changed',
@@ -727,7 +734,10 @@ export function conversations(
           bindHome(db, remote, bot, id)
           db.prepare('UPDATE conversations SET title=? WHERE id=?').run(opening.name, id)
         }
-      } else recipient(db, id, true, remote)
+      } else {
+        recipient(db, id, true, remote)
+        if (remote) need(!archivedHome(db, id), 'Bot Home archived')
+      }
       // The Host policy may have changed during model discovery or login checks.
       if (remote && authority?.check) need(permissionFor(db, id, remote) === 'allowed', 'Agent policy changed')
       const input = generateId('input')
@@ -1318,6 +1328,20 @@ export function conversations(
 
   return {
     send,
+    restartBot(source: RemoteSource, bot: string, home: string) {
+      return transaction((db) => {
+        checkWorkspace()
+        need(
+          source.allow.includes('create') && checkSource(deviceRegistry(ws), source, true) === 'allowed',
+          'Device access denied',
+        )
+        need(text(home), 'Invalid Home')
+        const current = conversationIndex(db, owner, [scope, scope], home)[0]
+        need(current?.state === 'idle', 'Bot Home unavailable')
+        archiveHome(db, source, bot, home)
+        return { previous: home }
+      })
+    },
     isBotHome(conversation: string) {
       return query((db) => {
         chatAccess(db, conversation)
@@ -1628,11 +1652,13 @@ export function conversationIndex(
   device = false,
 ) {
   const visible = device ? deviceItem : ''
+  const archived =
+    device && hasBotHistory(db) ? 'EXISTS (SELECT 1 FROM device_bot_history WHERE home=c.id) AS archived,' : ''
   const filter = (roots ? 'AND c.origin_root_id IN (?,?)' : '') + (id === undefined ? '' : ' AND c.id=?')
   const args = [...(roots ?? []), ...(id === undefined ? [] : [id])]
   return db
     .prepare(`SELECT c.origin_root_id,c.id,c.route,c.native_scope,c.paused,c.title,c.work_mode,c.permissions,a.phase,last.created_at,
-      first.automation_id,coalesce(rule.instruction,first.body) AS opening,
+      ${archived}first.automation_id,coalesce(rule.instruction,first.body) AS opening,
       ${device ? "CASE WHEN last.kind IN ('first','send','reply','report') THEN substr(last.body,1,160) END AS preview," : ''}
       CASE WHEN a.id IS NULL AND c.paused=0 THEN ${hasQueuedInput(visible)} END AS queued
       FROM conversations c
@@ -1657,6 +1683,7 @@ export function conversationIndex(
       return {
         root: String(row.origin_root_id),
         conversation: String(row.id),
+        ...(row.archived ? { archived: true } : {}),
         route: row.route === null ? undefined : String(row.route),
         storage: row.native_scope === null ? undefined : String(row.native_scope),
         paused,
